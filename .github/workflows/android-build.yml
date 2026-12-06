@@ -1,4 +1,4 @@
-name: Build Android APK & AAB
+name: Build Android APK
 
 on:
   push:
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build-android:
-    name: Build APK & AAB (شعشبون Android)
+    name: Build APK (شعشبون Android)
     runs-on: ubuntu-latest
 
     steps:
@@ -34,8 +34,34 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Set up Android SDK & Accept Licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$SDK_ROOT/licenses"
+          printf '%s\n' \
+            '8933bad161af4178b1185d1a37fbf41ea5269c55' \
+            'd56f5187479451eabf01fb78af6dfcb131a6481e' \
+            '24333f8a63b6825ea9c5514f83c2829b004d1fee' \
+            '84831b9409646a918e30573bab4c9c91346d8abd' \
+            > "$SDK_ROOT/licenses/android-sdk-license"
+          printf '%s\n' \
+            '84831b9409646a918e30573bab4c9c91346d8abd' \
+            > "$SDK_ROOT/licenses/android-sdk-preview-license"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "sdk.dir=$SDK_ROOT" > android/local.properties
+          SDKMANAGER=""
+          for candidate in "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "$SDK_ROOT/cmdline-tools/bin/sdkmanager" "$SDK_ROOT/tools/bin/sdkmanager"; do
+            if [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [ -n "$SDKMANAGER" ]; then
+            echo "Using sdkmanager: $SDKMANAGER"
+            yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-35" "build-tools;35.0.0" "platform-tools" </dev/null || true
+          fi
 
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
@@ -63,7 +89,7 @@ jobs:
             echo "keystore_path=" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build Android APK & AAB
+      - name: Build Android APK
         env:
           ANDROID_VERSION_CODE: ${{ github.run_number }}
           ANDROID_VERSION_NAME: "1.0.${{ github.run_number }}"
@@ -74,14 +100,13 @@ jobs:
         run: |
           chmod +x android/gradlew
           cd android
-          ./gradlew assembleDebug assembleRelease bundleRelease --no-daemon --stacktrace
+          ./gradlew assembleDebug assembleRelease --no-daemon --stacktrace
 
-      - name: Collect APK & AAB outputs
+      - name: Collect APK outputs
         run: |
           mkdir -p release-assets
           cp android/app/build/outputs/apk/release/app-release.apk release-assets/shaashboon-android.apk
           cp android/app/build/outputs/apk/debug/app-debug.apk release-assets/shaashboon-debug.apk
-          cp android/app/build/outputs/bundle/release/app-release.aab release-assets/shaashboon-android.aab
           ls -lh release-assets
 
       - name: Upload APK to GitHub Actions Artifacts
@@ -91,14 +116,7 @@ jobs:
           path: release-assets/*.apk
           if-no-files-found: error
 
-      - name: Upload AAB to GitHub Actions Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: shaashboon-android-aab
-          path: release-assets/*.aab
-          if-no-files-found: error
-
-      - name: Publish APK & AAB to GitHub Releases
+      - name: Publish APK to GitHub Releases
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
@@ -108,9 +126,7 @@ jobs:
             تم بناء تطبيق **شعشبون – SHAASHBOON** لنظام Android بنجاح:
             - **shaashboon-android.apk**: ملف APK قابل للتثبيت مباشرة على هواتف وأجهزة Android.
             - **shaashboon-debug.apk**: نسخة تصحيح إضافية.
-            - **shaashboon-android.aab**: حزمة AAB لمتجر Google Play.
           files: |
             release-assets/shaashboon-android.apk
             release-assets/shaashboon-debug.apk
-            release-assets/shaashboon-android.aab
           make_latest: true
