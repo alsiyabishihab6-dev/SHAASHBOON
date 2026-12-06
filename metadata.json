@@ -1,0 +1,6 @@
+{
+  "name": "شعشبون – SHAASHBOON",
+  "description": "شعشبون (SHAASHBOON): لعبة مغامرات ومنصات ثنائية الأبعاد (2D Side-Scrolling Platformer) من تطوير شهاب السيابي.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

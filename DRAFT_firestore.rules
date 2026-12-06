@@ -1,0 +1,164 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global Safety Net default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidUserAccountSave(data, userId) {
+      return data.keys().hasAll([
+        'uid',
+        'username',
+        'coins',
+        'highestUnlockedLevel',
+        'selectedCharacterId',
+        'purchasedCharacters',
+        'totalEnemiesDefeated',
+        'totalBossesDefeated',
+        'totalSecretsFound',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid',
+        'username',
+        'email',
+        'coins',
+        'highestUnlockedLevel',
+        'selectedCharacterId',
+        'accountAvatarId',
+        'purchasedCharacters',
+        'totalEnemiesDefeated',
+        'totalBossesDefeated',
+        'totalSecretsFound',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.uid is string
+      && data.uid == userId
+      && isValidId(data.uid)
+      && data.username is string
+      && data.username.size() >= 2
+      && data.username.size() <= 24
+      && (!('email' in data) || (data.email is string && data.email.size() <= 128))
+      && data.coins is number
+      && data.coins >= 0
+      && data.coins <= 10000000
+      && data.highestUnlockedLevel is number
+      && data.highestUnlockedLevel >= 1
+      && data.highestUnlockedLevel <= 100
+      && data.selectedCharacterId is string
+      && data.selectedCharacterId.size() >= 1
+      && data.selectedCharacterId.size() <= 40
+      && data.selectedCharacterId.matches('^[a-zA-Z0-9_\\-]+$')
+      && (!('accountAvatarId' in data) || (data.accountAvatarId is string && data.accountAvatarId.size() >= 1 && data.accountAvatarId.size() <= 40 && data.accountAvatarId.matches('^[a-zA-Z0-9_\\-]+$')))
+      && data.purchasedCharacters is list
+      && data.purchasedCharacters.size() >= 1
+      && data.purchasedCharacters.size() <= 60
+      && data.purchasedCharacters[0] is string
+      && data.totalEnemiesDefeated is number
+      && data.totalEnemiesDefeated >= 0
+      && data.totalBossesDefeated is number
+      && data.totalBossesDefeated >= 0
+      && data.totalSecretsFound is number
+      && data.totalSecretsFound >= 0
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidUsernameClaim(data) {
+      return data.keys().hasAll(['uid', 'username', 'createdAt', 'updatedAt'])
+      && data.keys().hasOnly(['uid', 'username', 'createdAt', 'updatedAt'])
+      && data.uid is string
+      && data.uid == request.auth.uid
+      && isValidId(data.uid)
+      && data.username is string
+      && data.username.size() >= 2
+      && data.username.size() <= 24
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // Startup connection check document (no PII)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Private User Account & Cloud Save (PII isolated strictly to owner)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserAccountSave(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserAccountSave(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'username',
+          'email',
+          'coins',
+          'highestUnlockedLevel',
+          'selectedCharacterId',
+          'accountAvatarId',
+          'purchasedCharacters',
+          'totalEnemiesDefeated',
+          'totalBossesDefeated',
+          'totalSecretsFound',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Unique Username Reservation (get only, no collection listing)
+    match /usernames/{usernameKey} {
+      allow get: if isSignedIn() && isValidId(usernameKey);
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(usernameKey)
+        && isValidUsernameClaim(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(usernameKey)
+        && existing().uid == request.auth.uid
+        && isValidUsernameClaim(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'updatedAt']);
+      allow delete: if false;
+    }
+  }
+}

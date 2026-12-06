@@ -1,0 +1,111 @@
+{
+  "entities": {
+    "UserAccountSave": {
+      "title": "UserAccountSave",
+      "description": "Authenticated player's profile, username, and cloud progression for Shaashboon Online & Cloud Sync.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 128
+        },
+        "coins": {
+          "type": "number"
+        },
+        "highestUnlockedLevel": {
+          "type": "number"
+        },
+        "selectedCharacterId": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "accountAvatarId": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "purchasedCharacters": {
+          "type": "array"
+        },
+        "totalEnemiesDefeated": {
+          "type": "number"
+        },
+        "totalBossesDefeated": {
+          "type": "number"
+        },
+        "totalSecretsFound": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "username",
+        "coins",
+        "highestUnlockedLevel",
+        "selectedCharacterId",
+        "purchasedCharacters",
+        "totalEnemiesDefeated",
+        "totalBossesDefeated",
+        "totalSecretsFound",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UsernameClaim": {
+      "title": "UsernameClaim",
+      "description": "Unique username reservation mapping lowercase username key to owner UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "username", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccountSave" },
+      "description": "Private player profile and cloud save owned strictly by userId."
+    },
+    "/usernames/{usernameKey}": {
+      "schema": { "$ref": "#/entities/UsernameClaim" },
+      "description": "Unique username reservation keyed by normalized handle."
+    }
+  }
+}
