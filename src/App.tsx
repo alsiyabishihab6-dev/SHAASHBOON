@@ -8,7 +8,9 @@ import { jafaritoAudio } from './game/jafarito3d/jafaritoAudio';
 import { gamepadManager } from './game/input/gamepadManager';
 import { getWsUrl } from './game/network/serverUrl';
 import {
+  AuthReturnTarget,
   consumeAuthRedirectResult,
+  consumeAuthReturnTarget,
   fetchCloudAccount,
   registerOrUpdateUsernameAndSave,
   signInWithGooglePopup,
@@ -186,15 +188,30 @@ export default function App() {
     });
   }, []);
 
-  // Subscribe to Firebase Auth & complete any pending native redirect sign-in
+  // Subscribe to Firebase Auth & complete any pending OAuth redirect sign-in
   useEffect(() => {
-    void consumeAuthRedirectResult();
+    const pendingTarget = consumeAuthReturnTarget();
+    if (pendingTarget) {
+      setShowSplash(false);
+      if (pendingTarget === 'harb') {
+        setScreen('fps_lobby');
+      } else if (pendingTarget === 'chains_friends') {
+        setScreen('chains_3d');
+      } else if (pendingTarget === 'online') {
+        setScreen('menu');
+        setDrawer('online');
+      }
+    }
+    void consumeAuthRedirectResult().catch((err) => {
+      setAuthError(err instanceof Error ? err.message : 'تعذر إتمام تسجيل الدخول عبر Google.');
+    });
     const unsub = subscribeAuth(async (user) => {
       setAuthUser(user);
       if (!user) {
         setOnlineUsername(null);
         return;
       }
+      setAuthError(null);
       try {
         const cloud = await fetchCloudAccount(user.uid);
         if (cloud) {
@@ -632,11 +649,11 @@ export default function App() {
     engineRef.current?.setSelectedCharacter(ch.id);
   };
 
-  const handleSignInGoogle = async () => {
+  const handleSignInGoogle = async (returnTarget: AuthReturnTarget = 'online') => {
     setAuthBusy(true);
     setAuthError(null);
     try {
-      await signInWithGooglePopup();
+      await signInWithGooglePopup(returnTarget);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'تعذر تسجيل الدخول عبر Google.');
     } finally {
@@ -668,9 +685,17 @@ export default function App() {
 
   const handleSignOut = async () => {
     setAuthBusy(true);
+    setAuthError(null);
     try {
       await signOutAccount();
       setOnlineUsername(null);
+      commitSave((prev) => ({
+        ...prev,
+        googleProfile: {
+          ...prev.googleProfile,
+          connected: false,
+        },
+      }));
     } finally {
       setAuthBusy(false);
     }
@@ -1156,7 +1181,7 @@ export default function App() {
           authUid={authUser?.uid ?? null}
           authBusy={authBusy}
           authError={authError}
-          onSignInGoogle={handleSignInGoogle}
+          onSignInGoogle={() => handleSignInGoogle('harb')}
           onSaveUsername={handleSaveUsername}
           onSelectCharacter={handleSelectCharacter}
           onOpenCharacterCreator={() => {
@@ -1234,7 +1259,7 @@ export default function App() {
             onlineUsername={onlineUsername}
             authBusy={authBusy}
             authError={authError}
-            onSignInGoogle={handleSignInGoogle}
+            onSignInGoogle={() => handleSignInGoogle('menu')}
             onSaveUsername={handleSaveUsername}
             onUpdateSettings={handleUpdateSettings}
             onExitToHub={() => {
@@ -1257,7 +1282,7 @@ export default function App() {
             unlockedCharacters={save.unlockedCharacters}
             settings={save.settings}
             isCoarsePointer={isCoarsePointer}
-            onSignInGoogle={handleSignInGoogle}
+            onSignInGoogle={() => handleSignInGoogle('chains_friends')}
             onSaveUsername={handleSaveUsername}
             onUpdateSettings={handleUpdateSettings}
             onSelectCharacter={handleSelectCharacter}
@@ -1277,7 +1302,7 @@ export default function App() {
           accountAvatarId={save.accountAvatarId ?? save.selectedCharacterId}
           authBusy={authBusy}
           authError={authError}
-          onSignInGoogle={handleSignInGoogle}
+          onSignInGoogle={() => handleSignInGoogle('online')}
           onSaveUsername={handleSaveUsername}
           onSelectAccountAvatar={handleSelectAccountAvatar}
           onSignOut={handleSignOut}

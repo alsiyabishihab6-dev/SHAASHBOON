@@ -1,3 +1,5 @@
+import { App as CapApp } from '@capacitor/app';
+import { Browser } from '@capacitor/browser';
 import { Capacitor } from '@capacitor/core';
 import { initializeApp } from 'firebase/app';
 import {
@@ -7,11 +9,12 @@ import {
   GoogleAuthProvider,
   onAuthStateChanged,
   setPersistence,
+  signInWithCredential,
   signInWithPopup,
-  signInWithRedirect,
   signOut,
   User,
 } from 'firebase/auth';
+import { getApiUrl } from '../network/serverUrl';
 import {
   collection,
   deleteDoc,
@@ -221,30 +224,115 @@ export function normalizeUsernameKey(username: string): string {
   return hex;
 }
 
+export type AuthReturnTarget = 'online' | 'harb' | 'chains_friends' | 'menu';
+
+const PENDING_AUTH_TARGET_KEY = 'shaashboon_pending_auth_target';
+const WEB_REDIR_PENDING_KEY = 'shaashboon_web_redirect_pending';
+const WEB_REDIR_RESULT_KEY = 'shaashboon_web_redirect_result';
+const WEB_POPUP_MSG_KEY = 'shaashboon_oauth_popup_msg';
+
+function randomAuthHex(byteCount = 16): string {
+  const bytes = new Uint8Array(byteCount);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function decodeGoogleJwtNonce(idToken: string): string | null {
+  try {
+    const parts = idToken.split('.');
+    if (parts.length !== 3) return null;
+    const padded = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (padded.length % 4)) % 4;
+    const json = atob(padded + '='.repeat(padLen));
+    const parsed = JSON.parse(json) as { nonce?: string };
+    return typeof parsed.nonce === 'string' ? parsed.nonce : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setPendingAuthReturnTarget(target: AuthReturnTarget): void {
+  try {
+    sessionStorage.setItem(PENDING_AUTH_TARGET_KEY, target);
+  } catch {
+    // Ignore storage restriction
+  }
+}
+
+export function consumeAuthReturnTarget(): AuthReturnTarget | null {
+  try {
+    const raw = sessionStorage.getItem(PENDING_AUTH_TARGET_KEY);
+    sessionStorage.removeItem(PENDING_AUTH_TARGET_KEY);
+    if (raw === 'online' || raw === 'harb' || raw === 'chains_friends' || raw === 'menu') {
+      return raw;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function subscribeAuth(cb: (user: User | null) => void): () => void {
   return onAuthStateChanged(auth, cb);
 }
 
 export function formatFirebaseAuthErrorAr(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
-  if (msg.includes('popup-closed-by-user')) {
+  if (msg.includes('popup-closed-by-user') || msg.includes('تم إلغاء') || msg.includes('تم إغلاق')) {
     return 'تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية.';
   }
   if (msg.includes('popup-blocked')) {
     return 'المتصفح حجب نافذة Google، يرجى السماح بالنوافذ المنبثقة أو المحاولة مرة أخرى.';
   }
-  if (msg.includes('unauthorized-domain') || msg.includes('operation-not-supported')) {
+  if (
+    msg.includes('unauthorized-domain') ||
+    msg.includes('operation-not-supported') ||
+    msg.includes('bad-request') ||
+    msg.includes('requested action is invalid')
+  ) {
     return Capacitor.isNativePlatform()
-      ? 'تسجيل دخول Google على تطبيق Android APK يتطلب إضافة بصمة SHA-1 وملف google-services.json في Firebase Console.'
-      : 'هذا النطاق غير مضاف في Authorized Domains داخل Firebase Console.';
+      ? 'تعذر إكمال تسجيل الدخول عبر متصفح الهاتف، تحقق من اتصال الخادم والمحاولة مجدداً.'
+      : 'هذا النطاق (مثل localhost) غير مضاف في Authorized Domains داخل Firebase Console. افتح اللعبة عبر رابط الخادم المعتمد أو أضف النطاق.';
   }
-  if (msg.includes('network-request-failed')) {
+  if (msg.includes('network-request-failed') || msg.includes('Failed to fetch')) {
     return 'تعذر الاتصال بخدمة Google، تحقق من اتصال الإنترنت.';
   }
   return msg;
 }
 
 export async function consumeAuthRedirectResult(): Promise<User | null> {
+  try {
+    const rawPending = sessionStorage.getItem(WEB_REDIR_PENDING_KEY);
+    const rawResult = sessionStorage.getItem(WEB_REDIR_RESULT_KEY);
+    if (rawPending && rawResult) {
+      sessionStorage.removeItem(WEB_REDIR_PENDING_KEY);
+      sessionStorage.removeItem(WEB_REDIR_RESULT_KEY);
+      const pending = JSON.parse(rawPending) as { state?: string; nonce?: string };
+      const result = JSON.parse(rawResult) as { state?: string; idToken?: string; error?: string };
+      if (result.error) {
+        throw new Error(result.error);
+      }
+      if (
+        result.idToken &&
+        pending.state &&
+        result.state === pending.state &&
+        decodeGoogleJwtNonce(result.idToken) === pending.nonce
+      ) {
+        const cred = GoogleAuthProvider.credential(result.idToken);
+        const signedIn = await signInWithCredential(auth, cred);
+        return signedIn.user;
+      }
+    }
+  } catch (err) {
+    console.warn('Same-origin redirect sign-in check:', formatFirebaseAuthErrorAr(err));
+  }
+
   try {
     const res = await getRedirectResult(auth);
     return res?.user ?? null;
@@ -254,27 +342,341 @@ export async function consumeAuthRedirectResult(): Promise<User | null> {
   }
 }
 
-export async function signInWithGooglePopup(): Promise<User> {
-  const isNative = Capacitor.isNativePlatform();
+async function signInNativeCapacitorGoogle(returnTarget: AuthReturnTarget): Promise<User> {
+  const startRes = await fetch(getApiUrl('/api/auth/native/start'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ returnTarget }),
+  });
+  if (!startRes.ok) {
+    throw new Error('تعذر بدء جلسة تسجيل الدخول عبر الخادم، تأكد من تحديث الخادم واتصال الإنترنت.');
+  }
+
+  const startData = (await startRes.json()) as {
+    sessionId: string;
+    claimSecret: string;
+    authUrl: string;
+  };
+  if (!startData?.sessionId || !startData?.claimSecret || !startData?.authUrl) {
+    throw new Error('استجابة خادم المصادقة غير مكتملة.');
+  }
+
+  return await new Promise<User>((resolve, reject) => {
+    let settled = false;
+    let claiming = false;
+    let pollTimer: number | null = null;
+    let timeoutTimer: number | null = null;
+    let finishGraceTimer: number | null = null;
+    const handles: Array<{ remove: () => Promise<void> }> = [];
+
+    const cleanup = () => {
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+      if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
+      if (finishGraceTimer !== null) window.clearTimeout(finishGraceTimer);
+      for (const h of handles) {
+        void h.remove().catch(() => {});
+      }
+    };
+
+    const failWith = (msg: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      void Browser.close().catch(() => {});
+      reject(new Error(msg));
+    };
+
+    const tryClaim = async (fromBrowserFinished = false) => {
+      if (settled || claiming) return;
+      claiming = true;
+      try {
+        const res = await fetch(getApiUrl('/api/auth/native/claim'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sessionId: startData.sessionId,
+            claimSecret: startData.claimSecret,
+          }),
+        });
+        if (!res.ok) {
+          if (fromBrowserFinished) failWith('تعذر التحقق من جلسة تسجيل الدخول.');
+          return;
+        }
+        const data = (await res.json()) as {
+          status: 'pending' | 'ready' | 'expired' | 'error';
+          idToken?: string;
+          error?: string;
+        };
+        if (settled) return;
+
+        if (data.status === 'ready' && data.idToken) {
+          settled = true;
+          cleanup();
+          void Browser.close().catch(() => {});
+          try {
+            const cred = GoogleAuthProvider.credential(data.idToken);
+            const signedIn = await signInWithCredential(auth, cred);
+            resolve(signedIn.user);
+          } catch (authErr) {
+            reject(new Error(formatFirebaseAuthErrorAr(authErr)));
+          }
+          return;
+        }
+        if (data.status === 'error' || data.status === 'expired') {
+          failWith(data.error ? formatFirebaseAuthErrorAr(data.error) : 'انتهت صلاحية جلسة تسجيل الدخول، حاول مجدداً.');
+          return;
+        }
+        if (fromBrowserFinished && data.status === 'pending') {
+          failWith('تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية.');
+        }
+      } catch {
+        if (fromBrowserFinished) {
+          failWith('تعذر الاتصال بالخادم لإتمام تسجيل الدخول.');
+        }
+      } finally {
+        claiming = false;
+      }
+    };
+
+    void (async () => {
+      try {
+        const hUrl = await CapApp.addListener('appUrlOpen', ({ url }) => {
+          if (url && url.startsWith('com.shaashboon.game://auth-callback')) {
+            void Browser.close().catch(() => {});
+            void tryClaim(false);
+          }
+        });
+        handles.push(hUrl);
+
+        const hState = await CapApp.addListener('appStateChange', ({ isActive }) => {
+          if (isActive) {
+            void tryClaim(false);
+          }
+        });
+        handles.push(hState);
+
+        const hBrowser = await Browser.addListener('browserFinished', () => {
+          if (finishGraceTimer !== null) window.clearTimeout(finishGraceTimer);
+          finishGraceTimer = window.setTimeout(() => {
+            void tryClaim(true);
+          }, 900);
+        });
+        handles.push(hBrowser);
+
+        pollTimer = window.setInterval(() => {
+          void tryClaim(false);
+        }, 1200);
+
+        timeoutTimer = window.setTimeout(() => {
+          failWith('انتهت مهلة تسجيل الدخول عبر Google، يرجى المحاولة مرة أخرى.');
+        }, 180_000);
+
+        await Browser.open({
+          url: startData.authUrl,
+          presentationStyle: 'popover',
+        });
+      } catch {
+        failWith('تعذر فتح متصفح تسجيل الدخول عبر Google.');
+      }
+    })();
+  });
+}
+
+async function signInSameOriginGoogleOAuth(returnTarget: AuthReturnTarget): Promise<User> {
+  const clientId = (firebaseConfig as { oAuthClientId?: string }).oAuthClientId;
+  if (!clientId) {
+    throw new Error('إعداد OAuth Client ID غير متوفر.');
+  }
+  const host = window.location.hostname;
+  if (window.location.protocol !== 'https:' || host === 'localhost' || host === '127.0.0.1') {
+    throw new Error(
+      'تسجيل دخول Google على localhost يتطلب إضافته في Firebase Authorized Domains أو فتح اللعبة من رابط الخادم المعتمد.'
+    );
+  }
+
+  const redirectUri = `${window.location.origin}/__/auth/handler`;
+  const nonce = randomAuthHex(16);
+  const popupState = `web_popup_${randomAuthHex(14)}`;
+  const buildOAuthUrl = (stateVal: string) =>
+    `https://accounts.google.com/o/oauth2/auth` +
+    `?response_type=id_token` +
+    `&client_id=${encodeURIComponent(clientId)}` +
+    `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+    `&scope=${encodeURIComponent('openid email profile')}` +
+    `&nonce=${encodeURIComponent(nonce)}` +
+    `&state=${encodeURIComponent(stateVal)}` +
+    `&prompt=select_account`;
+
+  try {
+    localStorage.removeItem(WEB_POPUP_MSG_KEY);
+  } catch {
+    // Ignore
+  }
+
+  const popup = window.open(
+    buildOAuthUrl(popupState),
+    'shaashboon_google_oauth',
+    'width=500,height=660,menubar=no,toolbar=no,location=yes,status=no'
+  );
+
+  if (!popup || popup.closed) {
+    if (window.self === window.top) {
+      const redirState = `web_redir_${randomAuthHex(14)}`;
+      try {
+        sessionStorage.setItem(WEB_REDIR_PENDING_KEY, JSON.stringify({ state: redirState, nonce }));
+        setPendingAuthReturnTarget(returnTarget);
+      } catch {
+        // Ignore
+      }
+      window.location.href = buildOAuthUrl(redirState);
+      return await new Promise<User>(() => {});
+    }
+    throw new Error('المتصفح حجب نافذة Google، يرجى السماح بالنوافذ المنبثقة ثم المحاولة مرة أخرى.');
+  }
+
+  return await new Promise<User>((resolve, reject) => {
+    let settled = false;
+    let bc: BroadcastChannel | null = null;
+    let pollTimer: number | null = null;
+    let closedGraceTimer: number | null = null;
+
+    const cleanup = () => {
+      window.removeEventListener('message', onMsg);
+      window.removeEventListener('storage', onStorage);
+      if (bc) bc.close();
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+      if (closedGraceTimer !== null) window.clearTimeout(closedGraceTimer);
+    };
+
+    const handlePayload = async (data: {
+      type?: string;
+      state?: string;
+      idToken?: string;
+      error?: string;
+    }) => {
+      if (settled || data?.type !== 'shaashboon_google_oauth' || data.state !== popupState) return;
+      settled = true;
+      cleanup();
+      try {
+        localStorage.removeItem(WEB_POPUP_MSG_KEY);
+      } catch {
+        // Ignore
+      }
+      try {
+        popup.close();
+      } catch {
+        // Ignore
+      }
+      if (data.error || !data.idToken) {
+        reject(new Error('تم إلغاء تسجيل الدخول عبر Google.'));
+        return;
+      }
+      if (decodeGoogleJwtNonce(data.idToken) !== nonce) {
+        reject(new Error('تعذر التحقق من أمان رمز تسجيل الدخول.'));
+        return;
+      }
+      try {
+        const cred = GoogleAuthProvider.credential(data.idToken);
+        const res = await signInWithCredential(auth, cred);
+        resolve(res.user);
+      } catch (err) {
+        reject(new Error(formatFirebaseAuthErrorAr(err)));
+      }
+    };
+
+    const onMsg = (ev: MessageEvent) => {
+      if (ev.origin !== window.location.origin) return;
+      void handlePayload(ev.data as { type?: string; state?: string; idToken?: string; error?: string });
+    };
+
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key !== WEB_POPUP_MSG_KEY || !ev.newValue) return;
+      try {
+        void handlePayload(
+          JSON.parse(ev.newValue) as { type?: string; state?: string; idToken?: string; error?: string }
+        );
+      } catch {
+        // Ignore
+      }
+    };
+
+    window.addEventListener('message', onMsg);
+    window.addEventListener('storage', onStorage);
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel('shaashboon_google_oauth');
+        bc.onmessage = (ev) => {
+          void handlePayload(ev.data as { type?: string; state?: string; idToken?: string; error?: string });
+        };
+      }
+    } catch {
+      bc = null;
+    }
+
+    pollTimer = window.setInterval(() => {
+      if (settled) return;
+      try {
+        const raw = localStorage.getItem(WEB_POPUP_MSG_KEY);
+        if (raw) {
+          void handlePayload(
+            JSON.parse(raw) as { type?: string; state?: string; idToken?: string; error?: string }
+          );
+          return;
+        }
+      } catch {
+        // Ignore
+      }
+      if (popup.closed && closedGraceTimer === null) {
+        closedGraceTimer = window.setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            cleanup();
+            reject(new Error('تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية.'));
+          }
+        }, 700);
+      }
+    }, 300);
+  });
+}
+
+export async function signInWithGooglePopup(returnTarget: AuthReturnTarget = 'online'): Promise<User> {
+  if (Capacitor.isNativePlatform()) {
+    return signInNativeCapacitorGoogle(returnTarget);
+  }
+
   try {
     const result = await signInWithPopup(auth, googleProvider);
     return result.user;
   } catch (err) {
     const code = (err as { code?: string })?.code ?? '';
+    const msg = err instanceof Error ? err.message : String(err);
+    if (code === 'auth/popup-closed-by-user') {
+      throw new Error(formatFirebaseAuthErrorAr(err));
+    }
     if (
-      isNative &&
-      (code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment' ||
-        code === 'auth/popup-closed-by-user')
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment' ||
+      code === 'auth/unauthorized-domain' ||
+      code === 'auth/bad-request' ||
+      code === 'auth/web-storage-unsupported' ||
+      code === 'auth/internal-error' ||
+      msg.includes('requested action is invalid')
     ) {
-      await signInWithRedirect(auth, googleProvider);
-      throw new Error('جاري التحويل لإكمال تسجيل الدخول عبر Google...');
+      return signInSameOriginGoogleOAuth(returnTarget);
     }
     throw new Error(formatFirebaseAuthErrorAr(err));
   }
 }
 
 export async function signOutAccount(): Promise<void> {
+  try {
+    sessionStorage.removeItem(PENDING_AUTH_TARGET_KEY);
+    sessionStorage.removeItem(WEB_REDIR_PENDING_KEY);
+    sessionStorage.removeItem(WEB_REDIR_RESULT_KEY);
+    localStorage.removeItem(WEB_POPUP_MSG_KEY);
+  } catch {
+    // Ignore
+  }
   await signOut(auth);
 }
 

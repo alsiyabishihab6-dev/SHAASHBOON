@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import fs from 'fs';
 import express from 'express';
 import http from 'http';
 import path from 'path';
@@ -424,7 +425,337 @@ function tickRooms(): void {
 
 async function startServer() {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '64kb' }));
+
+  const firebaseClientCfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  let firebaseOAuthClientId = '';
+  try {
+    const rawCfg = JSON.parse(fs.readFileSync(firebaseClientCfgPath, 'utf8')) as { oAuthClientId?: string };
+    firebaseOAuthClientId = typeof rawCfg.oAuthClientId === 'string' ? rawCfg.oAuthClientId.trim() : '';
+  } catch {
+    firebaseOAuthClientId = '';
+  }
+
+  const ALLOWED_NATIVE_ORIGINS = new Set([
+    'https://localhost',
+    'http://localhost',
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+    'capacitor://localhost',
+    'ionic://localhost',
+  ]);
+  const ALLOWED_OAUTH_REDIRECT_HOSTS = new Set([
+    'ais-dev-fo6hlmvnpcairpqapgqqpv-1006837147331.europe-west2.run.app',
+    'ais-pre-fo6hlmvnpcairpqapgqqpv-1006837147331.europe-west2.run.app',
+    'ais-mob-fo6hlmvnpcairpqapgqqpv-1006837147331.europe-west2.run.app',
+  ]);
+
+  app.use('/api', (req, res, next) => {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    const forwardedHost = typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0].trim()
+      : typeof req.headers.host === 'string'
+      ? req.headers.host
+      : '';
+    let originAllowed = false;
+    if (origin) {
+      if (ALLOWED_NATIVE_ORIGINS.has(origin)) {
+        originAllowed = true;
+      } else {
+        try {
+          const parsed = new URL(origin);
+          if (
+            ALLOWED_OAUTH_REDIRECT_HOSTS.has(parsed.host) ||
+            (forwardedHost && parsed.host === forwardedHost)
+          ) {
+            originAllowed = true;
+          }
+        } catch {
+          originAllowed = false;
+        }
+      }
+    }
+    if (originAllowed && origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    }
+    if (req.method === 'OPTIONS') {
+      res.sendStatus(204);
+      return;
+    }
+    next();
+  });
+
+  // Google JWKS cache & cryptographic ID token verifier for native/web OAuth handoff
+  let cachedGoogleJwkKeys: Array<Record<string, unknown>> = [];
+  let cachedGoogleJwksAt = 0;
+
+  async function fetchGoogleJwks(forceRefresh = false): Promise<Array<Record<string, unknown>>> {
+    if (!forceRefresh && cachedGoogleJwkKeys.length > 0 && Date.now() - cachedGoogleJwksAt < 3600_000) {
+      return cachedGoogleJwkKeys;
+    }
+    const resp = await fetch('https://www.googleapis.com/oauth2/v3/certs');
+    if (!resp.ok) {
+      throw new Error(`Failed to fetch Google JWKS: ${resp.status}`);
+    }
+    const json = (await resp.json()) as { keys?: Array<Record<string, unknown>> };
+    cachedGoogleJwkKeys = Array.isArray(json.keys) ? json.keys : [];
+    cachedGoogleJwksAt = Date.now();
+    return cachedGoogleJwkKeys;
+  }
+
+  function decodeBase64UrlJson<T = Record<string, unknown>>(seg: string): T | null {
+    try {
+      const padded = seg.replace(/-/g, '+').replace(/_/g, '/');
+      const padLen = (4 - (padded.length % 4)) % 4;
+      const buf = Buffer.from(padded + '='.repeat(padLen), 'base64');
+      return JSON.parse(buf.toString('utf8')) as T;
+    } catch {
+      return null;
+    }
+  }
+
+  async function verifyGoogleIdToken(
+    idToken: string,
+    expectedNonce: string
+  ): Promise<{ sub: string; email: string }> {
+    const parts = idToken.split('.');
+    if (parts.length !== 3) {
+      throw new Error('Malformed Google ID token.');
+    }
+    const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(parts[0]);
+    const payload = decodeBase64UrlJson<{
+      iss?: string;
+      aud?: string;
+      sub?: string;
+      email?: string;
+      email_verified?: boolean;
+      nonce?: string;
+      exp?: number;
+    }>(parts[1]);
+
+    if (!header || !payload || header.alg !== 'RS256' || !header.kid) {
+      throw new Error('Unsupported Google ID token header.');
+    }
+    if (!firebaseOAuthClientId || payload.aud !== firebaseOAuthClientId) {
+      throw new Error('Google ID token audience mismatch.');
+    }
+    if (payload.iss !== 'https://accounts.google.com' && payload.iss !== 'accounts.google.com') {
+      throw new Error('Google ID token issuer mismatch.');
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (typeof payload.exp !== 'number' || payload.exp <= nowSec - 30) {
+      throw new Error('Google ID token expired.');
+    }
+    if (expectedNonce && payload.nonce !== expectedNonce) {
+      throw new Error('Google ID token nonce mismatch.');
+    }
+    if (!payload.sub) {
+      throw new Error('Google ID token missing subject.');
+    }
+
+    let keys = await fetchGoogleJwks(false);
+    let jwk = keys.find((k) => k.kid === header.kid);
+    if (!jwk) {
+      keys = await fetchGoogleJwks(true);
+      jwk = keys.find((k) => k.kid === header.kid);
+    }
+    if (!jwk) {
+      throw new Error('Matching Google JWK not found.');
+    }
+
+    const publicKey = crypto.createPublicKey({ key: jwk as crypto.JsonWebKey, format: 'jwk' });
+    const signedData = Buffer.from(`${parts[0]}.${parts[1]}`, 'utf8');
+    const sigPadded = parts[2].replace(/-/g, '+').replace(/_/g, '/');
+    const sigPadLen = (4 - (sigPadded.length % 4)) % 4;
+    const signature = Buffer.from(sigPadded + '='.repeat(sigPadLen), 'base64');
+    const ok = crypto.verify('RSA-SHA256', signedData, publicKey, signature);
+    if (!ok) {
+      throw new Error('Google ID token signature verification failed.');
+    }
+    return {
+      sub: payload.sub,
+      email: typeof payload.email === 'string' ? payload.email : '',
+    };
+  }
+
+  interface NativeAuthSession {
+    sessionId: string;
+    claimSecretHash: Buffer;
+    nonce: string;
+    returnTarget: string;
+    expiresAtMs: number;
+    idToken: string | null;
+    error: string | null;
+  }
+  const nativeAuthSessions = new Map<string, NativeAuthSession>();
+
+  const cleanupExpiredNativeAuth = () => {
+    const now = Date.now();
+    for (const [id, sess] of nativeAuthSessions.entries()) {
+      if (sess.expiresAtMs <= now) {
+        nativeAuthSessions.delete(id);
+      }
+    }
+  };
+
+  const resolveAuthorizedOAuthBase = (req: express.Request): string => {
+    const fwdHost =
+      (typeof req.headers['x-forwarded-host'] === 'string'
+        ? req.headers['x-forwarded-host'].split(',')[0].trim()
+        : '') ||
+      (typeof req.headers.host === 'string' ? req.headers.host.trim() : '');
+    if (ALLOWED_OAUTH_REDIRECT_HOSTS.has(fwdHost)) {
+      return `https://${fwdHost}`;
+    }
+    const envUrl = typeof process.env.APP_URL === 'string' ? process.env.APP_URL.trim().replace(/\/+$/, '') : '';
+    if (envUrl) {
+      try {
+        const u = new URL(envUrl);
+        if (ALLOWED_OAUTH_REDIRECT_HOSTS.has(u.host)) {
+          return u.origin;
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+    return 'https://ais-pre-fo6hlmvnpcairpqapgqqpv-1006837147331.europe-west2.run.app';
+  };
+
+  app.post('/api/auth/native/start', (req, res) => {
+    cleanupExpiredNativeAuth();
+    if (!firebaseOAuthClientId) {
+      res.status(500).json({ error: 'OAuth client ID is not configured.' });
+      return;
+    }
+    const rawTarget = typeof req.body?.returnTarget === 'string' ? req.body.returnTarget : 'online';
+    const returnTarget =
+      rawTarget === 'harb' || rawTarget === 'chains_friends' || rawTarget === 'menu'
+        ? rawTarget
+        : 'online';
+
+    const sessionId = crypto.randomBytes(18).toString('hex');
+    const claimSecret = crypto.randomBytes(24).toString('hex');
+    const nonce = crypto.randomBytes(18).toString('hex');
+    const claimSecretHash = crypto.createHash('sha256').update(claimSecret, 'utf8').digest();
+
+    nativeAuthSessions.set(sessionId, {
+      sessionId,
+      claimSecretHash,
+      nonce,
+      returnTarget,
+      expiresAtMs: Date.now() + 180_000,
+      idToken: null,
+      error: null,
+    });
+
+    const base = resolveAuthorizedOAuthBase(req);
+    const redirectUri = `${base}/__/auth/handler`;
+    const state = `native_${sessionId}`;
+    const authUrl =
+      `https://accounts.google.com/o/oauth2/auth` +
+      `?response_type=id_token` +
+      `&client_id=${encodeURIComponent(firebaseOAuthClientId)}` +
+      `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+      `&scope=${encodeURIComponent('openid email profile')}` +
+      `&nonce=${encodeURIComponent(nonce)}` +
+      `&state=${encodeURIComponent(state)}` +
+      `&prompt=select_account`;
+
+    res.json({ sessionId, claimSecret, authUrl, redirectUri });
+  });
+
+  app.post('/api/auth/native/complete', async (req, res) => {
+    cleanupExpiredNativeAuth();
+    const state = typeof req.body?.state === 'string' ? req.body.state.trim() : '';
+    const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
+    const oauthErr = typeof req.body?.error === 'string' ? sanitizeText(req.body.error, 64, '') : '';
+
+    if (!/^native_[a-f0-9]{16,64}$/.test(state)) {
+      res.status(400).json({ ok: false, error: 'Invalid auth state.' });
+      return;
+    }
+    const sessionId = state.slice('native_'.length);
+    const sess = nativeAuthSessions.get(sessionId);
+    if (!sess || sess.expiresAtMs <= Date.now()) {
+      nativeAuthSessions.delete(sessionId);
+      res.status(410).json({ ok: false, error: 'Auth session expired.' });
+      return;
+    }
+
+    if (oauthErr) {
+      sess.error = oauthErr;
+      res.json({
+        ok: false,
+        deepLink: `com.shaashboon.game://auth-callback?session=${encodeURIComponent(sessionId)}&status=cancelled`,
+      });
+      return;
+    }
+
+    if (!idToken || idToken.length > 8192) {
+      res.status(400).json({ ok: false, error: 'Missing Google ID token.' });
+      return;
+    }
+
+    try {
+      await verifyGoogleIdToken(idToken, sess.nonce);
+      sess.idToken = idToken;
+      res.json({
+        ok: true,
+        deepLink: `com.shaashboon.game://auth-callback?session=${encodeURIComponent(sessionId)}&status=ok`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Token verification failed.';
+      sess.error = msg;
+      res.status(400).json({ ok: false, error: msg });
+    }
+  });
+
+  app.post('/api/auth/native/claim', (req, res) => {
+    cleanupExpiredNativeAuth();
+    const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
+    const claimSecret = typeof req.body?.claimSecret === 'string' ? req.body.claimSecret.trim() : '';
+
+    if (!/^[a-f0-9]{16,64}$/.test(sessionId) || !claimSecret) {
+      res.status(400).json({ status: 'expired' });
+      return;
+    }
+
+    const sess = nativeAuthSessions.get(sessionId);
+    if (!sess || sess.expiresAtMs <= Date.now()) {
+      nativeAuthSessions.delete(sessionId);
+      res.json({ status: 'expired' });
+      return;
+    }
+
+    const candidateHash = crypto.createHash('sha256').update(claimSecret, 'utf8').digest();
+    if (
+      candidateHash.length !== sess.claimSecretHash.length ||
+      !crypto.timingSafeEqual(candidateHash, sess.claimSecretHash)
+    ) {
+      res.status(403).json({ status: 'expired' });
+      return;
+    }
+
+    if (sess.error) {
+      const errMsg = sess.error;
+      nativeAuthSessions.delete(sessionId);
+      res.json({ status: 'error', error: errMsg });
+      return;
+    }
+
+    if (sess.idToken) {
+      const token = sess.idToken;
+      const returnTarget = sess.returnTarget;
+      nativeAuthSessions.delete(sessionId);
+      res.json({ status: 'ready', idToken: token, returnTarget });
+      return;
+    }
+
+    res.json({ status: 'pending' });
+  });
 
   app.get('/api/bosses', (_req, res) => {
     res.json({ bosses: ONLINE_BOSSES });
@@ -712,6 +1043,124 @@ async function startServer() {
       code = `CHN${Math.floor(1000 + Math.random() * 8999)}`;
     }
     res.json({ roomCode: code, isNew: true });
+  });
+
+  // Same-origin & native OAuth callback handler matching registered Google Redirect URI (/__/auth/handler)
+  app.get('/__/auth/handler', (_req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(`<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>تأكيد تسجيل الدخول بحساب Google — شعشبون</title>
+  <style>
+    body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#020617;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;padding:20px}
+    .card{max-width:420px;width:100%;background:#0f172a;border:2px solid #38bdf8;border-radius:24px;padding:24px;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+    h1{font-size:20px;margin:0 0 10px;color:#fcd34d}
+    p{font-size:14px;line-height:1.6;color:#cbd5e1;margin:0 0 18px}
+    .btn{display:inline-block;padding:12px 24px;border-radius:14px;background:#38bdf8;color:#020617;font-weight:800;text-decoration:none;font-size:14px}
+    .err{color:#fda4af}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1 id="title">جاري إتمام تسجيل الدخول...</h1>
+    <p id="msg">يرجى الانتظار لحظة لإعادتك إلى ساحة الأونلاين داخل اللعبة.</p>
+    <a id="btn" class="btn" href="/" style="display:none">العودة إلى اللعبة</a>
+  </div>
+  <script>
+    (function(){
+      var titleEl = document.getElementById('title');
+      var msgEl = document.getElementById('msg');
+      var btnEl = document.getElementById('btn');
+      var hashParams = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
+      var queryParams = new URLSearchParams(window.location.search || '');
+      var state = hashParams.get('state') || queryParams.get('state') || '';
+      var idToken = hashParams.get('id_token') || '';
+      var oauthError = hashParams.get('error') || queryParams.get('error') || '';
+
+      function showBack(title, message, href, isError) {
+        titleEl.textContent = title;
+        msgEl.textContent = message;
+        if (isError) msgEl.className = 'err';
+        if (href) {
+          btnEl.setAttribute('href', href);
+          btnEl.style.display = 'inline-block';
+        }
+      }
+
+      if (state.indexOf('native_') === 0) {
+        fetch('/api/auth/native/complete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ state: state, idToken: idToken, error: oauthError })
+        })
+          .then(function(r){ return r.json(); })
+          .then(function(data){
+            var deepLink = (data && typeof data.deepLink === 'string' && data.deepLink.indexOf('com.shaashboon.game://') === 0)
+              ? data.deepLink
+              : 'com.shaashboon.game://auth-callback';
+            if (data && data.ok) {
+              showBack('تم تسجيل الدخول بنجاح!', 'جاري إعادتك تلقائياً إلى ساحة الأونلاين داخل اللعبة...', deepLink, false);
+              window.location.replace(deepLink);
+            } else {
+              showBack('تعذر إكمال تسجيل الدخول', 'تم إلغاء العملية أو تعذر التحقق. اضغط للعودة إلى اللعبة.', deepLink, true);
+              setTimeout(function(){ window.location.replace(deepLink); }, 600);
+            }
+          })
+          .catch(function(){
+            showBack('تعذر الاتصال بالخادم', 'اضغط على الزر أدناه للعودة إلى اللعبة والمحاولة مجدداً.', 'com.shaashboon.game://auth-callback', true);
+          });
+        return;
+      }
+
+      if (state.indexOf('web_popup_') === 0) {
+        var payload = { type: 'shaashboon_google_oauth', state: state, idToken: idToken, error: oauthError };
+        try {
+          if (window.opener && !window.opener.closed) {
+            window.opener.postMessage(payload, window.location.origin);
+          }
+        } catch (e) {}
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            var bc = new BroadcastChannel('shaashboon_google_oauth');
+            bc.postMessage(payload);
+            bc.close();
+          }
+        } catch (e) {}
+        try {
+          localStorage.setItem('shaashboon_oauth_popup_msg', JSON.stringify(payload));
+        } catch (e) {}
+
+        if (idToken && !oauthError) {
+          showBack('تم تسجيل الدخول بنجاح!', 'يمكنك الآن إغلاق هذه النافذة والعودة لساحة الأونلاين.', '/', false);
+          setTimeout(function(){ try { window.close(); } catch (e) {} }, 250);
+        } else {
+          showBack('تم إلغاء تسجيل الدخول', 'اضغط للعودة إلى اللعبة والمحاولة مجدداً.', '/', true);
+        }
+        return;
+      }
+
+      if (state.indexOf('web_redir_') === 0) {
+        try {
+          sessionStorage.setItem('shaashboon_web_redirect_result', JSON.stringify({
+            state: state,
+            idToken: idToken,
+            error: oauthError,
+            at: Date.now()
+          }));
+        } catch (e) {}
+        window.location.replace('/?auth_return=1');
+        return;
+      }
+
+      showBack('تمت معالجة الجلسة', 'اضغط على الزر للعودة إلى ساحة الأونلاين في اللعبة.', '/', Boolean(oauthError));
+    })();
+  </script>
+</body>
+</html>`);
   });
 
   if (process.env.NODE_ENV !== 'production') {
