@@ -7,6 +7,7 @@ import {
   Crown,
   Eye,
   Flame,
+  Gamepad2,
   LogOut,
   Music,
   RotateCcw,
@@ -40,6 +41,7 @@ import {
   GraphicsQuality,
 } from '../game/types';
 import { CharacterAvatar } from './CharacterAvatar';
+import { PsControllerMapperModal } from './PsControllerMapperModal';
 import { WeaponThumbnail } from './WeaponThumbnail';
 
 interface HarbShaashboonViewProps {
@@ -50,6 +52,9 @@ interface HarbShaashboonViewProps {
   mapId: FpsMapId;
   roomCode: string;
   wmPlayerWeapon: FpsWeaponId;
+  customDurationSec?: number;
+  customNoBots?: boolean;
+  preferredTeam?: 'blue' | 'red';
   authUid: string | null;
   onlineUsername: string | null;
   settings: GameSettings;
@@ -74,6 +79,7 @@ const INITIAL_HUD: FpsHudSnapshot = {
   ammoInMag: 30,
   ammoReserve: 240,
   isReloading: false,
+  reloadProgress: 0,
   isAds: false,
   isSliding: false,
   isCrouching: false,
@@ -126,6 +132,9 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
   mapId,
   roomCode,
   wmPlayerWeapon,
+  customDurationSec,
+  customNoBots,
+  preferredTeam,
   authUid,
   onlineUsername,
   settings,
@@ -155,12 +164,16 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
   });
 
   const [hud, setHud] = useState<FpsHudSnapshot>(INITIAL_HUD);
+  const [wsReconnecting, setWsReconnecting] = useState(false);
   const [showHeroPicker, setShowHeroPicker] = useState(false);
   const [showDanceMenu, setShowDanceMenu] = useState(false);
   const [showWeaponDrawer, setShowWeaponDrawer] = useState(false);
   const [showMatchSettings, setShowMatchSettings] = useState(false);
+  const [showControllerMapper, setShowControllerMapper] = useState(false);
   const [showExitConfirm, setShowExitConfirm] = useState(false);
-  const [weaponCat, setWeaponCat] = useState<FpsWeaponCategory | 'all'>('all');
+  const [weaponCat, setWeaponCat] = useState<
+    FpsWeaponCategory | 'all' | 'rare_legendary'
+  >('all');
   const [joyKnob, setJoyKnob] = useState({ x: 0, y: 0 });
 
   const rewardRef = useRef(onRewardCoins);
@@ -175,8 +188,9 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
     const effectiveUid = authUid || `guest_${selectedCharacterId}_${Math.floor(Math.random() * 999)}`;
     const effectiveName = onlineUsername || getCharacterById(selectedCharacterId).nameAr;
 
-    const ws = new WebSocket(getWsUrl('/ws/fps-arena'));
-    wsRef.current = ws;
+    let unmounted = false;
+    let reconnectTimer = 0;
+    let attempt = 0;
 
     const engine = new HarbShaashboonEngine({
       mountEl: mount,
@@ -189,6 +203,9 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
       perspective: fpsProfile.perspective,
       danceId: fpsProfile.selectedDance,
       wmPlayerWeapon,
+      customDurationSec,
+      customNoBots,
+      preferredTeam,
       settings,
       onHudUpdate: (snap) => setHud(snap),
       onKillRewardCoins: (c) => rewardRef.current(c),
@@ -200,13 +217,15 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
         setShowMatchSettings((s) => !s);
       },
       onEmitLocalState: (st) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'fps_state', payload: st }));
+        const sock = wsRef.current;
+        if (sock && sock.readyState === WebSocket.OPEN) {
+          sock.send(JSON.stringify({ type: 'fps_state', payload: st }));
         }
       },
       onHitRemotePlayer: (targetUid, damage, headshot, weaponNameAr) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(
+        const sock = wsRef.current;
+        if (sock && sock.readyState === WebSocket.OPEN) {
+          sock.send(
             JSON.stringify({
               type: 'fps_hit',
               payload: { targetUid, damage, headshot, weaponNameAr },
@@ -217,54 +236,77 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
     });
     engineRef.current = engine;
 
-    ws.addEventListener('open', () => {
-      ws.send(
-        JSON.stringify({
-          type: 'join_fps_room',
-          payload: {
-            roomCode,
-            mode,
-            uid: effectiveUid,
-            username: effectiveName,
-            characterId: selectedCharacterId,
-            weaponId: fpsProfile.selectedWeaponId,
-            skinHex: fpsProfile.weaponSkinHex,
-          },
-        })
-      );
-    });
+    const connectWs = () => {
+      if (unmounted) return;
+      const ws = new WebSocket(getWsUrl('/ws/fps-arena'));
+      wsRef.current = ws;
 
-    ws.addEventListener('message', (ev) => {
-      try {
-        const msg = JSON.parse(String(ev.data)) as {
-          type?: string;
-          payload?: {
-            players?: RemoteFpsPlayer[];
-            damage?: number;
-            attackerName?: string;
-            weaponNameAr?: string;
+      ws.addEventListener('open', () => {
+        attempt = 0;
+        setWsReconnecting(false);
+        ws.send(
+          JSON.stringify({
+            type: 'join_fps_room',
+            payload: {
+              roomCode,
+              mode,
+              uid: effectiveUid,
+              username: effectiveName,
+              characterId: selectedCharacterId,
+              weaponId: fpsProfile.selectedWeaponId,
+              skinHex: fpsProfile.weaponSkinHex,
+              preferredTeam: preferredTeam ?? (mode === 'quad_team' ? 'blue' : undefined),
+            },
+          })
+        );
+      });
+
+      ws.addEventListener('message', (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data)) as {
+            type?: string;
+            payload?: {
+              players?: RemoteFpsPlayer[];
+              damage?: number;
+              attackerName?: string;
+              weaponNameAr?: string;
+            };
           };
-        };
-        if (msg.type === 'fps_room_state' && msg.payload?.players) {
-          const others = msg.payload.players.filter((p) => p.uid !== effectiveUid);
-          engine.applyRemotePlayers(others);
-        } else if (msg.type === 'fps_incoming_hit' && msg.payload) {
-          engine.applyIncomingHit(
-            msg.payload.damage ?? 20,
-            msg.payload.attackerName ?? 'لاعب أونلاين',
-            msg.payload.weaponNameAr ?? 'سلاح'
-          );
+          if (msg.type === 'fps_room_state' && msg.payload?.players) {
+            const others = msg.payload.players.filter((p) => p.uid !== effectiveUid);
+            engine.applyRemotePlayers(others);
+          } else if (msg.type === 'fps_incoming_hit' && msg.payload) {
+            engine.applyIncomingHit(
+              msg.payload.damage ?? 20,
+              msg.payload.attackerName ?? 'لاعب أونلاين',
+              msg.payload.weaponNameAr ?? 'سلاح'
+            );
+          }
+        } catch {
+          // ignore malformed packets
         }
-      } catch {
-        // ignore malformed packets
-      }
-    });
+      });
+
+      ws.addEventListener('close', () => {
+        if (unmounted) return;
+        setWsReconnecting(true);
+        const delay = Math.min(8000, 1000 * Math.pow(2, attempt++));
+        reconnectTimer = window.setTimeout(connectWs, delay);
+      });
+    };
+
+    connectWs();
 
     return () => {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'leave_fps_room', payload: {} }));
+      unmounted = true;
+      window.clearTimeout(reconnectTimer);
+      const sock = wsRef.current;
+      if (sock) {
+        if (sock.readyState === WebSocket.OPEN) {
+          sock.send(JSON.stringify({ type: 'leave_fps_room', payload: {} }));
+        }
+        sock.close();
       }
-      ws.close();
       wsRef.current = null;
       engine.dispose();
       engineRef.current = null;
@@ -373,6 +415,19 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
   const renderOpticalScope = () => {
     if (!hud.isAds || hud.weaponId === 'knife') return null;
 
+    const weaponSpec = FPS_WEAPONS[hud.weaponId];
+    if (weaponSpec?.category === 'pistol') {
+      return (
+        <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center">
+          <div className="relative flex items-center justify-center gap-3">
+            <div className="w-1 h-4 bg-zinc-900 border border-white/70 rounded-sm" />
+            <div className="w-1.5 h-1.5 rounded-full bg-amber-300 shadow-[0_0_6px_#fbbf24]" />
+            <div className="w-1 h-4 bg-zinc-900 border border-white/70 rounded-sm" />
+          </div>
+        </div>
+      );
+    }
+
     if (hud.scopeType === 'x4' || hud.scopeType === 'x8') {
       return (
         <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center">
@@ -433,9 +488,38 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
       {/* Optical ADS Scope */}
       {renderOpticalScope()}
 
-      {/* Center Crosshair & Hitmarker */}
+      {/* Center Crosshair, Reload Ring & Hitmarker */}
       <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center">
-        {!hud.isAds && (
+        {hud.isReloading && (
+          <div className="relative flex items-center justify-center">
+            <svg className="w-16 h-16 -rotate-90" viewBox="0 0 64 64">
+              <circle
+                cx="32"
+                cy="32"
+                r="24"
+                fill="none"
+                stroke="rgba(255,255,255,0.22)"
+                strokeWidth="4"
+              />
+              <circle
+                cx="32"
+                cy="32"
+                r="24"
+                fill="none"
+                stroke="#facc15"
+                strokeWidth="4"
+                strokeLinecap="round"
+                strokeDasharray={150.8}
+                strokeDashoffset={150.8 * (1 - Math.max(0, Math.min(1, hud.reloadProgress)))}
+              />
+            </svg>
+            <span className="absolute text-[9px] font-black text-amber-300 tabular-nums">
+              {Math.round(hud.reloadProgress * 100)}%
+            </span>
+          </div>
+        )}
+
+        {!hud.isAds && !hud.isReloading && (
           <div className="relative flex items-center justify-center">
             <div
               className="absolute w-2.5 h-0.5 bg-white shadow"
@@ -500,10 +584,11 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
                 }
                 setShowMatchSettings(true);
               }}
-              className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sky-300 cursor-pointer"
-              title="الإعدادات"
+              className="px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sky-300 text-xs font-black flex items-center gap-1 cursor-pointer"
+              title="الإعدادات وتخصيص اليد"
             >
-              <SettingsIcon className="w-4 h-4" />
+              <SettingsIcon className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">الإعدادات</span>
             </button>
             <button
               type="button"
@@ -540,6 +625,34 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
               </div>
             ))}
           </div>
+
+          {hud.squadMates && hud.squadMates.length > 0 && (
+            <div className="bg-zinc-950/88 border border-sky-500/40 rounded-xl p-1.5 space-y-1 w-36 shadow-lg">
+              <div className="text-[9px] font-black text-sky-300">الفرقة ({hud.squadMates.length})</div>
+              {hud.squadMates.map((mate) => (
+                <div key={mate.uid} className="space-y-0.5">
+                  <div className="flex items-center justify-between text-[9px] font-bold">
+                    <span className={mate.alive ? 'text-white truncate' : 'text-rose-400 line-through truncate'}>
+                      {mate.username}
+                    </span>
+                    <span className="text-amber-300 tabular-nums shrink-0">{mate.kills}K</span>
+                  </div>
+                  <div className="h-1 bg-zinc-800 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full ${mate.alive ? 'bg-emerald-400' : 'bg-rose-600'}`}
+                      style={{ width: `${Math.max(0, Math.min(100, mate.hp))}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {wsReconnecting && (
+            <div className="bg-amber-500/20 border border-amber-400/60 rounded-lg px-2 py-0.5 text-[10px] font-black text-amber-200 w-fit">
+              جاري إعادة الاتصال...
+            </div>
+          )}
         </div>
 
         {/* Clean Compact Mode Scoreboard */}
@@ -550,6 +663,13 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
               <span>الناجون: {hud.brAliveCount}/{hud.brTotalCount}</span>
               <span className="text-rose-300">الزون: {hud.brZoneRadius}m</span>
               <span className="text-emerald-300">قتلى: {hud.kills}</span>
+            </div>
+          )}
+          {hud.mode === 'quad_team' && (
+            <div className="text-xs font-black flex items-center gap-2.5 tabular-nums">
+              <span className="text-sky-400">الأزرق: {hud.blueScore}</span>
+              <span className="text-zinc-400">/ 35</span>
+              <span className="text-rose-400">الأحمر: {hud.redScore}</span>
             </div>
           )}
           {(hud.mode === 'tdm' || hud.mode === 'sniper_only') && (
@@ -615,6 +735,12 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
             <div className="text-xs font-black text-amber-300 tabular-nums">
               التدريب · {hud.score} نقطة
             </div>
+          )}
+          {hud.matchRemainingSec !== undefined && hud.matchRemainingSec > 0 && (
+            <span className="bg-amber-400/20 border border-amber-400/50 text-amber-200 px-2 py-0.5 rounded-full text-[10px] font-black tabular-nums">
+              {Math.floor(hud.matchRemainingSec / 60)}:
+              {String(Math.floor(hud.matchRemainingSec % 60)).padStart(2, '0')}
+            </span>
           )}
           {hud.realPlayersCount > 1 && (
             <span className="bg-emerald-500 text-zinc-950 px-2 py-0.5 rounded-full text-[10px] font-black">
@@ -855,10 +981,20 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
             <span className="text-amber-300 truncate">{hud.weaponNameAr}</span>
             {hud.weaponId !== 'knife' && (
               <span className="text-white tabular-nums">
-                {hud.isReloading ? 'جاري التعبئة...' : `${hud.ammoInMag} / ${hud.ammoReserve}`}
+                {hud.isReloading
+                  ? `تعبئة ${Math.round(hud.reloadProgress * 100)}%`
+                  : `${hud.ammoInMag} / ${hud.ammoReserve}`}
               </span>
             )}
           </div>
+          {hud.isReloading && (
+            <div className="h-1.5 w-full bg-zinc-800 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-amber-400 transition-all duration-75"
+                style={{ width: `${Math.max(0, Math.min(100, hud.reloadProgress * 100))}%` }}
+              />
+            </div>
+          )}
           <div className="flex items-center justify-between text-[10px] font-black">
             <span className="text-sky-300 flex items-center gap-1">
               <Shield className="w-3 h-3" /> درع {hud.armor}
@@ -1127,6 +1263,8 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
             <div className="p-4 overflow-y-auto grid grid-cols-2 sm:grid-cols-4 gap-2 game-scroll">
               {(weaponCat === 'all'
                 ? WEAPON_LIST
+                : weaponCat === 'rare_legendary'
+                ? WEAPON_LIST.filter((w) => w.rarity === 'rare' || w.rarity === 'legendary')
                 : WEAPON_LIST.filter((w) => w.category === weaponCat)
               ).map((w) => (
                 <button
@@ -1139,6 +1277,10 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
                   className={`p-2 rounded-xl border text-right flex flex-col gap-1 cursor-pointer ${
                     w.id === hud.weaponId
                       ? 'bg-amber-400/20 border-amber-400 text-white'
+                      : w.rarity === 'legendary'
+                      ? 'bg-amber-950/35 border-amber-500/70 text-amber-100'
+                      : w.rarity === 'rare'
+                      ? 'bg-sky-950/35 border-sky-500/60 text-sky-100'
                       : 'bg-zinc-950 border-zinc-800 text-zinc-200 hover:border-amber-400/60'
                   }`}
                 >
@@ -1426,6 +1568,17 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
                     />
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMatchSettings(false);
+                    setShowControllerMapper(true);
+                  }}
+                  className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Gamepad2 className="w-4 h-4" />
+                  <span>تخصيص أزرار يد البلايستيشن (14 زراً)</span>
+                </button>
               </div>
             </div>
 
@@ -1448,6 +1601,15 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Full 14-Button PlayStation Controller Mapper */}
+      {showControllerMapper && (
+        <PsControllerMapperModal
+          bindings={settings.psBindings}
+          onSave={(psBindings) => onUpdateSettings({ ...settings, psBindings })}
+          onClose={() => setShowControllerMapper(false)}
+        />
       )}
 
       {/* Early Exit Penalty (-15 RP) Confirmation Modal */}

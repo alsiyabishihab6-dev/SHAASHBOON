@@ -5,9 +5,11 @@ import {
   Crosshair,
   Gamepad2,
   Grid,
+  Link2,
   Play,
   Settings,
   ShoppingBag,
+  Skull,
   Swords,
   Trophy,
   Users,
@@ -30,6 +32,8 @@ interface TitleOverlayProps {
   onOpenShop: (tab: 'select' | 'shop') => void;
   onOpenOnline: () => void;
   onOpenHarbShaashboon: () => void;
+  onOpenJafarito: () => void;
+  onOpenChains: () => void;
   onOpenAchievements: () => void;
   onOpenSettings: () => void;
   onToggleMusic: () => void;
@@ -46,6 +50,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onOpenShop,
   onOpenOnline,
   onOpenHarbShaashboon,
+  onOpenJafarito,
+  onOpenChains,
   onOpenAchievements,
   onOpenSettings,
   onToggleMusic,
@@ -329,6 +335,22 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         >
           <Crosshair className="w-4 h-4" />
           <span>حرب شعشبون 3D</span>
+        </button>
+
+        <button
+          onClick={onOpenJafarito}
+          className="flex items-center gap-1.5 bg-gradient-to-l from-red-900 via-red-700 to-zinc-900 hover:brightness-125 text-red-100 font-black text-xs sm:text-sm px-4 py-2.5 rounded-2xl border-2 border-red-500/80 shadow-[0_0_20px_rgba(185,28,28,0.45)] transition-transform active:scale-95 cursor-pointer"
+        >
+          <Skull className="w-4 h-4 text-red-300" />
+          <span>السفاح جعفريتو · SXF4</span>
+        </button>
+
+        <button
+          onClick={onOpenChains}
+          className="flex items-center gap-1.5 bg-gradient-to-l from-emerald-500 via-teal-600 to-cyan-700 hover:brightness-110 text-white font-black text-xs sm:text-sm px-4 py-2.5 rounded-2xl border-2 border-emerald-300/80 shadow-[0_0_20px_rgba(16,185,129,0.4)] transition-transform active:scale-95 cursor-pointer"
+        >
+          <Link2 className="w-4 h-4 text-emerald-100" />
+          <span>سلاسل شعشبون · CHAINS</span>
         </button>
       </div>
     </div>

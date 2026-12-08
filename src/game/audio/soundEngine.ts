@@ -446,6 +446,30 @@ class ShaashboonAudioEngine {
     this.tone(540, 0.07, 'triangle', this.sfxVol(0.6), 720, 0.16);
   }
 
+  public playReloadMagOut(): void {
+    this.tone(240, 0.07, 'square', this.sfxVol(0.55), 140, 0);
+    this.tone(420, 0.04, 'triangle', this.sfxVol(0.45), 260, 0.02);
+    this.vibrate(10);
+  }
+
+  public playReloadMagIn(): void {
+    this.tone(310, 0.065, 'triangle', this.sfxVol(0.7), 560, 0);
+    this.tone(680, 0.05, 'square', this.sfxVol(0.45), 820, 0.03);
+    this.vibrate(14);
+  }
+
+  public playReloadBoltRack(): void {
+    this.tone(520, 0.06, 'sawtooth', this.sfxVol(0.65), 760, 0);
+    this.tone(860, 0.07, 'triangle', this.sfxVol(0.7), 440, 0.06);
+    this.vibrate(18);
+  }
+
+  public playInviteChime(): void {
+    this.tone(587.33, 0.08, 'sine', this.sfxVol(0.85), 587.33, 0);
+    this.tone(880, 0.14, 'triangle', this.sfxVol(0.95), 932, 0.08);
+    this.vibrate([15, 30, 20]);
+  }
+
   public playHitmarker(headshot = false): void {
     this.tone(headshot ? 1450 : 980, 0.055, 'sine', this.sfxVol(0.85), headshot ? 1900 : 720);
   }
@@ -470,6 +494,18 @@ class ShaashboonAudioEngine {
   public stopMusic(): void {
     if (this.musicAudio && !this.musicAudio.paused) {
       this.musicAudio.pause();
+    }
+  }
+
+  public hardStopMusic(): void {
+    this.musicMode = 'none';
+    if (this.musicAudio) {
+      this.musicAudio.pause();
+      try {
+        this.musicAudio.currentTime = 0;
+      } catch {
+        // ignore seek errors
+      }
     }
   }
 }

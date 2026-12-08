@@ -1,11 +1,13 @@
 import * as THREE from 'three';
-import { FpsScopeType, FpsWeaponCategory, FpsWeaponId } from '../types';
+import { FpsScopeType, FpsWeaponCategory, FpsWeaponId, FpsWeaponRarity } from '../types';
 
 export interface WeaponSpec3D {
   id: FpsWeaponId;
   nameAr: string;
   category: FpsWeaponCategory;
   categoryAr: string;
+  rarity?: FpsWeaponRarity;
+  accentColor?: number;
   damage: number;
   headshotDamage: number;
   pellets?: number;
@@ -34,8 +36,12 @@ export interface WeaponSpriteCrop {
   barrelPointsRight?: boolean;
 }
 
-export const WEAPON_CATEGORIES: Array<{ id: FpsWeaponCategory | 'all'; labelAr: string }> = [
-  { id: 'all', labelAr: 'الكل (54)' },
+export const WEAPON_CATEGORIES: Array<{
+  id: FpsWeaponCategory | 'all' | 'rare_legendary';
+  labelAr: string;
+}> = [
+  { id: 'all', labelAr: 'الكل (59)' },
+  { id: 'rare_legendary', labelAr: 'نادرة وأسطورية ✨' },
   { id: 'assault', labelAr: 'هجوم' },
   { id: 'smg', labelAr: 'رشاش خفيف' },
   { id: 'sniper', labelAr: 'قناصة' },
@@ -43,6 +49,7 @@ export const WEAPON_CATEGORIES: Array<{ id: FpsWeaponCategory | 'all'; labelAr: 
   { id: 'shotgun', labelAr: 'شوتجن' },
   { id: 'pistol', labelAr: 'مسدسات' },
   { id: 'explosive', labelAr: 'متفجرات' },
+  { id: 'melee', labelAr: 'قريب' },
 ];
 
 const SHEET_MODERN = '/assets/aistudio/DRO-TrlXUAA2B0a_4c121d6a.jpeg';
@@ -1068,6 +1075,104 @@ export const FPS_WEAPONS: Record<FpsWeaponId, WeaponSpec3D> = {
     range: 3.8,
     speedBonus: 1.16,
   },
+
+  // === RARE & LEGENDARY ARSENAL (3D CUSTOM COIL/EMISSIVE BUILDS) ===
+  chrono_dragon_ak: {
+    id: 'chrono_dragon_ak',
+    nameAr: 'كلاش تنين الزمن الأسطوري',
+    category: 'assault',
+    categoryAr: 'هجومي أسطوري',
+    rarity: 'legendary',
+    accentColor: 0x38bdf8,
+    damage: 44,
+    headshotDamage: 88,
+    fireIntervalSec: 0.095,
+    magSize: 36,
+    reserveMax: 252,
+    reloadSec: 1.25,
+    defaultAdsFov: 43,
+    recoilKick: 0.036,
+    range: 155,
+    speedBonus: 1.03,
+    supportsScope: true,
+  },
+  quantum_sniper_x: {
+    id: 'quantum_sniper_x',
+    nameAr: 'قناصة كوانتم X الأسطورية',
+    category: 'sniper',
+    categoryAr: 'قناصة أسطورية',
+    rarity: 'legendary',
+    accentColor: 0xa855f7,
+    damage: 135,
+    headshotDamage: 280,
+    fireIntervalSec: 0.78,
+    magSize: 7,
+    reserveMax: 63,
+    reloadSec: 1.55,
+    defaultAdsFov: 20,
+    recoilKick: 0.14,
+    range: 225,
+    speedBonus: 0.96,
+    supportsScope: true,
+  },
+  solar_valkyrie_smg: {
+    id: 'solar_valkyrie_smg',
+    nameAr: 'رشاش فالكيري الشمسي النادر',
+    category: 'smg',
+    categoryAr: 'رشاش نادر',
+    rarity: 'rare',
+    accentColor: 0xfacc15,
+    damage: 28,
+    headshotDamage: 56,
+    fireIntervalSec: 0.058,
+    magSize: 42,
+    reserveMax: 294,
+    reloadSec: 1.1,
+    defaultAdsFov: 50,
+    recoilKick: 0.021,
+    range: 108,
+    speedBonus: 1.12,
+    supportsScope: true,
+  },
+  obsidian_plasma_shotgun: {
+    id: 'obsidian_plasma_shotgun',
+    nameAr: 'شوزن البلازما البركانية النادر',
+    category: 'shotgun',
+    categoryAr: 'شوتجن نادر',
+    rarity: 'rare',
+    accentColor: 0xf43f5e,
+    damage: 24,
+    headshotDamage: 42,
+    pellets: 9,
+    spread: 0.048,
+    fireIntervalSec: 0.44,
+    magSize: 8,
+    reserveMax: 64,
+    reloadSec: 1.4,
+    defaultAdsFov: 55,
+    recoilKick: 0.11,
+    range: 56,
+    speedBonus: 1.04,
+  },
+  cyber_katana_legend: {
+    id: 'cyber_katana_legend',
+    nameAr: 'كاتانا السايبر الأسطورية',
+    category: 'melee',
+    categoryAr: 'سيف أسطوري',
+    rarity: 'legendary',
+    accentColor: 0x22d3ee,
+    damage: 135,
+    headshotDamage: 195,
+    fireIntervalSec: 0.28,
+    magSize: 1,
+    reserveMax: 0,
+    reloadSec: 0,
+    defaultAdsFov: 68,
+    recoilKick: 0.07,
+    isMelee: true,
+    range: 4.5,
+    speedBonus: 1.2,
+  },
 };
 
 export const WEAPON_LIST: WeaponSpec3D[] = Object.values(FPS_WEAPONS);
@@ -1142,6 +1247,77 @@ function buildKnifeCutoutCanvas(): HTMLCanvasElement {
   return c;
 }
 
+function buildRareWeaponCutoutCanvas(weaponId: FpsWeaponId): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  if (!ctx) return c;
+
+  const spec = FPS_WEAPONS[weaponId];
+  const hex = `#${(spec?.accentColor ?? 0x38bdf8).toString(16).padStart(6, '0')}`;
+
+  if (weaponId === 'cyber_katana_legend') {
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.roundRect(172, 60, 68, 16, 4);
+    ctx.fill();
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(164, 46, 10, 44);
+    const bladeGrad = ctx.createLinearGradient(14, 44, 166, 76);
+    bladeGrad.addColorStop(0, '#f8fafc');
+    bladeGrad.addColorStop(0.55, hex);
+    bladeGrad.addColorStop(1, '#1e293b');
+    ctx.fillStyle = bladeGrad;
+    ctx.beginPath();
+    ctx.moveTo(164, 56);
+    ctx.quadraticCurveTo(88, 46, 14, 56);
+    ctx.lineTo(28, 70);
+    ctx.quadraticCurveTo(96, 62, 164, 70);
+    ctx.closePath();
+    ctx.fill();
+    return c;
+  }
+
+  // Barrel points LEFT (-X) matching existing thumbnails
+  ctx.fillStyle = '#0f172a';
+  ctx.beginPath();
+  ctx.roundRect(42, 46, 152, 24, 5);
+  ctx.fill();
+  ctx.fillStyle = '#1e293b';
+  ctx.beginPath();
+  ctx.roundRect(174, 44, 62, 26, 4);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.roundRect(144, 66, 20, 34, 4);
+  ctx.fill();
+  // Barrel
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillRect(10, 50, 44, 8);
+  // Mag
+  ctx.fillStyle = '#334155';
+  ctx.beginPath();
+  ctx.moveTo(96, 68);
+  ctx.lineTo(118, 68);
+  ctx.lineTo(108, 108);
+  ctx.lineTo(86, 104);
+  ctx.closePath();
+  ctx.fill();
+  // Scope/Rail
+  if (spec.supportsScope) {
+    ctx.fillStyle = '#1e293b';
+    ctx.beginPath();
+    ctx.roundRect(78, 28, 78, 14, 6);
+    ctx.fill();
+  }
+  // Neon Rare/Legendary Core Trim
+  ctx.fillStyle = hex;
+  ctx.fillRect(48, 52, 118, 5);
+  ctx.fillRect(92, 82, 20, 5);
+  if (spec.supportsScope) ctx.fillRect(88, 33, 54, 4);
+  return c;
+}
+
 function stripNearWhiteBackground(ctx: CanvasRenderingContext2D, w: number, h: number): void {
   const imgData = ctx.getImageData(0, 0, w, h);
   const d = imgData.data;
@@ -1163,7 +1339,7 @@ function stripNearWhiteBackground(ctx: CanvasRenderingContext2D, w: number, h: n
 
 /**
  * Generates or returns a cached transparent-background 2D sprite CanvasTexture
- * oriented consistently so barrel/tip points toward LEFT (-X / u=0).
+ * for 2D Armory HUD cards, oriented consistently so barrel/tip points LEFT (-X / u=0).
  */
 export function getWeaponCutoutTexture(weaponId: FpsWeaponId): THREE.CanvasTexture {
   const existing = weaponSpriteTextureCache.get(weaponId);
@@ -1177,8 +1353,10 @@ export function getWeaponCutoutTexture(weaponId: FpsWeaponId): THREE.CanvasTextu
   if (weaponId === 'knife') {
     const knifeCanvas = buildKnifeCutoutCanvas();
     ctx?.drawImage(knifeCanvas, 0, 0);
+  } else if (!WEAPON_SPRITE_CROPS[weaponId]) {
+    const rareCanvas = buildRareWeaponCutoutCanvas(weaponId);
+    ctx?.drawImage(rareCanvas, 0, 0);
   } else if (ctx) {
-    // Immediate placeholder silhouette until sprite sheet finishes decoding (fast cached)
     ctx.fillStyle = '#334155';
     ctx.fillRect(28, 46, 180, 26);
     ctx.fillRect(140, 66, 26, 36);
@@ -1218,12 +1396,388 @@ export function getWeaponCutoutTexture(weaponId: FpsWeaponId): THREE.CanvasTextu
 export interface BuiltViewmodels {
   root: THREE.Group;
   models: Record<FpsWeaponId, THREE.Group>;
+  magGroups: Partial<Record<FpsWeaponId, THREE.Group>>;
+  boltGroups: Partial<Record<FpsWeaponId, THREE.Group>>;
   minigunBarrels: THREE.Group | null;
   muzzleFlash: THREE.Mesh;
   skinMat: THREE.MeshStandardMaterial;
   accentMat: THREE.MeshStandardMaterial;
   setSkinHex: (hex: string) => void;
   setAccentHex: (hexNum: number) => void;
+}
+
+interface WeaponMeshMaterials {
+  skinMat: THREE.MeshStandardMaterial;
+  darkSteelMat: THREE.MeshStandardMaterial;
+  steelMat: THREE.MeshStandardMaterial;
+  woodMat: THREE.MeshStandardMaterial;
+  polyMat: THREE.MeshStandardMaterial;
+  goldMat: THREE.MeshStandardMaterial;
+  accentMat: THREE.MeshStandardMaterial;
+}
+
+function makeCenteredExtrude(
+  pts: Array<[number, number]>,
+  depth: number,
+  bevelSize = 0.004
+): THREE.ExtrudeGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) shape.lineTo(pts[i][0], pts[i][1]);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled: bevelSize > 0,
+    bevelThickness: bevelSize,
+    bevelSize,
+    bevelSegments: 2,
+  });
+  geo.translate(0, 0, -depth / 2);
+  // Rotate so shape X maps to -Z (forward barrel) and extrude Z maps to X (width)
+  geo.rotateY(Math.PI / 2);
+  return geo;
+}
+
+function buildProceduralWeaponAssembly(
+  weaponId: FpsWeaponId,
+  mats: WeaponMeshMaterials,
+  forFirstPerson: boolean
+): {
+  gun: THREE.Group;
+  magGroup?: THREE.Group;
+  boltGroup?: THREE.Group;
+  spinGroup?: THREE.Group;
+} {
+  const spec = FPS_WEAPONS[weaponId];
+  const gun = new THREE.Group();
+
+  const isRare = spec.rarity === 'rare' || spec.rarity === 'legendary';
+  const bodyMat = isRare
+    ? new THREE.MeshStandardMaterial({
+        color: spec.rarity === 'legendary' ? 0x0f172a : 0x1e293b,
+        roughness: 0.22,
+        metalness: 0.88,
+      })
+    : weaponId === 'akm' || weaponId === 'rpk' || weaponId === 'rpd' || weaponId === 'stg44' || weaponId === 'stakeout' || weaponId === 'olympia'
+    ? mats.woodMat
+    : mats.polyMat;
+
+  const coreEmissive = isRare
+    ? new THREE.MeshStandardMaterial({
+        color: spec.accentColor ?? 0x38bdf8,
+        emissive: spec.accentColor ?? 0x38bdf8,
+        emissiveIntensity: spec.rarity === 'legendary' ? 1.4 : 0.95,
+        roughness: 0.2,
+        metalness: 0.4,
+      })
+    : mats.accentMat;
+
+  // --- GRENADE M67 ---
+  if (spec.isGrenade) {
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.068, 16, 12), mats.polyMat);
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.071, 0.071, 0.02, 16), mats.goldMat);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.026, 0.032, 12), mats.steelMat);
+    neck.position.y = 0.074;
+    const lever = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.068, 0.014), mats.steelMat);
+    lever.position.set(0.036, 0.048, 0);
+    lever.rotation.z = -0.35;
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.018, 0.004, 8, 16), mats.goldMat);
+    ring.position.set(-0.026, 0.088, 0);
+    gun.add(body, band, neck, lever, ring);
+    return { gun };
+  }
+
+  // --- MELEE: TACTICAL KNIFE / CYBER KATANA ---
+  if (spec.isMelee) {
+    const isKatana = weaponId === 'cyber_katana_legend';
+    const bladeLen = isKatana ? 0.68 : 0.25;
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, isKatana ? 0.22 : 0.12, 10), mats.polyMat);
+    grip.rotation.x = Math.PI / 2;
+    grip.position.set(0, 0, isKatana ? 0.1 : 0.05);
+    const guard = new THREE.Mesh(
+      new THREE.BoxGeometry(isKatana ? 0.095 : 0.065, 0.018, 0.02),
+      isKatana ? mats.goldMat : mats.steelMat
+    );
+    guard.position.set(0, 0, -0.01);
+
+    const bladeShapePts: Array<[number, number]> = isKatana
+      ? [
+          [0, -0.01],
+          [bladeLen * 0.7, -0.002],
+          [bladeLen, 0.028],
+          [bladeLen * 0.65, 0.028],
+          [0, 0.016],
+        ]
+      : [
+          [0, -0.014],
+          [bladeLen * 0.78, -0.008],
+          [bladeLen, 0.006],
+          [0, 0.018],
+        ];
+    const blade = new THREE.Mesh(makeCenteredExtrude(bladeShapePts, 0.008, 0.002), mats.steelMat);
+    blade.position.set(0, 0, -0.01);
+
+    const edgeCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, -0.01, -0.015),
+      new THREE.Vector3(0, isKatana ? 0.005 : -0.006, -0.01 - bladeLen * 0.65),
+      new THREE.Vector3(0, isKatana ? 0.024 : 0.006, -0.01 - bladeLen),
+    ]);
+    const edgeGlow = new THREE.Mesh(new THREE.TubeGeometry(edgeCurve, 12, 0.0045, 6, false), coreEmissive);
+    gun.add(grip, guard, blade, edgeGlow);
+    if (!forFirstPerson) gun.rotation.x = -0.35;
+    return { gun };
+  }
+
+  // --- RPG-7 ROCKET LAUNCHER ---
+  if (weaponId === 'rpg7') {
+    const mainTube = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.042, 0.72, 14), mats.darkSteelMat);
+    mainTube.rotation.x = Math.PI / 2;
+    mainTube.position.set(0, 0.02, -0.14);
+    const woodShield = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.24, 12), mats.woodMat);
+    woodShield.rotation.x = Math.PI / 2;
+    woodShield.position.set(0, 0.02, -0.12);
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.068, 0.19, 12), mats.polyMat);
+    cone.rotation.x = -Math.PI / 2;
+    cone.position.set(0, 0.02, -0.58);
+    const flareTail = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.064, 0.14, 12), mats.steelMat);
+    flareTail.rotation.x = Math.PI / 2;
+    flareTail.position.set(0, 0.02, 0.26);
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.1, 0.04), mats.polyMat);
+    grip.position.set(0, -0.05, -0.08);
+    grip.rotation.x = 0.22;
+    gun.add(mainTube, woodShield, cone, flareTail, grip);
+    return { gun };
+  }
+
+  // --- FIREARMS: PISTOL, SMG, ASSAULT, SHOTGUN, LMG, SNIPER ---
+  const isPistol = spec.category === 'pistol';
+  const isSniper = spec.category === 'sniper';
+  const isShotgun = spec.category === 'shotgun';
+  const isLmg = spec.category === 'lmg';
+  const isSmg = spec.category === 'smg';
+  const isBullpup = weaponId === 'p90' || weaponId === 'aug' || weaponId === 'famas' || weaponId === 'wa2000';
+
+  const recvLen = isPistol ? 0.19 : isSmg ? 0.28 : isSniper ? 0.42 : isLmg ? 0.4 : 0.34;
+  const barrelLen = isPistol ? 0.09 : isSniper ? 0.56 : isShotgun ? 0.42 : isLmg ? 0.44 : isSmg ? 0.18 : 0.3;
+
+  // Sculpted Upper + Lower Receiver (ExtrudeGeometry)
+  const recvGeo = makeCenteredExtrude(
+    [
+      [-recvLen * 0.45, -0.032],
+      [recvLen * 0.55, -0.032],
+      [recvLen * 0.52, 0.042],
+      [-recvLen * 0.48, 0.038],
+    ],
+    isPistol ? 0.034 : 0.048,
+    0.005
+  );
+  const receiver = new THREE.Mesh(recvGeo, mats.skinMat);
+  receiver.position.set(0, 0, isPistol ? -0.1 : -0.14);
+  gun.add(receiver);
+
+  // Pistol Grip
+  const gripGeo = makeCenteredExtrude(
+    [
+      [-0.035, 0],
+      [0.01, 0],
+      [-0.015, -0.105],
+      [-0.056, -0.098],
+    ],
+    0.032,
+    0.004
+  );
+  const grip = new THREE.Mesh(gripGeo, isPistol ? mats.polyMat : bodyMat);
+  grip.position.set(0, -0.025, isPistol ? -0.02 : -0.01);
+  gun.add(grip);
+
+  // Stock (Rifles / Snipers / LMGs / Shotguns)
+  if (!isPistol) {
+    const stockLen = isBullpup ? 0.14 : 0.24;
+    const stockGeo = makeCenteredExtrude(
+      [
+        [-stockLen, -0.07],
+        [0, -0.018],
+        [0, 0.028],
+        [-stockLen, 0.02],
+      ],
+      0.038,
+      0.004
+    );
+    const stock = new THREE.Mesh(stockGeo, bodyMat);
+    stock.position.set(0, 0, -0.14 + recvLen * 0.44);
+    gun.add(stock);
+  }
+
+  // Handguard / Shroud
+  if (!isPistol) {
+    const hgLen = Math.max(0.14, barrelLen * 0.62);
+    const hg = new THREE.Mesh(
+      new THREE.BoxGeometry(0.044, 0.052, hgLen),
+      isShotgun ? bodyMat : mats.darkSteelMat
+    );
+    hg.position.set(0, 0.005, -0.14 - recvLen * 0.52 - hgLen * 0.45);
+    gun.add(hg);
+
+    if (isShotgun) {
+      const pump = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, hgLen * 0.72, 12), mats.polyMat);
+      pump.rotation.x = Math.PI / 2;
+      pump.position.set(0, -0.028, -0.14 - recvLen * 0.52 - hgLen * 0.45);
+      gun.add(pump);
+
+      const underTube = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.015, 0.015, barrelLen * 0.85, 10),
+        mats.steelMat
+      );
+      underTube.rotation.x = Math.PI / 2;
+      underTube.position.set(0, -0.018, -0.14 - recvLen * 0.52 - barrelLen * 0.42);
+      gun.add(underTube);
+    }
+  }
+
+  // Barrel & Lathe/Fluted Muzzle Brake
+  const barrelZ = isPistol ? -0.1 - recvLen * 0.5 - barrelLen * 0.45 : -0.14 - recvLen * 0.52 - barrelLen * 0.5;
+  const barrel = new THREE.Mesh(
+    new THREE.CylinderGeometry(isSniper ? 0.015 : 0.012, isSniper ? 0.017 : 0.014, barrelLen, 12),
+    mats.steelMat
+  );
+  barrel.rotation.x = Math.PI / 2;
+  barrel.position.set(0, isPistol ? 0.018 : 0.012, barrelZ);
+  gun.add(barrel);
+
+  const muzzlePts = [
+    new THREE.Vector2(0.012, 0),
+    new THREE.Vector2(0.024, 0.008),
+    new THREE.Vector2(0.024, 0.028),
+    new THREE.Vector2(0.018, 0.042),
+    new THREE.Vector2(0.024, 0.058),
+    new THREE.Vector2(0.016, 0.068),
+  ];
+  const muzzleBrake = new THREE.Mesh(new THREE.LatheGeometry(muzzlePts, 10), mats.darkSteelMat);
+  muzzleBrake.rotation.x = -Math.PI / 2;
+  muzzleBrake.position.set(0, isPistol ? 0.018 : 0.012, barrelZ - barrelLen * 0.5);
+  gun.add(muzzleBrake);
+
+  // Sniper Optical Scope / Tactical Rail Sight
+  const railZ = isPistol ? -0.1 : -0.16;
+  const topRail = new THREE.Mesh(
+    new THREE.BoxGeometry(0.026, 0.012, recvLen * 0.82),
+    mats.darkSteelMat
+  );
+  topRail.position.set(0, 0.046, railZ);
+  gun.add(topRail);
+
+  if (isSniper || weaponId === 'aug' || weaponId === 'g11') {
+    const scopeGroup = new THREE.Group();
+    scopeGroup.position.set(0, 0.082, -0.16);
+    const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.24, 14), mats.darkSteelMat);
+    tube.rotation.x = Math.PI / 2;
+    const frontBell = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.021, 0.07, 14), mats.darkSteelMat);
+    frontBell.rotation.x = Math.PI / 2;
+    frontBell.position.z = -0.13;
+    const backBell = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.02, 0.05, 14), mats.darkSteelMat);
+    backBell.rotation.x = Math.PI / 2;
+    backBell.position.z = 0.12;
+    const lens = new THREE.Mesh(new THREE.CircleGeometry(0.026, 14), coreEmissive);
+    lens.position.z = -0.166;
+    lens.rotation.y = Math.PI;
+    const mount1 = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.032, 0.022), mats.steelMat);
+    mount1.position.set(0, -0.024, -0.05);
+    const mount2 = mount1.clone();
+    mount2.position.set(0, -0.024, 0.05);
+    scopeGroup.add(tube, frontBell, backBell, lens, mount1, mount2);
+    gun.add(scopeGroup);
+  } else {
+    // Crisp mechanical front/rear iron sights
+    const frontPost = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.022, 0.012), coreEmissive);
+    frontPost.position.set(0, 0.044, barrelZ - barrelLen * 0.42);
+    const rearSight = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.018, 0.016), mats.steelMat);
+    rearSight.position.set(0, 0.052, railZ + recvLen * 0.34);
+    gun.add(frontPost, rearSight);
+  }
+
+  // Futuristic TubeGeometry Energy Rail / Dragon Trim on Rare/Legendary Weapons
+  if (isRare) {
+    const plasmaPath = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.026, 0.022, -0.04),
+      new THREE.Vector3(0.029, 0.025, -0.18),
+      new THREE.Vector3(0.025, 0.02, -0.34),
+      new THREE.Vector3(0.02, 0.016, barrelZ - barrelLen * 0.25),
+    ]);
+    const tubeRight = new THREE.Mesh(new THREE.TubeGeometry(plasmaPath, 16, 0.006, 6, false), coreEmissive);
+    const tubeLeft = tubeRight.clone();
+    tubeLeft.scale.x = -1;
+    gun.add(tubeRight, tubeLeft);
+
+    if (weaponId === 'chrono_dragon_ak') {
+      const crest = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.08, 5), mats.goldMat);
+      crest.rotation.x = -Math.PI * 0.36;
+      crest.position.set(0, 0.068, -0.22);
+      gun.add(crest);
+    }
+  }
+
+  // Detachable Magazine Group
+  const magGroup = new THREE.Group();
+  magGroup.position.set(0, -0.045, isPistol ? -0.02 : isBullpup ? 0.05 : -0.19);
+  if (isLmg && weaponId !== 'rpk') {
+    const drum = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.11, 0.095), mats.darkSteelMat);
+    const beltStripe = new THREE.Mesh(new THREE.BoxGeometry(0.094, 0.022, 0.07), mats.goldMat);
+    beltStripe.position.y = 0.028;
+    magGroup.add(drum, beltStripe);
+  } else if (weaponId === 'p90') {
+    const p90Mag = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.024, 0.22), coreEmissive);
+    p90Mag.position.set(0, 0.098, -0.08);
+    magGroup.add(p90Mag);
+  } else {
+    const magLen = isPistol ? 0.095 : isSmg ? 0.145 : isSniper ? 0.085 : 0.135;
+    const curveShift = spec.category === 'assault' || weaponId === 'ak74u' || weaponId === 'rpk' ? 0.028 : 0.008;
+    const magGeo = makeCenteredExtrude(
+      [
+        [-0.024, 0],
+        [0.026, 0],
+        [0.026 + curveShift, -magLen],
+        [-0.02 + curveShift, -magLen - 0.012],
+      ],
+      0.03,
+      0.003
+    );
+    const magMesh = new THREE.Mesh(magGeo, mats.steelMat);
+    const magStripe = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.018, 0.046), isRare ? coreEmissive : mats.goldMat);
+    magStripe.position.set(0, -magLen * 0.5, -curveShift * 0.5);
+    magGroup.add(magMesh, magStripe);
+  }
+  magGroup.userData.basePos = magGroup.position.clone();
+  gun.add(magGroup);
+
+  // Reciprocating Charging Bolt Group
+  const boltGroup = new THREE.Group();
+  boltGroup.position.set(0.03, 0.02, isPistol ? -0.09 : -0.14);
+  const boltHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.034, 8), mats.goldMat);
+  boltHandle.rotation.z = Math.PI / 2;
+  boltGroup.add(boltHandle);
+  boltGroup.userData.basePos = boltGroup.position.clone();
+  gun.add(boltGroup);
+
+  // Spinning Rotary Barrels for Death Machine Minigun
+  let spinGroup: THREE.Group | undefined;
+  if (weaponId === 'death_machine') {
+    spinGroup = new THREE.Group();
+    spinGroup.position.set(0, 0.008, -0.58);
+    for (let b = 0; b < 6; b++) {
+      const ang = (b / 6) * Math.PI * 2;
+      const br = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.28, 8), mats.steelMat);
+      br.rotation.x = Math.PI / 2;
+      br.position.set(Math.cos(ang) * 0.034, Math.sin(ang) * 0.034, 0);
+      spinGroup.add(br);
+    }
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.024, 12), mats.goldMat);
+    collar.rotation.x = Math.PI / 2;
+    collar.position.set(0, 0, -0.1);
+    spinGroup.add(collar);
+    gun.add(spinGroup);
+  }
+
+  return { gun, magGroup, boltGroup, spinGroup };
 }
 
 export function buildFpsViewmodels(heroAccentHex: number, skinHex: string): BuiltViewmodels {
@@ -1243,100 +1797,59 @@ export function buildFpsViewmodels(heroAccentHex: number, skinHex: string): Buil
     roughness: 0.28,
     metalness: 0.78,
   });
-  const steelMat = new THREE.MeshStandardMaterial({ color: 0x1f2937, roughness: 0.38, metalness: 0.85 });
+  const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.42, metalness: 0.85 });
+  const steelMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.28, metalness: 0.9 });
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.68, metalness: 0.12 });
+  const polyMat = new THREE.MeshStandardMaterial({ color: 0x27272a, roughness: 0.56, metalness: 0.25 });
   const goldTrimMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.24, metalness: 0.86 });
   const flashMat = new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.92 });
 
+  const sharedMats: WeaponMeshMaterials = {
+    skinMat,
+    darkSteelMat,
+    steelMat,
+    woodMat,
+    polyMat,
+    goldMat: goldTrimMat,
+    accentMat,
+  };
+
   const makeGlovedHand = (isLeft: boolean): THREE.Group => {
     const g = new THREE.Group();
-    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.078, 0.078, 0.32), gloveMat);
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.074, 0.074, 0.3), gloveMat);
     arm.position.set(0, -0.02, 0.14);
     g.add(arm);
-    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.084, 0.016, 0.22), accentMat);
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.015, 0.2), accentMat);
     stripe.position.set(0, 0.012, 0.12);
     g.add(stripe);
-    const knuckle = new THREE.Mesh(new THREE.BoxGeometry(0.086, 0.05, 0.084), plateMat);
+    const knuckle = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.048, 0.08), plateMat);
     knuckle.position.set(isLeft ? 0.005 : -0.005, 0.02, -0.01);
     g.add(knuckle);
     return g;
   };
 
   let minigunBarrels: THREE.Group | null = null;
+  const magGroups: Partial<Record<FpsWeaponId, THREE.Group>> = {};
+  const boltGroups: Partial<Record<FpsWeaponId, THREE.Group>> = {};
 
-  const buildSpriteWeaponView = (weaponId: FpsWeaponId): THREE.Group => {
+  const buildWeaponView = (weaponId: FpsWeaponId): THREE.Group => {
     const g = new THREE.Group();
     const spec = FPS_WEAPONS[weaponId];
-    const tex = getWeaponCutoutTexture(weaponId);
-
     const isPistol = spec.category === 'pistol';
     const isGrenade = Boolean(spec.isGrenade);
     const isKnife = Boolean(spec.isMelee);
-    const isSniper = spec.category === 'sniper';
-    const isLmg = spec.category === 'lmg';
-    const isExplosive = weaponId === 'rpg7';
 
-    const len = isGrenade
-      ? 0.24
-      : isKnife
-      ? 0.36
-      : isPistol
-      ? 0.34
-      : isSniper
-      ? 0.92
-      : isLmg || isExplosive
-      ? 0.82
-      : spec.category === 'smg'
-      ? 0.52
-      : 0.68;
+    const built = buildProceduralWeaponAssembly(weaponId, sharedMats, true);
+    built.gun.position.set(0, 0.01, isPistol || isGrenade ? -0.14 : -0.12);
+    g.add(built.gun);
 
-    const h = isGrenade ? 0.22 : isKnife ? 0.18 : isPistol ? 0.22 : 0.32;
-
-    const cardMat = new THREE.MeshStandardMaterial({
-      map: tex,
-      transparent: true,
-      alphaTest: 0.14,
-      side: THREE.DoubleSide,
-      roughness: 0.42,
-      metalness: 0.25,
-    });
-
-    // Multi-slice layered sprite cutout panels so the 2D weapon sprite has crisp 3D depth in FPS view
-    const offsets = [-0.014, 0, 0.014];
-    for (const dx of offsets) {
-      const plane = new THREE.Mesh(new THREE.PlaneGeometry(len, h), cardMat);
-      plane.rotation.y = -Math.PI / 2; // Barrel (-X) faces forward (-Z)
-      plane.position.set(dx, 0.01, isPistol || isGrenade ? -0.18 : -0.26);
-      g.add(plane);
-    }
-
-    // Top skin-tinted tactical sight rail so weapon skin presets customize every gun
-    if (!isGrenade && !isKnife) {
-      const railTrim = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.012, len * 0.36), skinMat);
-      railTrim.position.set(0, h * 0.24, isPistol ? -0.17 : -0.24);
-      g.add(railTrim);
-    }
-
-    if (weaponId === 'death_machine') {
-      const spinGroup = new THREE.Group();
-      spinGroup.position.set(0, -0.02, -0.58);
-      for (let b = 0; b < 6; b++) {
-        const ang = (b / 6) * Math.PI * 2;
-        const br = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.22, 8), steelMat);
-        br.rotation.x = Math.PI / 2;
-        br.position.set(Math.cos(ang) * 0.036, Math.sin(ang) * 0.036, 0);
-        spinGroup.add(br);
-      }
-      const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.024, 12), goldTrimMat);
-      collar.rotation.x = Math.PI / 2;
-      collar.position.set(0, 0, -0.08);
-      spinGroup.add(collar);
-      g.add(spinGroup);
-      minigunBarrels = spinGroup;
-    }
+    if (built.magGroup) magGroups[weaponId] = built.magGroup;
+    if (built.boltGroup) boltGroups[weaponId] = built.boltGroup;
+    if (built.spinGroup) minigunBarrels = built.spinGroup;
 
     if (isKnife) {
       const rHand = makeGlovedHand(false);
-      rHand.position.set(0.08, -0.09, 0.02);
+      rHand.position.set(0.06, -0.07, 0.04);
       g.add(rHand);
       const lHand = makeGlovedHand(true);
       lHand.position.set(-0.22, -0.1, -0.05);
@@ -1344,14 +1857,14 @@ export function buildFpsViewmodels(heroAccentHex: number, skinHex: string): Buil
       g.add(lHand);
     } else if (isPistol || isGrenade) {
       const rHand = makeGlovedHand(false);
-      rHand.position.set(0.02, -0.08, 0.05);
+      rHand.position.set(0.015, -0.075, 0.05);
       g.add(rHand);
     } else {
       const rHand = makeGlovedHand(false);
-      rHand.position.set(0.04, -0.1, 0.06);
+      rHand.position.set(0.035, -0.09, 0.06);
       g.add(rHand);
       const lHand = makeGlovedHand(true);
-      lHand.position.set(-0.08, -0.08, -0.26);
+      lHand.position.set(-0.075, -0.075, -0.26);
       lHand.rotation.y = -0.32;
       g.add(lHand);
     }
@@ -1362,7 +1875,7 @@ export function buildFpsViewmodels(heroAccentHex: number, skinHex: string): Buil
   const allWeaponIds = Object.keys(FPS_WEAPONS) as FpsWeaponId[];
   const models = {} as Record<FpsWeaponId, THREE.Group>;
   for (const id of allWeaponIds) {
-    models[id] = buildSpriteWeaponView(id);
+    models[id] = buildWeaponView(id);
     models[id].visible = id === 'm416';
     root.add(models[id]);
   }
@@ -1375,6 +1888,8 @@ export function buildFpsViewmodels(heroAccentHex: number, skinHex: string): Buil
   return {
     root,
     models,
+    magGroups,
+    boltGroups,
     minigunBarrels,
     muzzleFlash,
     skinMat,
@@ -1392,53 +1907,32 @@ export function buildFpsViewmodels(heroAccentHex: number, skinHex: string): Buil
 export function buildHeldGunMesh3D(weaponId: FpsWeaponId, skinHex: string): THREE.Group {
   const g = new THREE.Group();
   const spec = FPS_WEAPONS[weaponId];
-  const tex = getWeaponCutoutTexture(weaponId);
-
-  const isPistol = spec.category === 'pistol';
-  const isKnife = Boolean(spec.isMelee);
-  const isGrenade = Boolean(spec.isGrenade);
-  const len = isGrenade
-    ? 0.28
-    : isKnife
-    ? 0.44
-    : isPistol
-    ? 0.42
-    : spec.category === 'sniper'
-    ? 1.15
-    : spec.category === 'lmg' || weaponId === 'rpg7'
-    ? 1.02
-    : spec.category === 'smg'
-    ? 0.64
-    : 0.86;
-  const h = isGrenade ? 0.26 : isKnife ? 0.22 : isPistol ? 0.28 : 0.42;
-
-  const mat = new THREE.MeshStandardMaterial({
-    map: tex,
-    transparent: true,
-    alphaTest: 0.14,
-    side: THREE.DoubleSide,
-    roughness: 0.45,
-    metalness: 0.25,
-  });
   const skinMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(skinHex),
     roughness: 0.3,
     metalness: 0.72,
   });
+  const sharedMats: WeaponMeshMaterials = {
+    skinMat,
+    darkSteelMat: new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.44, metalness: 0.85 }),
+    steelMat: new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.3, metalness: 0.88 }),
+    woodMat: new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.68, metalness: 0.12 }),
+    polyMat: new THREE.MeshStandardMaterial({ color: 0x27272a, roughness: 0.56, metalness: 0.25 }),
+    goldMat: new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.25, metalness: 0.86 }),
+    accentMat: new THREE.MeshStandardMaterial({
+      color: spec.accentColor ?? 0x38bdf8,
+      emissive: spec.accentColor ?? 0x38bdf8,
+      emissiveIntensity: 0.9,
+      roughness: 0.25,
+      metalness: 0.4,
+    }),
+  };
 
-  // In third-person right arm pivot, +Z is forward! Rotate LEFT (-X) sprite by +PI/2 so it points along +Z.
-  for (const dx of [-0.015, 0.015]) {
-    const panel = new THREE.Mesh(new THREE.PlaneGeometry(len, h), mat);
-    panel.rotation.y = Math.PI / 2;
-    panel.position.set(dx, -0.58, len * 0.34);
-    g.add(panel);
-  }
-
-  if (!isGrenade && !isKnife) {
-    const trim = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.016, len * 0.35), skinMat);
-    trim.position.set(0, -0.58 + h * 0.25, len * 0.34);
-    g.add(trim);
-  }
-
+  const { gun } = buildProceduralWeaponAssembly(weaponId, sharedMats, false);
+  // In third-person right arm pivot, +Z is forward whereas our assembly aims toward -Z -> rotate Y PI & scale neatly
+  gun.rotation.y = Math.PI;
+  gun.scale.setScalar(1.18);
+  gun.position.set(0, -0.58, 0.16);
+  g.add(gun);
   return g;
 }

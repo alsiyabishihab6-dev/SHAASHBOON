@@ -376,6 +376,107 @@ export function createBuildingWallTexture(baseHex = '#e2d7c3', trimHex = '#94a3b
   );
 }
 
+export function createSnowTexture(rx = 12, ry = 14): THREE.CanvasTexture {
+  return makeCanvasTex(
+    256,
+    256,
+    (ctx, w, h) => {
+      ctx.fillStyle = '#e2eef8';
+      ctx.fillRect(0, 0, w, h);
+      for (let i = 0; i < 950; i++) {
+        const x = (i * 73) % w;
+        const y = (i * 139) % h;
+        ctx.fillStyle = i % 3 === 0 ? '#ffffff' : 'rgba(148, 197, 232, 0.35)';
+        ctx.fillRect(x, y, 4, 3);
+      }
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.2)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(0, 88);
+      ctx.lineTo(w, 102);
+      ctx.moveTo(0, 196);
+      ctx.lineTo(w, 182);
+      ctx.stroke();
+    },
+    rx,
+    ry
+  );
+}
+
+export function createSandstoneTexture(rx = 12, ry = 14): THREE.CanvasTexture {
+  return makeCanvasTex(
+    256,
+    256,
+    (ctx, w, h) => {
+      ctx.fillStyle = '#b48a5a';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#785532';
+      ctx.lineWidth = 4;
+      for (let y = 0; y < h; y += 64) {
+        ctx.strokeRect(2, y + 2, w / 2 - 4, 60);
+        ctx.strokeRect(w / 2 + 2, y + 2, w / 2 - 4, 60);
+      }
+      for (let i = 0; i < 650; i++) {
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,245,220,0.08)' : 'rgba(69,39,18,0.12)';
+        ctx.fillRect((i * 89) % w, (i * 157) % h, 3, 2);
+      }
+    },
+    rx,
+    ry
+  );
+}
+
+export function createHarborDeckTexture(rx = 12, ry = 14): THREE.CanvasTexture {
+  return makeCanvasTex(
+    256,
+    256,
+    (ctx, w, h) => {
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 4;
+      for (let y = 0; y < h; y += 32) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(34, 211, 238, 0.25)';
+      ctx.fillRect(0, 0, 8, h);
+      ctx.fillRect(w - 8, 0, 8, h);
+      ctx.fillStyle = '#facc15';
+      for (let y = 14; y < h; y += 48) {
+        ctx.fillRect(w / 2 - 3, y, 6, 22);
+      }
+    },
+    rx,
+    ry
+  );
+}
+
+export function createMarbleTileTexture(rx = 10, ry = 12): THREE.CanvasTexture {
+  return makeCanvasTex(
+    256,
+    256,
+    (ctx, w, h) => {
+      ctx.fillStyle = '#f1f5f9';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 4;
+      for (let x = 0; x < w; x += 64) {
+        for (let y = 0; y < h; y += 64) {
+          ctx.strokeRect(x, y, 64, 64);
+        }
+      }
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.38)';
+      ctx.fillRect(0, h / 2 - 3, w, 6);
+      ctx.fillRect(w / 2 - 3, 0, 6, h);
+    },
+    rx,
+    ry
+  );
+}
+
 const headTexCache = new Map<string, THREE.CanvasTexture>();
 
 export interface MinecraftSkinPack3D {

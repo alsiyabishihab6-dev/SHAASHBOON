@@ -1,7 +1,117 @@
+import { PsActionId, PsButtonId, PsControllerBindings } from '../types';
+
 /**
  * Plug-and-Play PlayStation (DualSense / DualShock 4) & Standard Gamepad Controller Manager.
- * Connect via USB or Bluetooth for both 2D Platformer & 3D Harb Shaashboon combat.
+ * Connect via USB or Bluetooth for SHAA SHBOON 2.5D, WAR SHAA SHBOON 3D, and THE BUTCHER JAFARITO.
  */
+
+export const DEFAULT_PS_BINDINGS: PsControllerBindings = {
+  cross: 'jump',
+  circle: 'crouch',
+  square: 'reload',
+  triangle: 'switch_weapon',
+  l1: 'interact',
+  r1: 'ability',
+  l2: 'aim',
+  r2: 'fire',
+  l3: 'hide',
+  r3: 'flashlight',
+  dpad_up: 'flashlight',
+  dpad_down: 'crouch',
+  dpad_left: 'pause',
+  dpad_right: 'switch_weapon',
+};
+
+export const PS_BUTTON_INDEX: Record<PsButtonId, number> = {
+  cross: 0,
+  circle: 1,
+  square: 2,
+  triangle: 3,
+  l1: 4,
+  r1: 5,
+  l2: 6,
+  r2: 7,
+  l3: 10,
+  r3: 11,
+  dpad_up: 12,
+  dpad_down: 13,
+  dpad_left: 14,
+  dpad_right: 15,
+};
+
+export const PS_BUTTON_ORDER: PsButtonId[] = [
+  'cross',
+  'circle',
+  'square',
+  'triangle',
+  'l1',
+  'r1',
+  'l2',
+  'r2',
+  'l3',
+  'r3',
+  'dpad_up',
+  'dpad_down',
+  'dpad_left',
+  'dpad_right',
+];
+
+export const PS_BUTTON_META: Record<PsButtonId, { labelAr: string; symbol: string }> = {
+  cross: { labelAr: 'زر إكس (X)', symbol: '✕' },
+  circle: { labelAr: 'زر الدائرة (O)', symbol: '◯' },
+  square: { labelAr: 'زر المربع', symbol: '□' },
+  triangle: { labelAr: 'زر المثلث', symbol: '△' },
+  l1: { labelAr: 'زر L1', symbol: 'L1' },
+  r1: { labelAr: 'زر R1', symbol: 'R1' },
+  l2: { labelAr: 'زر L2', symbol: 'L2' },
+  r2: { labelAr: 'زر R2', symbol: 'R2' },
+  l3: { labelAr: 'عصا L3', symbol: 'L3' },
+  r3: { labelAr: 'عصا R3', symbol: 'R3' },
+  dpad_up: { labelAr: 'سهم فوق', symbol: '↑' },
+  dpad_down: { labelAr: 'سهم تحت', symbol: '↓' },
+  dpad_left: { labelAr: 'سهم يسار', symbol: '←' },
+  dpad_right: { labelAr: 'سهم يمين', symbol: '→' },
+};
+
+export const PS_ACTION_META: Record<PsActionId, { labelAr: string }> = {
+  jump: { labelAr: 'قفز (Jump)' },
+  crouch: { labelAr: 'انحناء / انزلاق' },
+  aim: { labelAr: 'تصويب (Aim)' },
+  fire: { labelAr: 'إطلاق النار (Fire)' },
+  reload: { labelAr: 'تعبئة / التقاط' },
+  switch_weapon: { labelAr: 'تبديل السلاح' },
+  interact: { labelAr: 'تفاعل / فتح' },
+  hide: { labelAr: 'اختباء (Hide)' },
+  flashlight: { labelAr: 'كشاف / ضوء' },
+  ability: { labelAr: 'قدرة البطل / مهارة' },
+  pause: { labelAr: 'إيقاف مؤقت' },
+};
+
+export const PS_ACTION_LIST: PsActionId[] = [
+  'jump',
+  'crouch',
+  'aim',
+  'fire',
+  'reload',
+  'switch_weapon',
+  'interact',
+  'hide',
+  'flashlight',
+  'ability',
+  'pause',
+];
+
+export function normalizePsBindings(custom?: Partial<PsControllerBindings>): PsControllerBindings {
+  return {
+    ...DEFAULT_PS_BINDINGS,
+    ...(custom ?? {}),
+  };
+}
+
+export interface PsActionState {
+  down: boolean;
+  justPressed: boolean;
+}
 
 export interface GamepadInputFrame {
   connected: boolean;
@@ -10,40 +120,76 @@ export interface GamepadInputFrame {
   moveY: number; // -1..1 (Left stick Y)
   lookX: number; // -1..1 (Right stick X)
   lookY: number; // -1..1 (Right stick Y)
-  shootDown: boolean; // R2
-  adsDown: boolean; // L2
-  // 2D legacy/shared helpers
-  jumpJustPressed: boolean;
-  slideDown: boolean;
-  slideJustPressed: boolean;
-  abilityJustPressed: boolean;
-  pauseJustPressed: boolean;
+  shootDown: boolean; // mapped 'fire'
+  adsDown: boolean; // mapped 'aim'
+  jumpJustPressed: boolean; // mapped 'jump'
+  slideDown: boolean; // mapped 'crouch' or stick down
+  slideJustPressed: boolean; // mapped 'crouch'
+  abilityJustPressed: boolean; // mapped 'ability'
+  pauseJustPressed: boolean; // Options or mapped 'pause'
   backJustPressed: boolean;
-  // Dedicated PlayStation DualSense / DualShock buttons for Harb 3D
-  r2Down: boolean; // buttons[7] Fire
-  l2Down: boolean; // buttons[6] ADS / Scope
-  r1JustPressed: boolean; // buttons[5] Ability 1
-  l1JustPressed: boolean; // buttons[4] Ability 2
-  crossJustPressed: boolean; // buttons[0] Jump
-  circleJustPressed: boolean; // buttons[1] Crouch / Slide
+  actions: Record<PsActionId, PsActionState>;
+  // Raw PlayStation DualSense / DualShock buttons
+  r2Down: boolean;
+  l2Down: boolean;
+  r1JustPressed: boolean;
+  l1JustPressed: boolean;
+  crossJustPressed: boolean;
+  circleJustPressed: boolean;
   circleDown: boolean;
-  squareJustPressed: boolean; // buttons[2] Pickup / Reload
-  triangleJustPressed: boolean; // buttons[3] Switch Weapon
-  optionsJustPressed: boolean; // buttons[9] Settings / Pause
+  squareJustPressed: boolean;
+  triangleJustPressed: boolean;
+  optionsJustPressed: boolean;
+}
+
+function emptyActions(): Record<PsActionId, PsActionState> {
+  return {
+    jump: { down: false, justPressed: false },
+    crouch: { down: false, justPressed: false },
+    aim: { down: false, justPressed: false },
+    fire: { down: false, justPressed: false },
+    reload: { down: false, justPressed: false },
+    switch_weapon: { down: false, justPressed: false },
+    interact: { down: false, justPressed: false },
+    hide: { down: false, justPressed: false },
+    flashlight: { down: false, justPressed: false },
+    ability: { down: false, justPressed: false },
+    pause: { down: false, justPressed: false },
+  };
 }
 
 class PlayStationGamepadManager {
-  private prevJump = false;
-  private prevSlide = false;
-  private prevAbility = false;
-  private prevPause = false;
+  private prevRawButtons: Record<PsButtonId, boolean> = {
+    cross: false,
+    circle: false,
+    square: false,
+    triangle: false,
+    l1: false,
+    r1: false,
+    l2: false,
+    r2: false,
+    l3: false,
+    r3: false,
+    dpad_up: false,
+    dpad_down: false,
+    dpad_left: false,
+    dpad_right: false,
+  };
+  private prevActionDown: Record<PsActionId, boolean> = {
+    jump: false,
+    crouch: false,
+    aim: false,
+    fire: false,
+    reload: false,
+    switch_weapon: false,
+    interact: false,
+    hide: false,
+    flashlight: false,
+    ability: false,
+    pause: false,
+  };
+  private prevOptions = false;
   private prevBack = false;
-  private prevCross = false;
-  private prevCircle = false;
-  private prevSquare = false;
-  private prevTriangle = false;
-  private prevL1 = false;
-  private prevR1 = false;
   private listeners = new Set<(connected: boolean, name: string) => void>();
   private initialized = false;
 
@@ -63,19 +209,43 @@ class PlayStationGamepadManager {
     return null;
   }
 
-  public getStatus(): { connected: boolean; name: string } {
+  public getControllerFamily(): 'playstation' | 'xbox' | 'generic' | 'none' {
     const gp = this.getActiveGamepad();
-    if (!gp) return { connected: false, name: '' };
+    if (!gp) return 'none';
     const idLower = gp.id.toLowerCase();
-    const isPS =
+    if (
       idLower.includes('dualsense') ||
       idLower.includes('dualshock') ||
       idLower.includes('sony') ||
       idLower.includes('054c') ||
-      idLower.includes('wireless controller');
+      idLower.includes('wireless controller')
+    ) {
+      return 'playstation';
+    }
+    if (
+      idLower.includes('xbox') ||
+      idLower.includes('xinput') ||
+      idLower.includes('microsoft') ||
+      idLower.includes('045e')
+    ) {
+      return 'xbox';
+    }
+    return 'generic';
+  }
+
+  public getStatus(): { connected: boolean; name: string; family: 'playstation' | 'xbox' | 'generic' | 'none' } {
+    const gp = this.getActiveGamepad();
+    if (!gp) return { connected: false, name: '', family: 'none' };
+    const family = this.getControllerFamily();
     return {
       connected: true,
-      name: isPS ? 'يد بلايستيشن (PlayStation)' : gp.id.slice(0, 26),
+      name:
+        family === 'playstation'
+          ? 'يد بلايستيشن (PlayStation)'
+          : family === 'xbox'
+          ? 'يد Xbox / بلوتوث'
+          : gp.id.slice(0, 26),
+      family,
     };
   }
 
@@ -94,6 +264,22 @@ class PlayStationGamepadManager {
     for (const cb of this.listeners) {
       cb(st.connected, st.name);
     }
+  }
+
+  public getRawPressedButtonIds(): PsButtonId[] {
+    const gp = this.getActiveGamepad();
+    if (!gp) return [];
+    const pressed: PsButtonId[] = [];
+    for (const btnId of PS_BUTTON_ORDER) {
+      const idx = PS_BUTTON_INDEX[btnId];
+      const b = gp.buttons[idx];
+      if (!b) continue;
+      const isTrigger = btnId === 'l2' || btnId === 'r2';
+      if (b.pressed || (isTrigger && b.value > 0.35)) {
+        pressed.push(btnId);
+      }
+    }
+    return pressed;
   }
 
   public rumble(strongMagnitude = 0.35, weakMagnitude = 0.55, durationMs = 110): void {
@@ -118,20 +304,13 @@ class PlayStationGamepadManager {
     }
   }
 
-  public poll(): GamepadInputFrame {
+  public poll(customBindings?: PsControllerBindings): GamepadInputFrame {
     const gp = this.getActiveGamepad();
     if (!gp) {
-      this.prevJump = false;
-      this.prevSlide = false;
-      this.prevAbility = false;
-      this.prevPause = false;
+      for (const btnId of PS_BUTTON_ORDER) this.prevRawButtons[btnId] = false;
+      for (const act of PS_ACTION_LIST) this.prevActionDown[act] = false;
+      this.prevOptions = false;
       this.prevBack = false;
-      this.prevCross = false;
-      this.prevCircle = false;
-      this.prevSquare = false;
-      this.prevTriangle = false;
-      this.prevL1 = false;
-      this.prevR1 = false;
       return {
         connected: false,
         controllerName: '',
@@ -147,6 +326,7 @@ class PlayStationGamepadManager {
         abilityJustPressed: false,
         pauseJustPressed: false,
         backJustPressed: false,
+        actions: emptyActions(),
         r2Down: false,
         l2Down: false,
         r1JustPressed: false,
@@ -160,6 +340,8 @@ class PlayStationGamepadManager {
       };
     }
 
+    const bindings = normalizePsBindings(customBindings);
+
     const rawStickX = gp.axes[0] ?? 0;
     const rawStickY = gp.axes[1] ?? 0;
     const rawLookX = gp.axes[2] ?? 0;
@@ -172,49 +354,58 @@ class PlayStationGamepadManager {
     const dpadRight = gp.buttons[15]?.pressed ? 1 : 0;
     const moveX = Math.max(-1, Math.min(1, stickX || dpadLeft + dpadRight));
 
-    const l2Down = Boolean(gp.buttons[6]?.pressed || (gp.buttons[6]?.value ?? 0) > 0.25);
-    const r2Down = Boolean(gp.buttons[7]?.pressed || (gp.buttons[7]?.value ?? 0) > 0.25);
+    const rawDown: Record<PsButtonId, boolean> = {
+      cross: Boolean(gp.buttons[0]?.pressed),
+      circle: Boolean(gp.buttons[1]?.pressed),
+      square: Boolean(gp.buttons[2]?.pressed),
+      triangle: Boolean(gp.buttons[3]?.pressed),
+      l1: Boolean(gp.buttons[4]?.pressed),
+      r1: Boolean(gp.buttons[5]?.pressed),
+      l2: Boolean(gp.buttons[6]?.pressed || (gp.buttons[6]?.value ?? 0) > 0.25),
+      r2: Boolean(gp.buttons[7]?.pressed || (gp.buttons[7]?.value ?? 0) > 0.25),
+      l3: Boolean(gp.buttons[10]?.pressed),
+      r3: Boolean(gp.buttons[11]?.pressed),
+      dpad_up: Boolean(gp.buttons[12]?.pressed),
+      dpad_down: Boolean(gp.buttons[13]?.pressed),
+      dpad_left: Boolean(gp.buttons[14]?.pressed),
+      dpad_right: Boolean(gp.buttons[15]?.pressed),
+    };
 
-    const crossDown = Boolean(gp.buttons[0]?.pressed);
-    const circleDown = Boolean(gp.buttons[1]?.pressed);
-    const squareDown = Boolean(gp.buttons[2]?.pressed);
-    const triangleDown = Boolean(gp.buttons[3]?.pressed);
-    const l1Down = Boolean(gp.buttons[4]?.pressed);
-    const r1Down = Boolean(gp.buttons[5]?.pressed);
-    const pauseDown = Boolean(gp.buttons[9]?.pressed);
+    const actions = emptyActions();
+    for (const btnId of PS_BUTTON_ORDER) {
+      if (rawDown[btnId]) {
+        const mappedAction = bindings[btnId];
+        if (mappedAction && actions[mappedAction]) {
+          actions[mappedAction].down = true;
+        }
+      }
+    }
+
+    for (const act of PS_ACTION_LIST) {
+      actions[act].justPressed = actions[act].down && !this.prevActionDown[act];
+      this.prevActionDown[act] = actions[act].down;
+    }
+
+    const optionsDown = Boolean(gp.buttons[9]?.pressed);
     const backDown = Boolean(gp.buttons[8]?.pressed);
-
-    // 2D compatibility bindings
-    const jumpDown2D = Boolean(crossDown || l1Down || gp.buttons[12]?.pressed);
-    const slideDown2D = Boolean(
-      circleDown || r2Down || gp.buttons[13]?.pressed || (gp.axes[1] ?? 0) > 0.58
-    );
-    const abilityDown2D = Boolean(squareDown || triangleDown || r1Down);
-
-    const jumpJustPressed = jumpDown2D && !this.prevJump;
-    const slideJustPressed = slideDown2D && !this.prevSlide;
-    const abilityJustPressed = abilityDown2D && !this.prevAbility;
-    const pauseJustPressed = pauseDown && !this.prevPause;
+    const optionsJustPressed = optionsDown && !this.prevOptions;
     const backJustPressed = backDown && !this.prevBack;
-
-    const crossJustPressed = crossDown && !this.prevCross;
-    const circleJustPressed = circleDown && !this.prevCircle;
-    const squareJustPressed = squareDown && !this.prevSquare;
-    const triangleJustPressed = triangleDown && !this.prevTriangle;
-    const l1JustPressed = l1Down && !this.prevL1;
-    const r1JustPressed = r1Down && !this.prevR1;
-
-    this.prevJump = jumpDown2D;
-    this.prevSlide = slideDown2D;
-    this.prevAbility = abilityDown2D;
-    this.prevPause = pauseDown;
+    this.prevOptions = optionsDown;
     this.prevBack = backDown;
-    this.prevCross = crossDown;
-    this.prevCircle = circleDown;
-    this.prevSquare = squareDown;
-    this.prevTriangle = triangleDown;
-    this.prevL1 = l1Down;
-    this.prevR1 = r1Down;
+
+    const crossJustPressed = rawDown.cross && !this.prevRawButtons.cross;
+    const circleJustPressed = rawDown.circle && !this.prevRawButtons.circle;
+    const squareJustPressed = rawDown.square && !this.prevRawButtons.square;
+    const triangleJustPressed = rawDown.triangle && !this.prevRawButtons.triangle;
+    const l1JustPressed = rawDown.l1 && !this.prevRawButtons.l1;
+    const r1JustPressed = rawDown.r1 && !this.prevRawButtons.r1;
+
+    for (const btnId of PS_BUTTON_ORDER) {
+      this.prevRawButtons[btnId] = rawDown[btnId];
+    }
+
+    const pauseJustPressed = optionsJustPressed || actions.pause.justPressed;
+    const slideDown = actions.crouch.down || rawStickY > 0.58;
 
     return {
       connected: true,
@@ -223,24 +414,25 @@ class PlayStationGamepadManager {
       moveY,
       lookX,
       lookY,
-      shootDown: r2Down,
-      adsDown: l2Down,
-      jumpJustPressed,
-      slideDown: slideDown2D,
-      slideJustPressed,
-      abilityJustPressed,
+      shootDown: actions.fire.down,
+      adsDown: actions.aim.down,
+      jumpJustPressed: actions.jump.justPressed,
+      slideDown,
+      slideJustPressed: actions.crouch.justPressed,
+      abilityJustPressed: actions.ability.justPressed,
       pauseJustPressed,
       backJustPressed,
-      r2Down,
-      l2Down,
+      actions,
+      r2Down: rawDown.r2,
+      l2Down: rawDown.l2,
       r1JustPressed,
       l1JustPressed,
       crossJustPressed,
       circleJustPressed,
-      circleDown,
+      circleDown: rawDown.circle,
       squareJustPressed,
       triangleJustPressed,
-      optionsJustPressed: pauseJustPressed,
+      optionsJustPressed,
     };
   }
 }

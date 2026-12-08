@@ -1,7 +1,18 @@
-import { AchievementDef, CharacterDef, FpsPlayerProfile, GameSettings, SaveData } from '../types';
+import {
+  AchievementDef,
+  ChainsSaveData,
+  CharacterDef,
+  FpsPlayerProfile,
+  GameSettings,
+  JafaritoSaveData,
+  SaveData,
+} from '../types';
 import { CHARACTERS, isValidAbilityType, registerNewCharacter } from '../characters/characterRegistry';
+import { DEFAULT_PS_BINDINGS, normalizePsBindings } from '../input/gamepadManager';
 
 const SAVE_STORAGE_KEY = 'shaashboon_2d_platformer_save_v2';
+const JAFARITO_SAVE_KEY = 'jafarito_sxf4_save_v1';
+const CHAINS_SAVE_KEY = 'shaashboon_chains_3d_save_v1';
 
 export const DEFAULT_FPS_PROFILE: FpsPlayerProfile = {
   level: 1,
@@ -29,12 +40,19 @@ export const DEFAULT_SETTINGS: GameSettings = {
   fov: 74,
   fpsCap: 60,
   renderScale: 1.0,
+  shadowQuality: 'medium',
+  textureQuality: 'high',
+  antiAliasing: true,
+  autoQuality: false,
+  moveSensitivity: 1.0,
+  chainsPerspective: 'tps',
   touchLayout: {
     scale: 1.0,
     opacity: 0.85,
     joystickSide: 'left',
     bottomOffset: 16,
   },
+  psBindings: { ...DEFAULT_PS_BINDINGS },
 };
 
 export const ACHIEVEMENTS: AchievementDef[] = [
@@ -234,6 +252,7 @@ export function loadSaveData(): SaveData {
           ...DEFAULT_SETTINGS.touchLayout!,
           ...(parsed.settings?.touchLayout ?? {}),
         },
+        psBindings: normalizePsBindings(parsed.settings?.psBindings),
       },
       googleProfile: {
         ...base.googleProfile,
@@ -299,3 +318,86 @@ export function evaluateAchievements(save: SaveData): {
 
   return { save: next, newlyUnlocked };
 }
+
+export function createInitialJafaritoSave(): JafaritoSaveData {
+  return {
+    version: 1,
+    lastDifficulty: 'medium',
+    winsByDifficulty: { easy: 0, medium: 0, hard: 0, impossible: 0 },
+    bestEscapeSecByDifficulty: {},
+    totalCaptures: 0,
+    totalEscapes: 0,
+    highestCheckpoint: null,
+  };
+}
+
+export function loadJafaritoSave(): JafaritoSaveData {
+  try {
+    const raw = localStorage.getItem(JAFARITO_SAVE_KEY);
+    if (!raw) return createInitialJafaritoSave();
+    const parsed = JSON.parse(raw) as Partial<JafaritoSaveData>;
+    const base = createInitialJafaritoSave();
+    return {
+      ...base,
+      ...parsed,
+      winsByDifficulty: {
+        ...base.winsByDifficulty,
+        ...(parsed.winsByDifficulty ?? {}),
+      },
+      bestEscapeSecByDifficulty: {
+        ...(parsed.bestEscapeSecByDifficulty ?? {}),
+      },
+    };
+  } catch {
+    return createInitialJafaritoSave();
+  }
+}
+
+export function persistJafaritoSave(data: JafaritoSaveData): void {
+  try {
+    localStorage.setItem(JAFARITO_SAVE_KEY, JSON.stringify(data));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function createInitialChainsSave(): ChainsSaveData {
+  return {
+    version: 1,
+    highestCheckpointIndex: 0,
+    lastCheckpoint: null,
+    bestRunSec: null,
+    completions: 0,
+  };
+}
+
+export function loadChainsSave(): ChainsSaveData {
+  try {
+    const raw = localStorage.getItem(CHAINS_SAVE_KEY);
+    if (!raw) return createInitialChainsSave();
+    const parsed = JSON.parse(raw) as Partial<ChainsSaveData>;
+    const base = createInitialChainsSave();
+    return {
+      ...base,
+      ...parsed,
+      highestCheckpointIndex: Math.max(0, Number(parsed.highestCheckpointIndex ?? 0)),
+      completions: Math.max(0, Number(parsed.completions ?? 0)),
+      bestRunSec:
+        typeof parsed.bestRunSec === 'number' && Number.isFinite(parsed.bestRunSec)
+          ? parsed.bestRunSec
+          : null,
+      lastCheckpoint: parsed.lastCheckpoint ?? null,
+    };
+  } catch {
+    return createInitialChainsSave();
+  }
+}
+
+export function persistChainsSave(data: ChainsSaveData): void {
+  try {
+    localStorage.setItem(CHAINS_SAVE_KEY, JSON.stringify(data));
+  } catch {
+    // Ignore quota errors
+  }
+}
+

@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Award, Crown, LogOut, RotateCcw, Skull, Swords, Users } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { PhaserGameHost } from './game/phaser/PhaserGameHost';
+import { Shaashboon25DHost } from './game/platformer25d/Shaashboon25DHost';
 import { CHARACTERS, getCharacterById, registerNewCharacter } from './game/characters/characterRegistry';
 import { soundEngine } from './game/audio/soundEngine';
+import { jafaritoAudio } from './game/jafarito3d/jafaritoAudio';
 import { gamepadManager } from './game/input/gamepadManager';
 import { getWsUrl } from './game/network/serverUrl';
 import {
+  consumeAuthRedirectResult,
   fetchCloudAccount,
   registerOrUpdateUsernameAndSave,
   signInWithGooglePopup,
@@ -52,6 +54,8 @@ import { OnlineModal } from './components/OnlineModal';
 import { AchievementsModal } from './components/AchievementsModal';
 import { SettingsModal } from './components/SettingsModal';
 import { GameOverModal, PauseModal, VictoryModal } from './components/GameModals';
+import { JafaritoApp } from './components/jafarito/JafaritoApp';
+import { ChainsGameView } from './components/chains/ChainsGameView';
 
 type MenuDrawer =
   | 'none'
@@ -83,7 +87,7 @@ const INITIAL_HUD: HudSnapshot = {
 
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
-  const engineRef = useRef<PhaserGameHost | null>(null);
+  const engineRef = useRef<Shaashboon25DHost | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const onlineRewardClaimedRef = useRef<boolean>(false);
 
@@ -99,6 +103,9 @@ export default function App() {
     mapId: FpsMapId;
     roomCode: string;
     wmPlayerWeapon: FpsWeaponId;
+    customDurationSec?: number;
+    customNoBots?: boolean;
+    preferredTeam?: 'blue' | 'red';
   }>({
     mode: 'battle_royale',
     mapId: 'volcanic_fortress',
@@ -179,8 +186,9 @@ export default function App() {
     });
   }, []);
 
-  // Subscribe to Firebase Auth
+  // Subscribe to Firebase Auth & complete any pending native redirect sign-in
   useEffect(() => {
+    void consumeAuthRedirectResult();
     const unsub = subscribeAuth(async (user) => {
       setAuthUser(user);
       if (!user) {
@@ -233,6 +241,13 @@ export default function App() {
     soundEngine.applySettings(save.settings);
     engineRef.current?.updateSettings(save.settings);
   }, [save.settings]);
+
+  // Guarantee zero Shaashboon theme song ever plays while inside Jafarito
+  useEffect(() => {
+    if (screen === 'jafarito_app') {
+      soundEngine.hardStopMusic();
+    }
+  }, [screen]);
 
   // Detect touch capability dynamically & force horizontal Landscape orientation on phones/tablets
   const tryLockLandscape = useCallback(() => {
@@ -290,12 +305,12 @@ export default function App() {
     }
   }, []);
 
-  // Initialize Phaser 2D Game Host once
+  // Initialize 2.5D Three.js Game Host once
   useEffect(() => {
     const mount = canvasMountRef.current;
     if (!mount) return;
 
-    const engine = new PhaserGameHost(
+    const engine = new Shaashboon25DHost(
       mount,
       saveRef.current.selectedCharacterId,
       saveRef.current.settings,
@@ -726,6 +741,27 @@ export default function App() {
     setShowSplash(true);
   };
 
+  const handleOpenJafarito = () => {
+    closeOnlineSocket();
+    soundEngine.hardStopMusic();
+    jafaritoAudio.applySettings(saveRef.current.settings);
+    jafaritoAudio.unlock();
+    jafaritoAudio.startAmbience('menu');
+    setDrawer('none');
+    setShowSplash(false);
+    engineRef.current?.setPaused(true);
+    setScreen('jafarito_app');
+  };
+
+  const handleOpenChains = () => {
+    closeOnlineSocket();
+    soundEngine.hardStopMusic();
+    setDrawer('none');
+    setShowSplash(false);
+    engineRef.current?.setPaused(true);
+    setScreen('chains_3d');
+  };
+
   const handleUpdateFpsProfile = (updater: (prev: FpsPlayerProfile) => FpsPlayerProfile) => {
     commitSave((prev) => ({
       ...prev,
@@ -791,8 +827,12 @@ export default function App() {
       }
       onPointerDown={() => {
         tryLockLandscape();
+        if (screen === 'jafarito_app') {
+          soundEngine.hardStopMusic();
+          return;
+        }
         soundEngine.unlock();
-        if (screen === 'menu' && save.settings.musicEnabled) {
+        if (screen === 'menu' && !showSplash && save.settings.musicEnabled) {
           soundEngine.startMusic('menu');
         }
       }}
@@ -839,6 +879,8 @@ export default function App() {
             setDrawer('online');
           }}
           onOpenHarbShaashboon={handleOpenHarbShaashboon}
+          onOpenJafarito={handleOpenJafarito}
+          onOpenChains={handleOpenChains}
           onOpenAchievements={() => {
             soundEngine.playUiClick();
             setDrawer('achievements');
@@ -1108,6 +1150,7 @@ export default function App() {
           coins={save.coins}
           fpsProfile={save.fpsProfile ?? DEFAULT_FPS_PROFILE}
           settings={save.settings}
+          psConnected={Boolean(psControllerName)}
           isSignedIn={Boolean(authUser)}
           onlineUsername={onlineUsername}
           authUid={authUser?.uid ?? null}
@@ -1125,6 +1168,7 @@ export default function App() {
             setShowCreator(true);
           }}
           onUpdateFpsProfile={handleUpdateFpsProfile}
+          onUpdateSettings={handleUpdateSettings}
           onStartMatch={(opts) => {
             runWithLoading('جاري الدخول إلى ساحة المعركة...', 'تجهيز الخريطة والمقاتلين', () => {
               setHarbSession(opts);
@@ -1133,7 +1177,7 @@ export default function App() {
             });
           }}
           onExitTo2D={() =>
-            runWithLoading('جاري العودة للقائمة الرئيسية...', 'شعشبون 2D', goMainMenu, 500)
+            runWithLoading('جاري العودة للقائمة الرئيسية...', 'شعشبون 2.5D', goMainMenu, 500)
           }
         />
       )}
@@ -1147,6 +1191,9 @@ export default function App() {
           mapId={harbSession.mapId}
           roomCode={harbSession.roomCode}
           wmPlayerWeapon={harbSession.wmPlayerWeapon}
+          customDurationSec={harbSession.customDurationSec}
+          customNoBots={harbSession.customNoBots}
+          preferredTeam={harbSession.preferredTeam}
           authUid={authUser?.uid ?? null}
           onlineUsername={onlineUsername}
           settings={save.settings}
@@ -1175,6 +1222,51 @@ export default function App() {
             );
           }}
         />
+      )}
+
+      {screen === 'jafarito_app' && (
+        <div className="fixed inset-0 z-40 bg-black">
+          <JafaritoApp
+            settings={save.settings}
+            psConnected={Boolean(psControllerName)}
+            isCoarsePointer={isCoarsePointer}
+            authUser={authUser}
+            onlineUsername={onlineUsername}
+            authBusy={authBusy}
+            authError={authError}
+            onSignInGoogle={handleSignInGoogle}
+            onSaveUsername={handleSaveUsername}
+            onUpdateSettings={handleUpdateSettings}
+            onExitToHub={() => {
+              engineRef.current?.setPaused(false);
+              goMainMenu();
+            }}
+          />
+        </div>
+      )}
+
+      {screen === 'chains_3d' && (
+        <div className="fixed inset-0 z-40 bg-slate-950">
+          <ChainsGameView
+            uid={authUser?.uid || `local_${save.googleProfile.playerName || 'hero'}`}
+            username={onlineUsername || save.googleProfile.playerName || 'بطل شعشبون'}
+            authUser={authUser}
+            authBusy={authBusy}
+            authError={authError}
+            selectedCharacterId={save.selectedCharacterId}
+            unlockedCharacters={save.unlockedCharacters}
+            settings={save.settings}
+            isCoarsePointer={isCoarsePointer}
+            onSignInGoogle={handleSignInGoogle}
+            onSaveUsername={handleSaveUsername}
+            onUpdateSettings={handleUpdateSettings}
+            onSelectCharacter={handleSelectCharacter}
+            onExitToMenu={() => {
+              engineRef.current?.setPaused(false);
+              goMainMenu();
+            }}
+          />
+        </div>
       )}
 
       {drawer === 'online' && (

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import express from 'express';
 import http from 'http';
 import path from 'path';
@@ -5,7 +6,15 @@ import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
 import type {
+  ChainsAnimState,
+  ChainsOnlinePlayerState,
+  ChainsRoomStatePayload,
   CharacterAnimState,
+  FpsCustomRoomMode,
+  FpsCustomRoomTeam,
+  FpsMapId,
+  FpsWeaponId,
+  JafaritoDifficulty,
   OnlineArenaPlayerState,
   OnlineBossDef,
   OnlineGameMode,
@@ -458,7 +467,7 @@ async function startServer() {
     res.json({ roomCode, mode, bossId: boss.id, maxPlayers });
   });
 
-  // --- 3D «حرب شعشبون» Online Presence & Arena Rooms ---
+  // --- 3D «حرب شعشبون» Online Presence, Squad Rooms & Arena Rooms ---
   interface FpsOnlinePeer {
     uid: string;
     username: string;
@@ -468,10 +477,15 @@ async function startServer() {
     y: number;
     z: number;
     yaw: number;
+    pitch: number;
     weaponId: string;
     skinHex: string;
     dance: string;
     isSliding: boolean;
+    isCrouching: boolean;
+    isReloading: boolean;
+    kills: number;
+    score: number;
     hp: number;
     alive: boolean;
     socket: WebSocket;
@@ -483,11 +497,159 @@ async function startServer() {
     players: Map<string, FpsOnlinePeer>;
   }
 
+  interface SquadMemberRuntime {
+    uid: string;
+    username: string;
+    characterId: string;
+    weaponId: string;
+    skinHex: string;
+    dance: string;
+    ready: boolean;
+    isLeader: boolean;
+    slotIndex: number;
+  }
+
+  interface FpsSquadRuntime {
+    squadCode: string;
+    leaderUid: string;
+    mode: string;
+    mapId: string;
+    matchRoomCode: string | null;
+    launching: boolean;
+    members: SquadMemberRuntime[];
+  }
+
+  interface FpsCustomRoomMemberRuntime {
+    uid: string;
+    username: string;
+    characterId: string;
+    weaponId: FpsWeaponId;
+    skinHex: string;
+    team: FpsCustomRoomTeam;
+    ready: boolean;
+    isOwner: boolean;
+    joinedAtMs: number;
+  }
+
+  interface FpsCustomRoomRuntime {
+    roomCode: string;
+    roomName: string;
+    ownerUid: string;
+    mode: FpsCustomRoomMode;
+    mapId: FpsMapId;
+    passwordSalt: string | null;
+    passwordHash: string | null;
+    isPrivate: boolean;
+    durationSec: number;
+    maxPerTeam: number;
+    status: 'lobby' | 'launching' | 'in_match';
+    matchRoomCode: string | null;
+    members: FpsCustomRoomMemberRuntime[];
+  }
+
+  interface JafaritoMemberRuntime {
+    uid: string;
+    username: string;
+    ready: boolean;
+    isHost: boolean;
+    alive: boolean;
+    escaped: boolean;
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    flashlightOn: boolean;
+    hiding: boolean;
+  }
+
+  interface JafaritoRoomRuntime {
+    roomCode: string;
+    hostUid: string;
+    difficulty: JafaritoDifficulty;
+    status: 'lobby' | 'playing' | 'victory' | 'gameover';
+    members: Map<string, JafaritoMemberRuntime>;
+    sockets: Map<string, WebSocket>;
+  }
+
+  interface ChainsPlayerRuntime extends ChainsOnlinePlayerState {
+    disconnectTimer: ReturnType<typeof setTimeout> | null;
+    lastSeenMs: number;
+  }
+
+  interface ChainsRoomRuntime {
+    roomCode: string;
+    hostUid: string;
+    isPublic: boolean;
+    maxPlayers: number;
+    checkpointIndex: number;
+    status: 'active' | 'victory';
+    teamRespawnSeq: number;
+    victoryAtMs: number | null;
+    dirty: boolean;
+    players: Map<string, ChainsPlayerRuntime>;
+    sockets: Map<string, WebSocket>;
+  }
+
   const fpsRooms = new Map<string, FpsRoomRuntime>();
+  const fpsSquads = new Map<string, FpsSquadRuntime>();
+  const fpsCustomRooms = new Map<string, FpsCustomRoomRuntime>();
+  const jafaritoRooms = new Map<string, JafaritoRoomRuntime>();
+  const chainsRooms = new Map<string, ChainsRoomRuntime>();
+  const chainsUserSockets = new Map<string, Set<WebSocket>>();
+  const lobbySockets = new Map<string, Set<WebSocket>>();
   const onlinePresence = new Map<
     string,
     { uid: string; username: string; status: string; roomCode: string; lastSeen: number }
   >();
+
+  const hashRoomPassword = (password: string, saltHex: string): string => {
+    return crypto.createHash('sha256').update(`${saltHex}:${password}`).digest('hex');
+  };
+
+  const verifyRoomPassword = (password: string, saltHex: string | null, expectedHash: string | null): boolean => {
+    if (!saltHex || !expectedHash) return true;
+    const candidate = hashRoomPassword(password, saltHex);
+    const a = Buffer.from(candidate, 'hex');
+    const b = Buffer.from(expectedHash, 'hex');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  };
+
+  const sanitizeCustomMode = (raw: unknown): FpsCustomRoomMode => {
+    if (raw === '1v1' || raw === '2v2' || raw === '3v3' || raw === '5v5' || raw === '10v10') {
+      return raw;
+    }
+    return '2v2';
+  };
+
+  const getCustomMaxPerTeam = (mode: FpsCustomRoomMode): number => {
+    if (mode === '1v1') return 1;
+    if (mode === '2v2') return 2;
+    if (mode === '3v3') return 3;
+    if (mode === '5v5') return 5;
+    return 10;
+  };
+
+  const sanitizeMapId = (raw: unknown): FpsMapId => {
+    const valid: FpsMapId[] = [
+      'desert_camp',
+      'cyber_city',
+      'cargo_factory',
+      'volcanic_fortress',
+      'snow_outpost',
+      'ancient_ruins',
+      'neon_harbor',
+      'sky_citadel',
+    ];
+    return typeof raw === 'string' && valid.includes(raw as FpsMapId)
+      ? (raw as FpsMapId)
+      : 'cyber_city';
+  };
+
+  const sanitizeJafaritoDifficulty = (raw: unknown): JafaritoDifficulty => {
+    if (raw === 'easy' || raw === 'medium' || raw === 'hard' || raw === 'impossible') return raw;
+    return 'medium';
+  };
 
   app.post('/api/fps/heartbeat', (req, res) => {
     const uid = sanitizeText(req.body?.uid, 64, '');
@@ -522,6 +684,36 @@ async function startServer() {
     res.json({ rooms: list });
   });
 
+  app.get('/api/chains/rooms', (_req, res) => {
+    const list = Array.from(chainsRooms.values())
+      .filter((r) => r.isPublic && r.players.size > 0 && r.players.size < r.maxPlayers)
+      .map((r) => {
+        const host = r.players.get(r.hostUid) ?? Array.from(r.players.values())[0];
+        return {
+          roomCode: r.roomCode,
+          hostUsername: host?.username ?? 'بطل شعشبون',
+          playerCount: r.players.size,
+          maxPlayers: r.maxPlayers,
+          checkpointIndex: r.checkpointIndex,
+        };
+      });
+    res.json({ rooms: list });
+  });
+
+  app.post('/api/chains/matchmake', (_req, res) => {
+    for (const r of chainsRooms.values()) {
+      if (r.isPublic && r.status === 'active' && r.players.size > 0 && r.players.size < r.maxPlayers) {
+        res.json({ roomCode: r.roomCode, isNew: false });
+        return;
+      }
+    }
+    let code = `CHN${Math.floor(1000 + Math.random() * 8999)}`;
+    while (chainsRooms.has(code)) {
+      code = `CHN${Math.floor(1000 + Math.random() * 8999)}`;
+    }
+    res.json({ roomCode: code, isNew: true });
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -539,6 +731,8 @@ async function startServer() {
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
   const fpsWss = new WebSocketServer({ noServer: true });
+  const jafaritoWss = new WebSocketServer({ noServer: true });
+  const chainsWss = new WebSocketServer({ noServer: true });
 
   server.on('upgrade', (request, socket, head) => {
     const pathname = (request.url || '').split('?')[0];
@@ -550,10 +744,73 @@ async function startServer() {
       fpsWss.handleUpgrade(request, socket, head, (ws) => {
         fpsWss.emit('connection', ws, request);
       });
+    } else if (pathname === '/ws/jafarito-arena') {
+      jafaritoWss.handleUpgrade(request, socket, head, (ws) => {
+        jafaritoWss.emit('connection', ws, request);
+      });
+    } else if (pathname === '/ws/chains-arena') {
+      chainsWss.handleUpgrade(request, socket, head, (ws) => {
+        chainsWss.emit('connection', ws, request);
+      });
     } else {
       socket.destroy();
     }
   });
+
+  const sendToUserSockets = (uid: string, packet: string): boolean => {
+    const sockets = lobbySockets.get(uid);
+    if (!sockets || sockets.size === 0) return false;
+    let delivered = false;
+    for (const sock of sockets) {
+      if (sock.readyState === WebSocket.OPEN) {
+        sock.send(packet);
+        delivered = true;
+      }
+    }
+    return delivered;
+  };
+
+  const broadcastSquadState = (squad: FpsSquadRuntime) => {
+    const packet = JSON.stringify({
+      type: 'fps_squad_state',
+      payload: {
+        squadCode: squad.squadCode,
+        leaderUid: squad.leaderUid,
+        mode: squad.mode,
+        mapId: squad.mapId,
+        matchRoomCode: squad.matchRoomCode,
+        launching: squad.launching,
+        members: squad.members,
+      },
+    });
+    for (const m of squad.members) {
+      sendToUserSockets(m.uid, packet);
+    }
+  };
+
+  const leaveSquadMember = (squadCode: string, uid: string) => {
+    const squad = fpsSquads.get(squadCode);
+    if (!squad) return;
+    squad.members = squad.members.filter((m) => m.uid !== uid);
+    if (squad.members.length === 0) {
+      fpsSquads.delete(squadCode);
+      return;
+    }
+    if (squad.leaderUid === uid || !squad.members.some((m) => m.isLeader)) {
+      squad.members[0].isLeader = true;
+      squad.members[0].slotIndex = 0;
+      squad.leaderUid = squad.members[0].uid;
+      squad.members[0].ready = true;
+    }
+    let nextSlot = 1;
+    for (const m of squad.members) {
+      if (m.uid !== squad.leaderUid) {
+        m.isLeader = false;
+        m.slotIndex = nextSlot++;
+      }
+    }
+    broadcastSquadState(squad);
+  };
 
   const broadcastFpsRoom = (room: FpsRoomRuntime) => {
     const players = Array.from(room.players.values()).map((pl) => ({
@@ -565,10 +822,15 @@ async function startServer() {
       y: pl.y,
       z: pl.z,
       yaw: pl.yaw,
+      pitch: pl.pitch,
       weaponId: pl.weaponId,
       skinHex: pl.skinHex,
       dance: pl.dance,
       isSliding: pl.isSliding,
+      isCrouching: pl.isCrouching,
+      isReloading: pl.isReloading,
+      kills: pl.kills,
+      score: pl.score,
       hp: pl.hp,
       alive: pl.alive,
     }));
@@ -583,9 +845,140 @@ async function startServer() {
     }
   };
 
+  const serializeCustomRoom = (room: FpsCustomRoomRuntime) => ({
+    roomCode: room.roomCode,
+    roomName: room.roomName,
+    ownerUid: room.ownerUid,
+    mode: room.mode,
+    mapId: room.mapId,
+    hasPassword: Boolean(room.passwordHash),
+    isPrivate: room.isPrivate,
+    durationSec: room.durationSec,
+    maxPerTeam: room.maxPerTeam,
+    status: room.status,
+    matchRoomCode: room.matchRoomCode,
+    members: room.members,
+  });
+
+  const broadcastCustomRoom = (room: FpsCustomRoomRuntime) => {
+    const packet = JSON.stringify({
+      type: 'fps_custom_room_state',
+      payload: serializeCustomRoom(room),
+    });
+    for (const m of room.members) {
+      sendToUserSockets(m.uid, packet);
+    }
+  };
+
+  const leaveCustomRoomMember = (roomCode: string, uid: string) => {
+    const room = fpsCustomRooms.get(roomCode);
+    if (!room) return;
+    room.members = room.members.filter((m) => m.uid !== uid);
+    if (room.members.length === 0) {
+      fpsCustomRooms.delete(roomCode);
+      return;
+    }
+    if (room.ownerUid === uid || !room.members.some((m) => m.isOwner)) {
+      room.ownerUid = room.members[0].uid;
+      room.members.forEach((m, idx) => {
+        m.isOwner = idx === 0;
+        if (idx === 0) m.ready = true;
+      });
+    }
+    broadcastCustomRoom(room);
+  };
+
   fpsWss.on('connection', (ws) => {
     let joinedRoom: string | null = null;
     let joinedUid: string | null = null;
+    let lobbyUid: string | null = null;
+    let joinedSquadCode: string | null = null;
+    let joinedCustomRoomCode: string | null = null;
+
+    const registerLobbySocket = (uid: string) => {
+      if (lobbyUid && lobbyUid !== uid) {
+        const prev = lobbySockets.get(lobbyUid);
+        prev?.delete(ws);
+        if (prev && prev.size === 0) lobbySockets.delete(lobbyUid);
+      }
+      lobbyUid = uid;
+      let set = lobbySockets.get(uid);
+      if (!set) {
+        set = new Set();
+        lobbySockets.set(uid, set);
+      }
+      set.add(ws);
+    };
+
+    const joinOrUpdateSquad = (
+      rawCode: unknown,
+      memberInput: {
+        uid: string;
+        username: string;
+        characterId: string;
+        weaponId: string;
+        skinHex: string;
+        dance: string;
+      },
+      mode: string,
+      mapId: string
+    ) => {
+      const code = sanitizeRoomCode(rawCode) || `SQ${Math.floor(100 + Math.random() * 899)}`;
+      if (joinedSquadCode && joinedSquadCode !== code) {
+        leaveSquadMember(joinedSquadCode, memberInput.uid);
+      }
+
+      let squad = fpsSquads.get(code);
+      if (!squad) {
+        squad = {
+          squadCode: code,
+          leaderUid: memberInput.uid,
+          mode,
+          mapId,
+          matchRoomCode: null,
+          launching: false,
+          members: [],
+        };
+        fpsSquads.set(code, squad);
+      }
+
+      const existing = squad.members.find((m) => m.uid === memberInput.uid);
+      if (existing) {
+        existing.username = memberInput.username;
+        existing.characterId = memberInput.characterId;
+        existing.weaponId = memberInput.weaponId;
+        existing.skinHex = memberInput.skinHex;
+        existing.dance = memberInput.dance;
+      } else {
+        if (squad.members.length >= 4) {
+          ws.send(
+            JSON.stringify({
+              type: 'fps_squad_error',
+              payload: { messageAr: 'الفرقة ممتلئة (4/4 لاعبين).' },
+            })
+          );
+          return;
+        }
+        const isLeader = squad.members.length === 0;
+        const usedSlots = new Set(squad.members.map((m) => m.slotIndex));
+        let slotIndex = isLeader ? 0 : 1;
+        while (usedSlots.has(slotIndex) && slotIndex < 4) slotIndex += 1;
+        squad.members.push({
+          uid: memberInput.uid,
+          username: memberInput.username,
+          characterId: memberInput.characterId,
+          weaponId: memberInput.weaponId,
+          skinHex: memberInput.skinHex,
+          dance: memberInput.dance,
+          ready: isLeader,
+          isLeader,
+          slotIndex,
+        });
+      }
+
+      joinedSquadCode = code;
+      broadcastSquadState(squad);
+    };
 
     ws.on('message', (raw) => {
       let msg: { type?: string; payload?: Record<string, unknown> };
@@ -596,14 +989,497 @@ async function startServer() {
       }
       const p = msg.payload ?? {};
 
+      // --- Lobby Presence & Squad Management ---
+      if (msg.type === 'squad_register') {
+        const uid = sanitizeText(p.uid, 64, '');
+        const username = sanitizeText(p.username, 24, 'مقاتل');
+        if (uid) {
+          registerLobbySocket(uid);
+          onlinePresence.set(uid, {
+            uid,
+            username,
+            status: 'في اللوبي',
+            roomCode: joinedSquadCode ?? '',
+            lastSeen: Date.now(),
+          });
+        }
+        return;
+      }
+
+      if (msg.type === 'squad_join') {
+        const uid = sanitizeText(p.uid, 64, '');
+        if (!uid) return;
+        registerLobbySocket(uid);
+        const username = sanitizeText(p.username, 24, 'مقاتل');
+        const characterId = sanitizeText(p.characterId, 40, 'mc_flame_hood');
+        const weaponId = sanitizeText(p.weaponId, 36, 'm416');
+        const skinHex = sanitizeText(p.skinHex, 16, '#facc15');
+        const dance = sanitizeText(p.dance, 20, 'none');
+        const mode = sanitizeText(p.mode, 24, 'quad_team');
+        const mapId = sanitizeText(p.mapId, 32, 'auto');
+        joinOrUpdateSquad(
+          p.squadCode,
+          { uid, username, characterId, weaponId, skinHex, dance },
+          mode,
+          mapId
+        );
+        return;
+      }
+
+      if (msg.type === 'squad_ready' && joinedSquadCode && lobbyUid) {
+        const squad = fpsSquads.get(joinedSquadCode);
+        const mem = squad?.members.find((m) => m.uid === lobbyUid);
+        if (squad && mem) {
+          mem.ready = Boolean(p.ready);
+          broadcastSquadState(squad);
+        }
+        return;
+      }
+
+      if (msg.type === 'squad_config' && joinedSquadCode && lobbyUid) {
+        const squad = fpsSquads.get(joinedSquadCode);
+        if (squad && squad.leaderUid === lobbyUid) {
+          if (typeof p.mode === 'string') squad.mode = sanitizeText(p.mode, 24, squad.mode);
+          if (typeof p.mapId === 'string') squad.mapId = sanitizeText(p.mapId, 32, squad.mapId);
+          broadcastSquadState(squad);
+        }
+        return;
+      }
+
+      if (msg.type === 'squad_invite' && lobbyUid) {
+        const toUid = sanitizeText(p.toUid, 64, '');
+        const fromUsername = sanitizeText(p.fromUsername, 24, 'صديق');
+        const code = sanitizeRoomCode(p.squadCode) || joinedSquadCode || '';
+        const squad = code ? fpsSquads.get(code) : undefined;
+        if (!toUid || !code) return;
+        const invitePayload = {
+          squadCode: code,
+          fromUid: lobbyUid,
+          fromUsername,
+          mode: sanitizeText(p.mode, 24, squad?.mode ?? 'quad_team'),
+          mapId: sanitizeText(p.mapId, 32, squad?.mapId ?? 'auto'),
+          createdAtMs: Date.now(),
+        };
+        const delivered = sendToUserSockets(
+          toUid,
+          JSON.stringify({ type: 'fps_squad_invite', payload: invitePayload })
+        );
+        ws.send(
+          JSON.stringify({
+            type: 'fps_squad_invite_ack',
+            payload: { toUid, delivered },
+          })
+        );
+        return;
+      }
+
+      if (msg.type === 'squad_invite_reply') {
+        const uid = sanitizeText(p.uid, 64, lobbyUid ?? '');
+        if (!uid) return;
+        registerLobbySocket(uid);
+        if (!p.accept) return;
+        const username = sanitizeText(p.username, 24, 'مقاتل');
+        const characterId = sanitizeText(p.characterId, 40, 'mc_flame_hood');
+        const weaponId = sanitizeText(p.weaponId, 36, 'm416');
+        const skinHex = sanitizeText(p.skinHex, 16, '#facc15');
+        const dance = sanitizeText(p.dance, 20, 'none');
+        const targetCode = sanitizeRoomCode(p.squadCode);
+        const existingSquad = targetCode ? fpsSquads.get(targetCode) : undefined;
+        joinOrUpdateSquad(
+          targetCode,
+          { uid, username, characterId, weaponId, skinHex, dance },
+          existingSquad?.mode ?? sanitizeText(p.mode, 24, 'quad_team'),
+          existingSquad?.mapId ?? sanitizeText(p.mapId, 32, 'auto')
+        );
+        return;
+      }
+
+      if (msg.type === 'squad_launch' && joinedSquadCode && lobbyUid) {
+        const squad = fpsSquads.get(joinedSquadCode);
+        if (!squad || squad.leaderUid !== lobbyUid) return;
+        const mode = sanitizeText(p.mode, 24, squad.mode);
+        const mapId = sanitizeText(p.mapId, 32, squad.mapId);
+        const matchRoomCode = `SQ_${squad.squadCode}_${Math.floor(100 + Math.random() * 899)}`;
+        squad.mode = mode;
+        squad.mapId = mapId;
+        squad.matchRoomCode = matchRoomCode;
+        squad.launching = true;
+
+        const launchPacket = JSON.stringify({
+          type: 'fps_squad_launch',
+          payload: {
+            squadCode: squad.squadCode,
+            matchRoomCode,
+            mode,
+            mapId,
+          },
+        });
+        for (const m of squad.members) {
+          sendToUserSockets(m.uid, launchPacket);
+        }
+        broadcastSquadState(squad);
+        squad.launching = false;
+        return;
+      }
+
+      if (msg.type === 'squad_leave' && joinedSquadCode && lobbyUid) {
+        leaveSquadMember(joinedSquadCode, lobbyUid);
+        joinedSquadCode = null;
+        return;
+      }
+
+      // --- Dedicated CREATE ROOM System (1v1 / 2v2 / 3v3 / 5v5 / 10v10) ---
+      if (msg.type === 'custom_room_list') {
+        const roomsList = Array.from(fpsCustomRooms.values())
+          .filter((r) => !r.isPrivate && r.status === 'lobby')
+          .map((r) => ({
+            roomCode: r.roomCode,
+            roomName: r.roomName,
+            mode: r.mode,
+            mapId: r.mapId,
+            hasPassword: Boolean(r.passwordHash),
+            durationSec: r.durationSec,
+            playerCount: r.members.length,
+            maxPlayers: r.maxPerTeam * 2,
+          }));
+        ws.send(JSON.stringify({ type: 'fps_custom_room_list', payload: { rooms: roomsList } }));
+        return;
+      }
+
+      if (msg.type === 'custom_room_create') {
+        const uid = sanitizeText(p.uid, 64, lobbyUid ?? '');
+        if (!uid) return;
+        registerLobbySocket(uid);
+        if (joinedCustomRoomCode) {
+          leaveCustomRoomMember(joinedCustomRoomCode, uid);
+          joinedCustomRoomCode = null;
+        }
+        let code = sanitizeRoomCode(p.roomCode);
+        if (!code || fpsCustomRooms.has(code)) {
+          code = `CR${Math.floor(1000 + Math.random() * 8999)}`;
+        }
+        const mode = sanitizeCustomMode(p.mode);
+        const mapId = sanitizeMapId(p.mapId);
+        const roomName = sanitizeText(p.roomName, 30, `غرفة ${code}`);
+        const rawPassword = typeof p.password === 'string' ? p.password.trim().slice(0, 32) : '';
+        const saltHex = rawPassword ? crypto.randomBytes(12).toString('hex') : null;
+        const hashHex = rawPassword && saltHex ? hashRoomPassword(rawPassword, saltHex) : null;
+        const isPrivate = p.isPrivate !== undefined ? Boolean(p.isPrivate) : true;
+        const durationSec = clampNum(p.durationSec, 120, 900, 300);
+
+        const room: FpsCustomRoomRuntime = {
+          roomCode: code,
+          roomName,
+          ownerUid: uid,
+          mode,
+          mapId,
+          passwordSalt: saltHex,
+          passwordHash: hashHex,
+          isPrivate,
+          durationSec,
+          maxPerTeam: getCustomMaxPerTeam(mode),
+          status: 'lobby',
+          matchRoomCode: null,
+          members: [
+            {
+              uid,
+              username: sanitizeText(p.username, 24, 'قائد الغرفة'),
+              characterId: sanitizeText(p.characterId, 40, 'mc_flame_hood'),
+              weaponId: sanitizeText(p.weaponId, 36, 'm416') as FpsWeaponId,
+              skinHex: sanitizeText(p.skinHex, 16, '#facc15'),
+              team: 'blue',
+              ready: true,
+              isOwner: true,
+              joinedAtMs: Date.now(),
+            },
+          ],
+        };
+        fpsCustomRooms.set(code, room);
+        joinedCustomRoomCode = code;
+        broadcastCustomRoom(room);
+        return;
+      }
+
+      if (msg.type === 'custom_room_join') {
+        const uid = sanitizeText(p.uid, 64, lobbyUid ?? '');
+        const code = sanitizeRoomCode(p.roomCode);
+        if (!uid || !code) return;
+        registerLobbySocket(uid);
+        const room = fpsCustomRooms.get(code);
+        if (!room) {
+          ws.send(
+            JSON.stringify({
+              type: 'fps_custom_room_error',
+              payload: { messageAr: 'لم يتم العثور على غرفة بهذا الكود.' },
+            })
+          );
+          return;
+        }
+        const already = room.members.find((m) => m.uid === uid);
+        if (!already) {
+          const passwordInput = typeof p.password === 'string' ? p.password.trim() : '';
+          if (!verifyRoomPassword(passwordInput, room.passwordSalt, room.passwordHash)) {
+            ws.send(
+              JSON.stringify({
+                type: 'fps_custom_room_error',
+                payload: { messageAr: 'كلمة مرور الغرفة غير صحيحة.' },
+              })
+            );
+            return;
+          }
+          if (room.members.length >= room.maxPerTeam * 2) {
+            ws.send(
+              JSON.stringify({
+                type: 'fps_custom_room_error',
+                payload: { messageAr: 'الغرفة ممتلئة بالكامل.' },
+              })
+            );
+            return;
+          }
+          if (joinedCustomRoomCode && joinedCustomRoomCode !== code) {
+            leaveCustomRoomMember(joinedCustomRoomCode, uid);
+          }
+          const blues = room.members.filter((m) => m.team === 'blue').length;
+          const reds = room.members.filter((m) => m.team === 'red').length;
+          const reqTeam = p.team === 'red' ? 'red' : p.team === 'blue' ? 'blue' : null;
+          let assignedTeam: FpsCustomRoomTeam = blues <= reds ? 'blue' : 'red';
+          if (reqTeam === 'blue' && blues < room.maxPerTeam) assignedTeam = 'blue';
+          else if (reqTeam === 'red' && reds < room.maxPerTeam) assignedTeam = 'red';
+
+          room.members.push({
+            uid,
+            username: sanitizeText(p.username, 24, 'مقاتل'),
+            characterId: sanitizeText(p.characterId, 40, 'mc_flame_hood'),
+            weaponId: sanitizeText(p.weaponId, 36, 'm416') as FpsWeaponId,
+            skinHex: sanitizeText(p.skinHex, 16, '#facc15'),
+            team: assignedTeam,
+            ready: false,
+            isOwner: false,
+            joinedAtMs: Date.now(),
+          });
+        } else {
+          already.username = sanitizeText(p.username, 24, already.username);
+          already.characterId = sanitizeText(p.characterId, 40, already.characterId);
+          already.weaponId = sanitizeText(p.weaponId, 36, already.weaponId) as FpsWeaponId;
+          already.skinHex = sanitizeText(p.skinHex, 16, already.skinHex);
+        }
+        joinedCustomRoomCode = code;
+        broadcastCustomRoom(room);
+        return;
+      }
+
+      if (msg.type === 'custom_room_update' && joinedCustomRoomCode && lobbyUid) {
+        const room = fpsCustomRooms.get(joinedCustomRoomCode);
+        if (!room || room.ownerUid !== lobbyUid) return;
+        if (typeof p.roomName === 'string') {
+          room.roomName = sanitizeText(p.roomName, 30, room.roomName);
+        }
+        if (typeof p.mode === 'string') {
+          room.mode = sanitizeCustomMode(p.mode);
+          room.maxPerTeam = getCustomMaxPerTeam(room.mode);
+        }
+        if (typeof p.mapId === 'string') {
+          room.mapId = sanitizeMapId(p.mapId);
+        }
+        if (p.isPrivate !== undefined) {
+          room.isPrivate = Boolean(p.isPrivate);
+        }
+        if (p.durationSec !== undefined) {
+          room.durationSec = clampNum(p.durationSec, 120, 900, room.durationSec);
+        }
+        if (typeof p.password === 'string') {
+          const pw = p.password.trim().slice(0, 32);
+          if (!pw) {
+            room.passwordSalt = null;
+            room.passwordHash = null;
+          } else {
+            const salt = crypto.randomBytes(12).toString('hex');
+            room.passwordSalt = salt;
+            room.passwordHash = hashRoomPassword(pw, salt);
+          }
+        }
+        broadcastCustomRoom(room);
+        return;
+      }
+
+      if (msg.type === 'custom_room_switch_team' && joinedCustomRoomCode && lobbyUid) {
+        const room = fpsCustomRooms.get(joinedCustomRoomCode);
+        const me = room?.members.find((m) => m.uid === lobbyUid);
+        if (!room || !me) return;
+        const targetTeam: FpsCustomRoomTeam = me.team === 'blue' ? 'red' : 'blue';
+        const targetCount = room.members.filter((m) => m.team === targetTeam).length;
+        if (targetCount >= room.maxPerTeam) {
+          ws.send(
+            JSON.stringify({
+              type: 'fps_custom_room_error',
+              payload: { messageAr: 'الفريق الآخر ممتلئ حالياً.' },
+            })
+          );
+          return;
+        }
+        me.team = targetTeam;
+        broadcastCustomRoom(room);
+        return;
+      }
+
+      if (msg.type === 'custom_room_ready' && joinedCustomRoomCode && lobbyUid) {
+        const room = fpsCustomRooms.get(joinedCustomRoomCode);
+        const me = room?.members.find((m) => m.uid === lobbyUid);
+        if (!room || !me) return;
+        me.ready = me.isOwner ? true : Boolean(p.ready);
+        broadcastCustomRoom(room);
+        return;
+      }
+
+      if (msg.type === 'custom_room_kick' && joinedCustomRoomCode && lobbyUid) {
+        const room = fpsCustomRooms.get(joinedCustomRoomCode);
+        if (!room || room.ownerUid !== lobbyUid) return;
+        const targetUid = sanitizeText(p.targetUid, 64, '');
+        if (!targetUid || targetUid === lobbyUid) return;
+        const existed = room.members.some((m) => m.uid === targetUid);
+        if (!existed) return;
+        room.members = room.members.filter((m) => m.uid !== targetUid);
+        sendToUserSockets(
+          targetUid,
+          JSON.stringify({
+            type: 'fps_custom_room_error',
+            payload: { messageAr: 'تم استبعادك من الغرفة المخصصة بواسطة القائد.', kicked: true },
+          })
+        );
+        broadcastCustomRoom(room);
+        return;
+      }
+
+      if (msg.type === 'custom_room_invite' && lobbyUid) {
+        const toUid = sanitizeText(p.toUid, 64, '');
+        const code = sanitizeRoomCode(p.roomCode) || joinedCustomRoomCode || '';
+        const room = code ? fpsCustomRooms.get(code) : undefined;
+        if (!toUid || !room) return;
+        const delivered = sendToUserSockets(
+          toUid,
+          JSON.stringify({
+            type: 'fps_custom_room_invite',
+            payload: {
+              roomCode: room.roomCode,
+              roomName: room.roomName,
+              fromUid: lobbyUid,
+              fromUsername: sanitizeText(p.fromUsername, 24, 'قائد الغرفة'),
+              mode: room.mode,
+              mapId: room.mapId,
+              hasPassword: Boolean(room.passwordHash),
+              createdAtMs: Date.now(),
+            },
+          })
+        );
+        ws.send(
+          JSON.stringify({
+            type: 'fps_custom_room_invite_ack',
+            payload: { toUid, delivered },
+          })
+        );
+        return;
+      }
+
+      if (msg.type === 'custom_room_invite_reply') {
+        const uid = sanitizeText(p.uid, 64, lobbyUid ?? '');
+        if (!uid) return;
+        registerLobbySocket(uid);
+        if (!p.accept) return;
+        const code = sanitizeRoomCode(p.roomCode);
+        const room = code ? fpsCustomRooms.get(code) : undefined;
+        if (!room) {
+          ws.send(
+            JSON.stringify({
+              type: 'fps_custom_room_error',
+              payload: { messageAr: 'انتهت الغرفة أو لم تعد متاحة.' },
+            })
+          );
+          return;
+        }
+        if (room.members.length >= room.maxPerTeam * 2) {
+          ws.send(
+            JSON.stringify({
+              type: 'fps_custom_room_error',
+              payload: { messageAr: 'الغرفة ممتلئة بالكامل.' },
+            })
+          );
+          return;
+        }
+        if (joinedCustomRoomCode && joinedCustomRoomCode !== code) {
+          leaveCustomRoomMember(joinedCustomRoomCode, uid);
+        }
+        if (!room.members.some((m) => m.uid === uid)) {
+          const blues = room.members.filter((m) => m.team === 'blue').length;
+          const reds = room.members.filter((m) => m.team === 'red').length;
+          room.members.push({
+            uid,
+            username: sanitizeText(p.username, 24, 'مقاتل'),
+            characterId: sanitizeText(p.characterId, 40, 'mc_flame_hood'),
+            weaponId: sanitizeText(p.weaponId, 36, 'm416') as FpsWeaponId,
+            skinHex: sanitizeText(p.skinHex, 16, '#facc15'),
+            team: blues <= reds ? 'blue' : 'red',
+            ready: false,
+            isOwner: false,
+            joinedAtMs: Date.now(),
+          });
+        }
+        joinedCustomRoomCode = code;
+        broadcastCustomRoom(room);
+        return;
+      }
+
+      if (msg.type === 'custom_room_start' && joinedCustomRoomCode && lobbyUid) {
+        const room = fpsCustomRooms.get(joinedCustomRoomCode);
+        if (!room || room.ownerUid !== lobbyUid) return;
+        if (room.members.length < 2) {
+          ws.send(
+            JSON.stringify({
+              type: 'fps_custom_room_error',
+              payload: { messageAr: 'يجب تواجد لاعبين حقيقيين على الأقل لبدء المواجهة.' },
+            })
+          );
+          return;
+        }
+        const matchRoomCode = `CR_${room.roomCode}_${Math.floor(100 + Math.random() * 899)}`;
+        room.matchRoomCode = matchRoomCode;
+        room.status = 'in_match';
+        for (const m of room.members) {
+          sendToUserSockets(
+            m.uid,
+            JSON.stringify({
+              type: 'fps_custom_room_launch',
+              payload: {
+                roomCode: room.roomCode,
+                matchRoomCode,
+                mode: 'tdm',
+                mapId: room.mapId,
+                durationSec: room.durationSec,
+                noBots: true,
+                preferredTeam: m.team,
+              },
+            })
+          );
+        }
+        broadcastCustomRoom(room);
+        return;
+      }
+
+      if (msg.type === 'custom_room_leave' && joinedCustomRoomCode && lobbyUid) {
+        leaveCustomRoomMember(joinedCustomRoomCode, lobbyUid);
+        joinedCustomRoomCode = null;
+        return;
+      }
+
+      // --- In-Match Combat Arena Sync ---
       if (msg.type === 'join_fps_room') {
         const roomCode = sanitizeRoomCode(p.roomCode) || 'FPS_BR';
         const mode = sanitizeText(p.mode, 24, 'battle_royale');
         const uid = sanitizeText(p.uid, 64, `u_${Math.random().toString(36).slice(2, 8)}`);
         const username = sanitizeText(p.username, 24, 'مقاتل');
         const characterId = sanitizeText(p.characterId, 40, 'mc_flame_hood');
-        const weaponId = sanitizeText(p.weaponId, 16, 'm416');
+        const weaponId = sanitizeText(p.weaponId, 36, 'm416');
         const skinHex = sanitizeText(p.skinHex, 16, '#facc15');
+        const preferredTeam = sanitizeText(p.preferredTeam, 10, '');
 
         if (joinedRoom && joinedUid) {
           fpsRooms.get(joinedRoom)?.players.delete(joinedUid);
@@ -618,6 +1494,7 @@ async function startServer() {
         let team: 'blue' | 'red' | 'ffa' = 'ffa';
         if (
           mode === 'tdm' ||
+          mode === 'quad_team' ||
           mode === 'weapon_master' ||
           mode === 'domination' ||
           mode === 'sniper_only' ||
@@ -625,7 +1502,13 @@ async function startServer() {
         ) {
           const blues = Array.from(room.players.values()).filter((x) => x.team === 'blue').length;
           const reds = Array.from(room.players.values()).filter((x) => x.team === 'red').length;
-          team = blues <= reds ? 'blue' : 'red';
+          if (preferredTeam === 'blue' && blues < 10) {
+            team = 'blue';
+          } else if (preferredTeam === 'red' && reds < 10) {
+            team = 'red';
+          } else {
+            team = blues <= reds ? 'blue' : 'red';
+          }
         }
 
         room.players.set(uid, {
@@ -637,10 +1520,15 @@ async function startServer() {
           y: 0,
           z: 18,
           yaw: 0,
+          pitch: 0,
           weaponId,
           skinHex,
           dance: 'none',
           isSliding: false,
+          isCrouching: false,
+          isReloading: false,
+          kills: 0,
+          score: 0,
           hp: 100,
           alive: true,
           socket: ws,
@@ -668,10 +1556,15 @@ async function startServer() {
         peer.y = clampNum(p.y, -2, 160, peer.y);
         peer.z = clampNum(p.z, -250, 250, peer.z);
         peer.yaw = clampNum(p.yaw, -100, 100, peer.yaw);
-        peer.weaponId = sanitizeText(p.weaponId, 16, peer.weaponId);
+        peer.pitch = clampNum(p.pitch, -2, 2, peer.pitch);
+        peer.weaponId = sanitizeText(p.weaponId, 36, peer.weaponId);
         peer.skinHex = sanitizeText(p.skinHex, 16, peer.skinHex);
         peer.dance = sanitizeText(p.dance, 20, 'none');
         peer.isSliding = Boolean(p.isSliding);
+        peer.isCrouching = Boolean(p.isCrouching);
+        peer.isReloading = Boolean(p.isReloading);
+        peer.kills = clampNum(p.kills, 0, 500, peer.kills);
+        peer.score = clampNum(p.score, 0, 50000, peer.score);
         peer.hp = clampNum(p.hp, 0, 100, peer.hp);
         peer.alive = Boolean(p.alive);
         onlinePresence.set(peer.uid, {
@@ -714,6 +1607,265 @@ async function startServer() {
           room.players.delete(joinedUid);
           if (room.players.size === 0) fpsRooms.delete(joinedRoom);
           else broadcastFpsRoom(room);
+        }
+      }
+      if (lobbyUid) {
+        const set = lobbySockets.get(lobbyUid);
+        set?.delete(ws);
+        const remaining = set ? set.size : 0;
+        if (remaining === 0) {
+          lobbySockets.delete(lobbyUid);
+          if (joinedSquadCode) {
+            leaveSquadMember(joinedSquadCode, lobbyUid);
+          }
+          if (joinedCustomRoomCode) {
+            leaveCustomRoomMember(joinedCustomRoomCode, lobbyUid);
+          }
+        }
+      }
+    });
+  });
+
+  // --- Game 3: THE BUTCHER JAFARITO (SXF4) Co-op Escape Arena WebSocket ---
+  const broadcastJafaritoRoom = (room: JafaritoRoomRuntime) => {
+    const members = Array.from(room.members.values());
+    const packet = JSON.stringify({
+      type: 'jafarito_room_state',
+      payload: {
+        roomCode: room.roomCode,
+        hostUid: room.hostUid,
+        difficulty: room.difficulty,
+        status: room.status,
+        members,
+      },
+    });
+    for (const sock of room.sockets.values()) {
+      if (sock.readyState === WebSocket.OPEN) sock.send(packet);
+    }
+  };
+
+  jafaritoWss.on('connection', (ws) => {
+    let joinedJafCode: string | null = null;
+    let joinedJafUid: string | null = null;
+
+    ws.on('message', (raw) => {
+      let msg: { type?: string; payload?: Record<string, unknown> };
+      try {
+        msg = JSON.parse(raw.toString()) as { type?: string; payload?: Record<string, unknown> };
+      } catch {
+        return;
+      }
+      const p = msg.payload ?? {};
+
+      if (msg.type === 'jafarito_room_create') {
+        const uid = sanitizeText(p.uid, 64, '');
+        if (!uid) return;
+        let code = sanitizeRoomCode(p.roomCode);
+        if (!code || jafaritoRooms.has(code)) {
+          code = `JAF${Math.floor(1000 + Math.random() * 8999)}`;
+        }
+        const difficulty = sanitizeJafaritoDifficulty(p.difficulty);
+        const room: JafaritoRoomRuntime = {
+          roomCode: code,
+          hostUid: uid,
+          difficulty,
+          status: 'lobby',
+          members: new Map(),
+          sockets: new Map(),
+        };
+        room.members.set(uid, {
+          uid,
+          username: sanitizeText(p.username, 24, 'الناجي'),
+          ready: true,
+          isHost: true,
+          alive: true,
+          escaped: false,
+          x: 0,
+          y: 0,
+          z: 7,
+          yaw: 0,
+          flashlightOn: true,
+          hiding: false,
+        });
+        room.sockets.set(uid, ws);
+        jafaritoRooms.set(code, room);
+        joinedJafCode = code;
+        joinedJafUid = uid;
+        broadcastJafaritoRoom(room);
+        return;
+      }
+
+      if (msg.type === 'jafarito_room_join') {
+        const uid = sanitizeText(p.uid, 64, '');
+        const code = sanitizeRoomCode(p.roomCode);
+        if (!uid || !code) return;
+        const room = jafaritoRooms.get(code);
+        if (!room) {
+          ws.send(
+            JSON.stringify({
+              type: 'jafarito_room_error',
+              payload: { messageAr: 'لم يتم العثور على غرفة بهذا الكود.' },
+            })
+          );
+          return;
+        }
+        if (!room.members.has(uid) && room.members.size >= 4) {
+          ws.send(
+            JSON.stringify({
+              type: 'jafarito_room_error',
+              payload: { messageAr: 'الغرفة ممتلئة (4/4 ناجين).' },
+            })
+          );
+          return;
+        }
+        room.members.set(uid, {
+          uid,
+          username: sanitizeText(p.username, 24, 'ناجٍ'),
+          ready: false,
+          isHost: room.hostUid === uid,
+          alive: true,
+          escaped: false,
+          x: 0,
+          y: 0,
+          z: 7,
+          yaw: 0,
+          flashlightOn: true,
+          hiding: false,
+        });
+        room.sockets.set(uid, ws);
+        joinedJafCode = code;
+        joinedJafUid = uid;
+        broadcastJafaritoRoom(room);
+        return;
+      }
+
+      if (msg.type === 'jafarito_room_invite') {
+        const toUid = sanitizeText(p.toUid, 64, '');
+        const code = sanitizeRoomCode(p.roomCode) || joinedJafCode || '';
+        const room = code ? jafaritoRooms.get(code) : undefined;
+        if (!toUid || !room) return;
+        sendToUserSockets(
+          toUid,
+          JSON.stringify({
+            type: 'jafarito_room_invite',
+            payload: {
+              roomCode: room.roomCode,
+              fromUsername: sanitizeText(p.fromUsername, 24, 'صديق'),
+              difficulty: room.difficulty,
+              createdAtMs: Date.now(),
+            },
+          })
+        );
+        return;
+      }
+
+      if (!joinedJafCode || !joinedJafUid) return;
+      const room = jafaritoRooms.get(joinedJafCode);
+      const mem = room?.members.get(joinedJafUid);
+      if (!room || !mem) return;
+
+      if (msg.type === 'jafarito_room_ready') {
+        mem.ready = mem.isHost ? true : Boolean(p.ready);
+        broadcastJafaritoRoom(room);
+      } else if (msg.type === 'jafarito_room_start') {
+        if (room.hostUid !== joinedJafUid) return;
+        room.difficulty = sanitizeJafaritoDifficulty(p.difficulty ?? room.difficulty);
+        room.status = 'playing';
+        for (const m of room.members.values()) {
+          m.alive = true;
+          m.escaped = false;
+        }
+        const packet = JSON.stringify({
+          type: 'jafarito_room_launch',
+          payload: { roomCode: room.roomCode, difficulty: room.difficulty },
+        });
+        for (const sock of room.sockets.values()) {
+          if (sock.readyState === WebSocket.OPEN) sock.send(packet);
+        }
+        broadcastJafaritoRoom(room);
+      } else if (msg.type === 'jafarito_player_state') {
+        mem.x = clampNum(p.x, -40, 40, mem.x);
+        mem.y = clampNum(p.y, -10, 20, mem.y);
+        mem.z = clampNum(p.z, -40, 40, mem.z);
+        mem.yaw = clampNum(p.yaw, -100, 100, mem.yaw);
+        mem.flashlightOn = Boolean(p.flashlightOn);
+        mem.hiding = Boolean(p.hiding);
+        mem.alive = p.alive === undefined ? mem.alive : Boolean(p.alive);
+        mem.escaped = Boolean(p.escaped);
+        broadcastJafaritoRoom(room);
+      } else if (msg.type === 'jafarito_world_event') {
+        const packet = JSON.stringify({
+          type: 'jafarito_world_event',
+          payload: {
+            fromUid: joinedJafUid,
+            kind: sanitizeText(p.kind, 32, 'sync'),
+            targetId: sanitizeText(p.targetId, 48, ''),
+            value: p.value,
+          },
+        });
+        for (const [uid, sock] of room.sockets.entries()) {
+          if (uid !== joinedJafUid && sock.readyState === WebSocket.OPEN) sock.send(packet);
+        }
+      } else if (msg.type === 'jafarito_monster_state') {
+        if (room.hostUid !== joinedJafUid) return;
+        const packet = JSON.stringify({
+          type: 'jafarito_monster_state',
+          payload: {
+            x: clampNum(p.x, -40, 40, 0),
+            y: clampNum(p.y, -10, 20, 0),
+            z: clampNum(p.z, -40, 40, 0),
+            yaw: clampNum(p.yaw, -100, 100, 0),
+            anim: sanitizeText(p.anim, 24, 'walk'),
+            state: sanitizeText(p.state, 24, 'patrol'),
+          },
+        });
+        for (const [uid, sock] of room.sockets.entries()) {
+          if (uid !== joinedJafUid && sock.readyState === WebSocket.OPEN) sock.send(packet);
+        }
+      } else if (msg.type === 'jafarito_end') {
+        if (p.outcome === 'victory') room.status = 'victory';
+        else if (p.outcome === 'gameover') room.status = 'gameover';
+        broadcastJafaritoRoom(room);
+      } else if (msg.type === 'jafarito_leave') {
+        room.members.delete(joinedJafUid);
+        room.sockets.delete(joinedJafUid);
+        if (room.members.size === 0) {
+          jafaritoRooms.delete(joinedJafCode);
+        } else {
+          if (room.hostUid === joinedJafUid) {
+            const first = Array.from(room.members.values())[0];
+            if (first) {
+              first.isHost = true;
+              first.ready = true;
+              room.hostUid = first.uid;
+            }
+          }
+          broadcastJafaritoRoom(room);
+        }
+        joinedJafCode = null;
+        joinedJafUid = null;
+      }
+    });
+
+    ws.on('close', () => {
+      if (joinedJafCode && joinedJafUid) {
+        const room = jafaritoRooms.get(joinedJafCode);
+        if (room) {
+          room.members.delete(joinedJafUid);
+          room.sockets.delete(joinedJafUid);
+          if (room.members.size === 0) {
+            jafaritoRooms.delete(joinedJafCode);
+          } else {
+            if (room.hostUid === joinedJafUid) {
+              const first = Array.from(room.members.values())[0];
+              if (first) {
+                first.isHost = true;
+                first.ready = true;
+                room.hostUid = first.uid;
+              }
+            }
+            broadcastJafaritoRoom(room);
+          }
         }
       }
     });
@@ -953,6 +2105,419 @@ async function startServer() {
       }
     });
   });
+
+  // ============================================================================
+  // SHASHA BOON CHAINS 3D Co-op Multiplayer (/ws/chains-arena)
+  // ============================================================================
+  const VALID_CHAINS_ANIMS: ChainsAnimState[] = [
+    'idle',
+    'walk',
+    'run',
+    'jump',
+    'fall',
+    'impact',
+    'climb',
+    'hang',
+    'pull',
+  ];
+
+  const repackChainsSlots = (room: ChainsRoomRuntime) => {
+    let idx = 0;
+    for (const pl of room.players.values()) {
+      pl.slotIndex = idx++;
+    }
+    if (!room.players.has(room.hostUid)) {
+      const first = Array.from(room.players.values())[0];
+      if (first) room.hostUid = first.uid;
+    }
+  };
+
+  const broadcastChainsRoom = (room: ChainsRoomRuntime) => {
+    const players: ChainsOnlinePlayerState[] = Array.from(room.players.values())
+      .sort((a, b) => a.slotIndex - b.slotIndex)
+      .map((pl) => ({
+        uid: pl.uid,
+        username: pl.username,
+        characterId: pl.characterId,
+        slotIndex: pl.slotIndex,
+        x: pl.x,
+        y: pl.y,
+        z: pl.z,
+        vx: pl.vx,
+        vy: pl.vy,
+        vz: pl.vz,
+        yaw: pl.yaw,
+        animState: pl.animState,
+        grounded: pl.grounded,
+        hanging: pl.hanging,
+        climbing: pl.climbing,
+        pulling: pl.pulling,
+        connected: pl.connected,
+      }));
+    const payload: ChainsRoomStatePayload = {
+      roomCode: room.roomCode,
+      hostUid: room.hostUid,
+      isPublic: room.isPublic,
+      maxPlayers: room.maxPlayers,
+      checkpointIndex: room.checkpointIndex,
+      status: room.status,
+      teamRespawnSeq: room.teamRespawnSeq,
+      victoryAtMs: room.victoryAtMs,
+      players,
+    };
+    const packet = JSON.stringify({ type: 'chains_room_state', payload });
+    for (const sock of room.sockets.values()) {
+      if (sock.readyState === WebSocket.OPEN) {
+        sock.send(packet);
+      }
+    }
+    room.dirty = false;
+  };
+
+  const removeChainsPlayerImmediate = (roomCode: string, uid: string) => {
+    const room = chainsRooms.get(roomCode);
+    if (!room) return;
+    const pl = room.players.get(uid);
+    if (pl?.disconnectTimer) clearTimeout(pl.disconnectTimer);
+    room.players.delete(uid);
+    room.sockets.delete(uid);
+    if (room.players.size === 0) {
+      chainsRooms.delete(roomCode);
+      return;
+    }
+    repackChainsSlots(room);
+    broadcastChainsRoom(room);
+  };
+
+  const sendToChainsUser = (uid: string, packet: string): boolean => {
+    let sent = sendToUserSockets(uid, packet);
+    const sockets = chainsUserSockets.get(uid);
+    if (sockets) {
+      for (const s of sockets) {
+        if (s.readyState === WebSocket.OPEN) {
+          s.send(packet);
+          sent = true;
+        }
+      }
+    }
+    return sent;
+  };
+
+  chainsWss.on('connection', (ws) => {
+    let registeredUid: string | null = null;
+    let joinedCode: string | null = null;
+    let joinedUid: string | null = null;
+
+    const registerUserSock = (uid: string) => {
+      if (registeredUid && registeredUid !== uid) {
+        const old = chainsUserSockets.get(registeredUid);
+        old?.delete(ws);
+        if (old && old.size === 0) chainsUserSockets.delete(registeredUid);
+      }
+      registeredUid = uid;
+      let set = chainsUserSockets.get(uid);
+      if (!set) {
+        set = new Set();
+        chainsUserSockets.set(uid, set);
+      }
+      set.add(ws);
+    };
+
+    ws.on('message', (raw) => {
+      let msg: { type?: string; payload?: Record<string, unknown> };
+      try {
+        msg = JSON.parse(raw.toString()) as { type?: string; payload?: Record<string, unknown> };
+      } catch {
+        return;
+      }
+      const p = msg.payload ?? {};
+
+      if (msg.type === 'chains_register') {
+        const uid = sanitizeText(p.uid, 64, '');
+        if (uid) registerUserSock(uid);
+        return;
+      }
+
+      if (msg.type === 'chains_room_create') {
+        const uid = sanitizeText(p.uid, 64, '');
+        if (!uid) return;
+        registerUserSock(uid);
+        if (joinedCode && joinedUid) {
+          removeChainsPlayerImmediate(joinedCode, joinedUid);
+        }
+        let code = sanitizeRoomCode(p.roomCode);
+        if (!code || chainsRooms.has(code)) {
+          code = `CHN${Math.floor(1000 + Math.random() * 8999)}`;
+        }
+        const maxPlayers = Math.round(clampNum(p.maxPlayers, 2, 4, 4));
+        const checkpointIndex = Math.round(clampNum(p.checkpointIndex, 0, 14, 0));
+        const x = clampNum(p.x, -650, 650, 0);
+        const y = clampNum(p.y, -60, 360, 0.15);
+        const z = clampNum(p.z, -650, 650, 2.5);
+
+        const room: ChainsRoomRuntime = {
+          roomCode: code,
+          hostUid: uid,
+          isPublic: p.isPublic !== false,
+          maxPlayers,
+          checkpointIndex,
+          status: 'active',
+          teamRespawnSeq: 0,
+          victoryAtMs: null,
+          dirty: false,
+          players: new Map(),
+          sockets: new Map(),
+        };
+        room.players.set(uid, {
+          uid,
+          username: sanitizeText(p.username, 24, 'بطل شعشبون'),
+          characterId: sanitizeText(p.characterId, 40, 'mc_flame_hood'),
+          slotIndex: 0,
+          x,
+          y,
+          z,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          yaw: 0,
+          animState: 'idle',
+          grounded: true,
+          hanging: false,
+          climbing: false,
+          pulling: false,
+          connected: true,
+          lastSeenMs: Date.now(),
+          disconnectTimer: null,
+        });
+        room.sockets.set(uid, ws);
+        chainsRooms.set(code, room);
+        joinedCode = code;
+        joinedUid = uid;
+        broadcastChainsRoom(room);
+        return;
+      }
+
+      if (msg.type === 'chains_room_join') {
+        const uid = sanitizeText(p.uid, 64, '');
+        const code = sanitizeRoomCode(p.roomCode);
+        if (!uid || !code) return;
+        registerUserSock(uid);
+
+        if (joinedCode && joinedCode !== code && joinedUid) {
+          removeChainsPlayerImmediate(joinedCode, joinedUid);
+        }
+
+        let room = chainsRooms.get(code);
+        if (!room) {
+          if (p.allowCreateIfMissing) {
+            room = {
+              roomCode: code,
+              hostUid: uid,
+              isPublic: p.isPublic !== false,
+              maxPlayers: Math.round(clampNum(p.maxPlayers, 2, 4, 4)),
+              checkpointIndex: Math.round(clampNum(p.checkpointIndex, 0, 14, 0)),
+              status: 'active',
+              teamRespawnSeq: 0,
+              victoryAtMs: null,
+              dirty: false,
+              players: new Map(),
+              sockets: new Map(),
+            };
+            chainsRooms.set(code, room);
+          } else {
+            ws.send(
+              JSON.stringify({
+                type: 'chains_room_error',
+                payload: { messageAr: 'لم يتم العثور على غرفة بهذا الكود.' },
+              })
+            );
+            return;
+          }
+        }
+
+        const existing = room.players.get(uid);
+        if (!existing && room.players.size >= room.maxPlayers) {
+          ws.send(
+            JSON.stringify({
+              type: 'chains_room_error',
+              payload: { messageAr: `الغرفة ممتلئة (${room.maxPlayers}/${room.maxPlayers}).` },
+            })
+          );
+          return;
+        }
+
+        if (existing) {
+          if (existing.disconnectTimer) {
+            clearTimeout(existing.disconnectTimer);
+            existing.disconnectTimer = null;
+          }
+          existing.connected = true;
+          existing.username = sanitizeText(p.username, 24, existing.username);
+          existing.characterId = sanitizeText(p.characterId, 40, existing.characterId);
+          existing.lastSeenMs = Date.now();
+        } else {
+          // Spawn new teammate near host or room checkpoint
+          const host = room.players.get(room.hostUid) ?? Array.from(room.players.values())[0];
+          const slotIdx = room.players.size;
+          const sx = host ? host.x + (slotIdx % 2 === 0 ? -1.4 : 1.4) : clampNum(p.x, -650, 650, 0);
+          const sy = host ? host.y + 0.1 : clampNum(p.y, -60, 360, 0.15);
+          const sz = host ? host.z + 1.2 : clampNum(p.z, -650, 650, 2.5);
+          room.players.set(uid, {
+            uid,
+            username: sanitizeText(p.username, 24, 'لاعب متعاون'),
+            characterId: sanitizeText(p.characterId, 40, 'mc_flame_hood'),
+            slotIndex: slotIdx,
+            x: sx,
+            y: sy,
+            z: sz,
+            vx: 0,
+            vy: 0,
+            vz: 0,
+            yaw: 0,
+            animState: 'idle',
+            grounded: true,
+            hanging: false,
+            climbing: false,
+            pulling: false,
+            connected: true,
+            lastSeenMs: Date.now(),
+            disconnectTimer: null,
+          });
+        }
+        room.sockets.set(uid, ws);
+        joinedCode = code;
+        joinedUid = uid;
+        broadcastChainsRoom(room);
+        return;
+      }
+
+      if (msg.type === 'chains_room_invite') {
+        const toUid = sanitizeText(p.toUid, 64, '');
+        const code = sanitizeRoomCode(p.roomCode) || joinedCode || '';
+        const room = code ? chainsRooms.get(code) : undefined;
+        if (!toUid || !room) return;
+        const delivered = sendToChainsUser(
+          toUid,
+          JSON.stringify({
+            type: 'chains_room_invite',
+            payload: {
+              roomCode: room.roomCode,
+              fromUsername: sanitizeText(p.fromUsername, 24, 'صديق'),
+              checkpointIndex: room.checkpointIndex,
+              playerCount: room.players.size,
+              maxPlayers: room.maxPlayers,
+              createdAtMs: Date.now(),
+            },
+          })
+        );
+        ws.send(
+          JSON.stringify({
+            type: 'chains_room_invite_ack',
+            payload: { toUid, delivered },
+          })
+        );
+        return;
+      }
+
+      if (!joinedCode || !joinedUid) return;
+      const room = chainsRooms.get(joinedCode);
+      const pl = room?.players.get(joinedUid);
+      if (!room || !pl) return;
+
+      if (msg.type === 'chains_player_state') {
+        pl.x = clampNum(p.x, -650, 650, pl.x);
+        pl.y = clampNum(p.y, -60, 360, pl.y);
+        pl.z = clampNum(p.z, -650, 650, pl.z);
+        pl.vx = clampNum(p.vx, -60, 60, 0);
+        pl.vy = clampNum(p.vy, -60, 60, 0);
+        pl.vz = clampNum(p.vz, -60, 60, 0);
+        pl.yaw = clampNum(p.yaw, -100, 100, 0);
+        pl.grounded = Boolean(p.grounded);
+        pl.hanging = Boolean(p.hanging);
+        pl.climbing = Boolean(p.climbing);
+        pl.pulling = Boolean(p.pulling);
+        pl.connected = true;
+        pl.lastSeenMs = Date.now();
+        if (typeof p.animState === 'string' && VALID_CHAINS_ANIMS.includes(p.animState as ChainsAnimState)) {
+          pl.animState = p.animState as ChainsAnimState;
+        }
+        room.dirty = true;
+      } else if (msg.type === 'chains_checkpoint') {
+        const idx = Math.round(clampNum(p.checkpointIndex, 0, 14, room.checkpointIndex));
+        if (idx > room.checkpointIndex) {
+          room.checkpointIndex = idx;
+          if (idx >= 14 && room.status !== 'victory') {
+            room.status = 'victory';
+            room.victoryAtMs = Date.now();
+          }
+          broadcastChainsRoom(room);
+        }
+      } else if (msg.type === 'chains_shatter') {
+        const shatterId = sanitizeText(p.id, 64, '');
+        if (shatterId) {
+          const pkt = JSON.stringify({ type: 'chains_shatter', payload: { id: shatterId } });
+          for (const [uid, sock] of room.sockets.entries()) {
+            if (uid !== joinedUid && sock.readyState === WebSocket.OPEN) {
+              sock.send(pkt);
+            }
+          }
+        }
+      } else if (msg.type === 'chains_team_respawn') {
+        room.teamRespawnSeq += 1;
+        broadcastChainsRoom(room);
+      } else if (msg.type === 'chains_room_leave') {
+        removeChainsPlayerImmediate(joinedCode, joinedUid);
+        joinedCode = null;
+        joinedUid = null;
+      }
+    });
+
+    ws.on('close', () => {
+      if (registeredUid) {
+        const set = chainsUserSockets.get(registeredUid);
+        set?.delete(ws);
+        if (set && set.size === 0) chainsUserSockets.delete(registeredUid);
+      }
+      if (joinedCode && joinedUid) {
+        const room = chainsRooms.get(joinedCode);
+        const pl = room?.players.get(joinedUid);
+        if (room && pl) {
+          if (room.sockets.get(joinedUid) === ws) {
+            room.sockets.delete(joinedUid);
+          }
+          pl.connected = false;
+          const activeOthers = Array.from(room.players.values()).some(
+            (other) => other.uid !== joinedUid && other.connected
+          );
+          if (!activeOthers) {
+            // Keep room alive for 15s reconnect grace window even if last player dropped momentarily
+            if (pl.disconnectTimer) clearTimeout(pl.disconnectTimer);
+            const rCode = joinedCode;
+            const uId = joinedUid;
+            pl.disconnectTimer = setTimeout(() => {
+              removeChainsPlayerImmediate(rCode, uId);
+            }, 15000);
+          } else {
+            if (pl.disconnectTimer) clearTimeout(pl.disconnectTimer);
+            const rCode = joinedCode;
+            const uId = joinedUid;
+            pl.disconnectTimer = setTimeout(() => {
+              removeChainsPlayerImmediate(rCode, uId);
+            }, 15000);
+            broadcastChainsRoom(room);
+          }
+        }
+      }
+    });
+  });
+
+  setInterval(() => {
+    for (const room of chainsRooms.values()) {
+      if (room.dirty && room.sockets.size > 0) {
+        broadcastChainsRoom(room);
+      }
+    }
+  }, 45);
 
   setInterval(tickRooms, 50);
 

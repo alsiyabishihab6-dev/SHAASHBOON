@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { getCharacterById } from '../characters/characterRegistry';
-import { FpsDanceId, FpsWeaponId, GameSettings } from '../types';
+import { FpsDanceId, FpsSquadSlot, FpsWeaponId, GameSettings } from '../types';
 import {
   animateRobloxRig3D,
   buildRobloxCharacterRig3D,
@@ -50,6 +50,20 @@ export const LOBBY_BACKDROPS: Array<{
     floorHex: 0x1e180c,
     bannerColor: '#ca8a04',
   },
+];
+
+const PEDESTAL_LAYOUT: ReadonlyArray<{
+  slotIndex: number;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  defaultYaw: number;
+}> = [
+  { slotIndex: 0, x: -0.52, y: 0.0, z: 0.62, radius: 1.0, defaultYaw: 0.18 },
+  { slotIndex: 1, x: -1.78, y: 0.04, z: -0.45, radius: 0.84, defaultYaw: 0.28 },
+  { slotIndex: 2, x: 0.74, y: 0.02, z: 0.05, radius: 0.84, defaultYaw: -0.18 },
+  { slotIndex: 3, x: 1.88, y: 0.08, z: -0.78, radius: 0.84, defaultYaw: -0.32 },
 ];
 
 function detectSoftwareWebGL(): boolean {
@@ -119,17 +133,69 @@ function makeFriendPromptTexture(): THREE.CanvasTexture {
 
     ctx.fillStyle = '#38bdf8';
     ctx.textAlign = 'center';
-    ctx.font = '900 44px sans-serif';
+    ctx.font = '900 42px sans-serif';
     ctx.fillText('إضافة صديق +', 256, 98);
 
     ctx.fillStyle = '#cbd5e1';
-    ctx.font = '700 24px sans-serif';
-    ctx.fillText('اضغط لدعوة صديق للفريق', 256, 142);
+    ctx.font = '700 23px sans-serif';
+    ctx.fillText('اضغط لدعوة عضو للفرقة', 256, 142);
   }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
+}
+
+function makeMemberBadgeTexture(
+  username: string,
+  ready: boolean,
+  isLeader: boolean
+): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 144;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 512, 144);
+    ctx.fillStyle = 'rgba(9, 9, 11, 0.88)';
+    ctx.strokeStyle = isLeader ? '#facc15' : ready ? '#10b981' : '#f59e0b';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.roundRect(18, 16, 476, 112, 24);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.font = '900 34px sans-serif';
+    ctx.fillText(`@${username.slice(0, 16)}`, 256, 66);
+
+    ctx.fillStyle = isLeader ? '#fde047' : ready ? '#34d399' : '#fbbf24';
+    ctx.font = '800 24px sans-serif';
+    ctx.fillText(isLeader ? 'قائد الفرقة' : ready ? 'جاهز للقتال ✓' : 'يجهز عتاده...', 256, 108);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+interface PedestalRuntime {
+  slotIndex: number;
+  baseY: number;
+  x: number;
+  z: number;
+  defaultYaw: number;
+  ringMesh: THREE.Mesh;
+  hitbox?: THREE.Mesh;
+  promptSprite?: THREE.Sprite;
+  rig: RobloxRig3D | null;
+  rigDance: FpsDanceId;
+  rigWeaponId: FpsWeaponId;
+  badgeSprite: THREE.Sprite | null;
+  badgeTex: THREE.CanvasTexture | null;
+  badgeMat: THREE.SpriteMaterial | null;
+  signature: string;
 }
 
 export class HarbShaashboonLobbyStage {
@@ -142,11 +208,7 @@ export class HarbShaashboonLobbyStage {
   private envRT: THREE.WebGLRenderTarget | null = null;
 
   private heroRig!: RobloxRig3D;
-  private allyRig: RobloxRig3D | null = null;
-  private stageRingMesh!: THREE.Mesh;
-  private friendRingMesh!: THREE.Mesh;
-  private friendHitbox!: THREE.Mesh;
-  private friendLabelSprite!: THREE.Sprite;
+  private pedestals: PedestalRuntime[] = [];
   private friendLabelTex: THREE.CanvasTexture | null = null;
   private floorMesh!: THREE.Mesh;
   private backWallMesh!: THREE.Mesh;
@@ -159,9 +221,9 @@ export class HarbShaashboonLobbyStage {
   private skinHex: string;
   private danceId: FpsDanceId;
   private bgId: LobbyBgId;
-  private onFriendPedestalClick?: () => void;
+  private onFriendPedestalClick?: (slotIndex: number) => void;
 
-  private yawOffset = 0.22;
+  private yawOffset = 0.18;
   private dragging = false;
   private lastDragX = 0;
   private pointerDownClientX = 0;
@@ -183,7 +245,7 @@ export class HarbShaashboonLobbyStage {
     danceId: FpsDanceId;
     bgId: LobbyBgId;
     settings: GameSettings;
-    onFriendPedestalClick?: () => void;
+    onFriendPedestalClick?: (slotIndex: number) => void;
   }) {
     this.mountEl = opts.mountEl;
     this.characterId = opts.characterId;
@@ -234,11 +296,11 @@ export class HarbShaashboonLobbyStage {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0b0509);
-    this.scene.fog = new THREE.FogExp2(0x0b0509, 0.042);
+    this.scene.fog = new THREE.FogExp2(0x0b0509, 0.036);
 
     this.camera = new THREE.PerspectiveCamera(46, w / h, 0.1, 80);
-    this.camera.position.set(0, 1.65, 4.4);
-    this.camera.lookAt(0, 1.28, 0);
+    this.camera.position.set(0, 1.85, 5.75);
+    this.camera.lookAt(0, 1.25, 0);
 
     if (!this.isSoftwareGl) {
       try {
@@ -253,11 +315,11 @@ export class HarbShaashboonLobbyStage {
       }
     }
 
-    const hemi = new THREE.HemisphereLight(0xf8fafc, 0x1e293b, 0.9);
+    const hemi = new THREE.HemisphereLight(0xf8fafc, 0x1e293b, 0.92);
     this.scene.add(hemi);
 
-    this.spotLight = new THREE.SpotLight(0xfff1f2, 36, 22, 0.65, 0.55, 1.2);
-    this.spotLight.position.set(1.8, 5.2, 3.6);
+    this.spotLight = new THREE.SpotLight(0xfff1f2, 44, 24, 0.72, 0.55, 1.15);
+    this.spotLight.position.set(1.5, 6.0, 4.4);
     this.spotLight.target.position.set(0, 1.1, 0);
     if (this.renderer.shadowMap.enabled) {
       this.spotLight.castShadow = true;
@@ -266,7 +328,7 @@ export class HarbShaashboonLobbyStage {
     this.scene.add(this.spotLight.target);
 
     const rimLight = new THREE.DirectionalLight(0xfacc15, 1.25);
-    rimLight.position.set(-2.5, 3.4, -3.5);
+    rimLight.position.set(-2.5, 3.6, -3.5);
     this.scene.add(rimLight);
   }
 
@@ -274,7 +336,7 @@ export class HarbShaashboonLobbyStage {
     const floorMat = this.trackMat(
       new THREE.MeshStandardMaterial({ color: 0x161219, roughness: 0.35, metalness: 0.48 })
     );
-    this.floorMesh = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(34, 26)), floorMat);
+    this.floorMesh = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(38, 30)), floorMat);
     this.floorMesh.rotation.x = -Math.PI / 2;
     this.floorMesh.receiveShadow = true;
     this.scene.add(this.floorMesh);
@@ -282,73 +344,81 @@ export class HarbShaashboonLobbyStage {
     const pedestalMat = this.trackMat(
       new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.42, metalness: 0.65 })
     );
-    const pedestal = new THREE.Mesh(
-      this.trackGeo(new THREE.CylinderGeometry(1.08, 1.24, 0.14, 32)),
-      pedestalMat
-    );
-    pedestal.position.set(-1.05, 0.07, 0);
-    pedestal.receiveShadow = true;
-    this.scene.add(pedestal);
-
-    const ringMat = this.trackMat(
-      new THREE.MeshBasicMaterial({ color: 0xf43f5e, side: THREE.DoubleSide })
-    );
-    this.stageRingMesh = new THREE.Mesh(
-      this.trackGeo(new THREE.RingGeometry(1.09, 1.2, 40)),
-      ringMat
-    );
-    this.stageRingMesh.rotation.x = -Math.PI / 2;
-    this.stageRingMesh.position.set(-1.05, 0.145, 0);
-    this.scene.add(this.stageRingMesh);
-
-    // Second squad pedestal for inviting a friend (+)
-    const friendPedestal = new THREE.Mesh(
-      this.trackGeo(new THREE.CylinderGeometry(1.02, 1.18, 0.14, 32)),
-      pedestalMat
-    );
-    friendPedestal.position.set(1.15, 0.07, 0);
-    friendPedestal.receiveShadow = true;
-    this.scene.add(friendPedestal);
-
-    const friendRingMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: 0x38bdf8,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.85,
-      })
-    );
-    this.friendRingMesh = new THREE.Mesh(
-      this.trackGeo(new THREE.RingGeometry(1.03, 1.14, 40)),
-      friendRingMat
-    );
-    this.friendRingMesh.rotation.x = -Math.PI / 2;
-    this.friendRingMesh.position.set(1.15, 0.145, 0);
-    this.scene.add(this.friendRingMesh);
-
     const hitMat = this.trackMat(
       new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
     );
-    this.friendHitbox = new THREE.Mesh(
-      this.trackGeo(new THREE.CylinderGeometry(1.05, 1.05, 2.4, 16)),
-      hitMat
-    );
-    this.friendHitbox.position.set(1.15, 1.2, 0);
-    this.scene.add(this.friendHitbox);
-
     this.friendLabelTex = makeFriendPromptTexture();
-    const spriteMat = this.trackMat(
-      new THREE.SpriteMaterial({ map: this.friendLabelTex, transparent: true, depthWrite: false })
-    );
-    this.friendLabelSprite = new THREE.Sprite(spriteMat);
-    this.friendLabelSprite.position.set(1.15, 1.45, 0);
-    this.friendLabelSprite.scale.set(1.85, 0.72, 1);
-    this.scene.add(this.friendLabelSprite);
 
-    // Huge concert / esports LED wall behind the hero
+    for (const spec of PEDESTAL_LAYOUT) {
+      const h = 0.14 + spec.y;
+      const base = new THREE.Mesh(
+        this.trackGeo(new THREE.CylinderGeometry(spec.radius, spec.radius + 0.15, h, 32)),
+        pedestalMat
+      );
+      base.position.set(spec.x, h * 0.5, spec.z);
+      base.receiveShadow = true;
+      this.scene.add(base);
+
+      const ringMat = this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: spec.slotIndex === 0 ? 0xf43f5e : 0x38bdf8,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: spec.slotIndex === 0 ? 1 : 0.85,
+        })
+      );
+      const ring = new THREE.Mesh(
+        this.trackGeo(new THREE.RingGeometry(spec.radius + 0.01, spec.radius + 0.12, 40)),
+        ringMat
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(spec.x, h + 0.005, spec.z);
+      this.scene.add(ring);
+
+      const runtime: PedestalRuntime = {
+        slotIndex: spec.slotIndex,
+        baseY: h,
+        x: spec.x,
+        z: spec.z,
+        defaultYaw: spec.defaultYaw,
+        ringMesh: ring,
+        rig: null,
+        rigDance: 'none',
+        rigWeaponId: 'm416',
+        badgeSprite: null,
+        badgeTex: null,
+        badgeMat: null,
+        signature: '',
+      };
+
+      if (spec.slotIndex > 0) {
+        const hitbox = new THREE.Mesh(
+          this.trackGeo(new THREE.CylinderGeometry(spec.radius + 0.08, spec.radius + 0.08, 2.5, 16)),
+          hitMat
+        );
+        hitbox.position.set(spec.x, h + 1.2, spec.z);
+        hitbox.userData.slotIndex = spec.slotIndex;
+        this.scene.add(hitbox);
+        runtime.hitbox = hitbox;
+
+        const spriteMat = this.trackMat(
+          new THREE.SpriteMaterial({ map: this.friendLabelTex, transparent: true, depthWrite: false })
+        );
+        const sprite = new THREE.Sprite(spriteMat);
+        sprite.position.set(spec.x, h + 1.25, spec.z);
+        sprite.scale.set(1.48, 0.56, 1);
+        sprite.userData.slotIndex = spec.slotIndex;
+        this.scene.add(sprite);
+        runtime.promptSprite = sprite;
+      }
+
+      this.pedestals.push(runtime);
+    }
+
+    // Huge concert / esports LED wall behind the squad
     const wallMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xffffff }));
-    this.backWallMesh = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(11, 5.4)), wallMat);
-    this.backWallMesh.position.set(0, 2.75, -4.6);
+    this.backWallMesh = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(13.5, 6.2)), wallMat);
+    this.backWallMesh.position.set(0, 3.05, -5.2);
     this.scene.add(this.backWallMesh);
 
     const pillarMat = this.trackMat(
@@ -358,9 +428,9 @@ export class HarbShaashboonLobbyStage {
         emissiveIntensity: 1.4,
       })
     );
-    for (const px of [-3.6, -2.5, 2.5, 3.6]) {
-      const p = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.16, 5.6, 0.16)), pillarMat);
-      p.position.set(px, 2.8, -3.4);
+    for (const px of [-4.4, -3.1, 3.1, 4.4]) {
+      const p = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.18, 6.2, 0.18)), pillarMat);
+      p.position.set(px, 3.0, -3.9);
       this.scene.add(p);
       this.accentPillars.push(p);
     }
@@ -372,30 +442,116 @@ export class HarbShaashboonLobbyStage {
       this.heroRig.dispose();
     }
     const ch = getCharacterById(this.characterId);
+    const p0 = this.pedestals[0];
     this.heroRig = buildRobloxCharacterRig3D(ch, false, this.weaponId, this.skinHex);
-    this.heroRig.root.position.set(-1.05, 0.14, 0);
+    this.heroRig.root.position.set(p0?.x ?? -0.52, p0?.baseY ?? 0.14, p0?.z ?? 0.62);
     this.heroRig.root.rotation.y = this.yawOffset;
     this.scene.add(this.heroRig.root);
   }
 
-  public setSquadAlly(
-    ally: { characterId: string; weaponId: FpsWeaponId; skinHex: string } | null
-  ): void {
-    if (this.allyRig) {
-      this.scene.remove(this.allyRig.root);
-      this.allyRig.dispose();
-      this.allyRig = null;
+  private clearPedestalAlly(runtime: PedestalRuntime): void {
+    if (runtime.rig) {
+      this.scene.remove(runtime.rig.root);
+      runtime.rig.dispose();
+      runtime.rig = null;
     }
+    if (runtime.badgeSprite) {
+      this.scene.remove(runtime.badgeSprite);
+      runtime.badgeSprite = null;
+    }
+    runtime.badgeMat?.dispose();
+    runtime.badgeMat = null;
+    runtime.badgeTex?.dispose();
+    runtime.badgeTex = null;
+    runtime.signature = '';
+  }
+
+  public setSquadAlly(
+    ally: { characterId: string; weaponId: FpsWeaponId; skinHex: string; username?: string } | null
+  ): void {
     if (!ally) {
-      this.friendLabelSprite.visible = true;
+      this.setSquadMembers([]);
       return;
     }
-    this.friendLabelSprite.visible = false;
-    const ch = getCharacterById(ally.characterId);
-    this.allyRig = buildRobloxCharacterRig3D(ch, false, ally.weaponId, ally.skinHex);
-    this.allyRig.root.position.set(1.15, 0.14, 0);
-    this.allyRig.root.rotation.y = -0.22;
-    this.scene.add(this.allyRig.root);
+    this.setSquadMembers([
+      {
+        uid: 'ally_slot_1',
+        username: ally.username || 'عضو الفرقة',
+        characterId: ally.characterId,
+        weaponId: ally.weaponId,
+        skinHex: ally.skinHex,
+        dance: 'none',
+        ready: true,
+        isLeader: false,
+        slotIndex: 1,
+      },
+    ]);
+  }
+
+  public setSquadMembers(slots: FpsSquadSlot[], localUid?: string): void {
+    const squadMates = slots.filter((s) => (localUid ? s.uid !== localUid : s.slotIndex > 0));
+    const matePedestals = this.pedestals.filter((p) => p.slotIndex > 0);
+
+    for (let i = 0; i < matePedestals.length; i++) {
+      const runtime = matePedestals[i];
+      const member = squadMates[i] ?? null;
+
+      if (!member) {
+        if (runtime.rig || runtime.signature) {
+          this.clearPedestalAlly(runtime);
+        }
+        if (runtime.promptSprite) runtime.promptSprite.visible = true;
+        const rMat = runtime.ringMesh.material as THREE.MeshBasicMaterial;
+        rMat.color.setHex(0x38bdf8);
+        rMat.opacity = 0.8;
+        continue;
+      }
+
+      if (runtime.promptSprite) runtime.promptSprite.visible = false;
+      const sig = `${member.uid}|${member.characterId}|${member.weaponId}|${member.skinHex}|${member.dance}|${member.ready}|${member.isLeader}|${member.username}`;
+      if (runtime.signature !== sig) {
+        const needsRebuild =
+          !runtime.rig ||
+          !runtime.signature.startsWith(`${member.uid}|${member.characterId}|`);
+        if (needsRebuild) {
+          this.clearPedestalAlly(runtime);
+          const ch = getCharacterById(member.characterId);
+          runtime.rig = buildRobloxCharacterRig3D(ch, false, member.weaponId, member.skinHex);
+          runtime.rig.root.position.set(runtime.x, runtime.baseY, runtime.z);
+          runtime.rig.root.rotation.y = runtime.defaultYaw;
+          this.scene.add(runtime.rig.root);
+        } else if (runtime.rig && runtime.rigWeaponId !== member.weaponId) {
+          runtime.rig.setHeldWeapon(member.weaponId, member.skinHex);
+        }
+        runtime.rigWeaponId = member.weaponId;
+        runtime.rigDance = member.dance;
+
+        // Refresh floating username + ready badge
+        if (runtime.badgeSprite) {
+          this.scene.remove(runtime.badgeSprite);
+          runtime.badgeSprite = null;
+        }
+        runtime.badgeMat?.dispose();
+        runtime.badgeTex?.dispose();
+
+        runtime.badgeTex = makeMemberBadgeTexture(member.username, member.ready, member.isLeader);
+        runtime.badgeMat = new THREE.SpriteMaterial({
+          map: runtime.badgeTex,
+          transparent: true,
+          depthWrite: false,
+        });
+        runtime.badgeSprite = new THREE.Sprite(runtime.badgeMat);
+        runtime.badgeSprite.position.set(runtime.x, runtime.baseY + 2.38, runtime.z);
+        runtime.badgeSprite.scale.set(1.42, 0.4, 1);
+        this.scene.add(runtime.badgeSprite);
+
+        runtime.signature = sig;
+      }
+
+      const rMat = runtime.ringMesh.material as THREE.MeshBasicMaterial;
+      rMat.color.setHex(member.isLeader ? 0xfacc15 : member.ready ? 0x10b981 : 0xf59e0b);
+      rMat.opacity = 1;
+    }
   }
 
   public setCharacter(characterId: string, forceRebuild = false): void {
@@ -417,6 +573,14 @@ export class HarbShaashboonLobbyStage {
     }
   }
 
+  public applySettings(settings: GameSettings): void {
+    const baseDpr = this.isSoftwareGl
+      ? 1
+      : Math.min(window.devicePixelRatio || 1, settings.graphicsQuality === 'low' ? 1 : 1.75);
+    this.renderer.setPixelRatio(baseDpr * (settings.renderScale ?? 1));
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && settings.graphicsQuality !== 'low';
+  }
+
   public applyBackdrop(bgId: LobbyBgId): void {
     this.bgId = bgId;
     const spec = LOBBY_BACKDROPS.find((b) => b.id === bgId) ?? LOBBY_BACKDROPS[0];
@@ -425,7 +589,10 @@ export class HarbShaashboonLobbyStage {
       this.scene.fog.color.setHex(spec.bgHex);
     }
     (this.floorMesh.material as THREE.MeshStandardMaterial).color.setHex(spec.floorHex);
-    (this.stageRingMesh.material as THREE.MeshBasicMaterial).color.setHex(spec.accentHex);
+    const p0 = this.pedestals[0];
+    if (p0) {
+      (p0.ringMesh.material as THREE.MeshBasicMaterial).color.setHex(spec.accentHex);
+    }
     this.spotLight.color.setHex(spec.accentHex);
     for (const p of this.accentPillars) {
       const mat = p.material as THREE.MeshStandardMaterial;
@@ -500,9 +667,15 @@ export class HarbShaashboonLobbyStage {
         );
         const rc = new THREE.Raycaster();
         rc.setFromCamera(ndc, this.camera);
-        const hits = rc.intersectObjects([this.friendHitbox, this.friendLabelSprite], false);
+        const targets: THREE.Object3D[] = [];
+        for (const p of this.pedestals) {
+          if (p.hitbox) targets.push(p.hitbox);
+          if (p.promptSprite && p.promptSprite.visible) targets.push(p.promptSprite);
+        }
+        const hits = rc.intersectObjects(targets, false);
         if (hits.length > 0) {
-          this.onFriendPedestalClick();
+          const slotIdx = Number(hits[0].object.userData?.slotIndex ?? 1);
+          this.onFriendPedestalClick(slotIdx);
         }
       }
     }
@@ -560,10 +733,21 @@ export class HarbShaashboonLobbyStage {
       animateRobloxRig3D(this.heroRig, dt, 0, holdingAim, this.danceId, false);
     }
 
-    if (this.allyRig) {
-      animateRobloxRig3D(this.allyRig, dt, 0, true, 'none', false);
-    } else if (this.friendLabelSprite) {
-      this.friendLabelSprite.position.y = 1.45 + Math.sin(now * 0.003) * 0.08;
+    for (const p of this.pedestals) {
+      if (p.slotIndex === 0) continue;
+      if (p.rig) {
+        animateRobloxRig3D(
+          p.rig,
+          dt,
+          0,
+          p.rigDance === 'none' && p.rigWeaponId !== 'knife',
+          p.rigDance,
+          false
+        );
+      } else if (p.promptSprite) {
+        p.promptSprite.position.y =
+          p.baseY + 1.25 + Math.sin(now * 0.003 + p.slotIndex * 1.1) * 0.07;
+      }
     }
 
     this.renderer.render(this.scene, this.camera);
@@ -576,7 +760,9 @@ export class HarbShaashboonLobbyStage {
     clearTimeout(this.timeoutId);
     this.unbindEvents();
     this.heroRig?.dispose();
-    this.allyRig?.dispose();
+    for (const p of this.pedestals) {
+      this.clearPedestalAlly(p);
+    }
     this.backWallTex?.dispose();
     this.friendLabelTex?.dispose();
     for (const g of this.geometriesToDispose) g.dispose();

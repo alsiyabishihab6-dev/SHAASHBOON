@@ -24,10 +24,14 @@ import {
   createCrateTexture,
   createDistanceSignTexture,
   createGrassFieldTexture,
+  createHarborDeckTexture,
   createIndustrialFloorTexture,
   createLavaTexture,
+  createMarbleTileTexture,
   createNeonGridTexture,
   createSandTexture,
+  createSandstoneTexture,
+  createSnowTexture,
   createTargetSilhouetteTexture,
 } from './textures3d';
 import {
@@ -76,6 +80,30 @@ export const FPS_MAPS: FpsMapMeta[] = [
     subtitleAr: 'أسوار البازلت وبوابة المعبد وأنهار الحمم المتوهجة',
     accentHex: '#fb923c',
   },
+  {
+    id: 'snow_outpost',
+    nameAr: 'القاعدة الثلجية المتجمدة',
+    subtitleAr: 'ثكنات قطبية جليدية وخنادق ثلجية ومنحدرات قناصة',
+    accentHex: '#bae6fd',
+  },
+  {
+    id: 'ancient_ruins',
+    nameAr: 'معبد الآثار الصحراوي',
+    subtitleAr: 'أعمدة فرعونية ومسلات حجرية وساحات مواجهة عريقة',
+    accentHex: '#eab308',
+  },
+  {
+    id: 'neon_harbor',
+    nameAr: 'ميناء النيون الليلي',
+    subtitleAr: 'أرصفة بحرية مضيئة ومستودعات شحن وأبراج مراقبة',
+    accentHex: '#22d3ee',
+  },
+  {
+    id: 'sky_citadel',
+    nameAr: 'قلعة السحاب المعلقة',
+    subtitleAr: 'بلاط رخامي ذهبي وجسور سماوية مرتفعة بين الغيوم',
+    accentHex: '#fde047',
+  },
 ];
 
 export function getDefaultMapForMode(mode: FpsGameMode): FpsMapId {
@@ -83,12 +111,15 @@ export function getDefaultMapForMode(mode: FpsGameMode): FpsMapId {
     case 'tdm':
     case 'domination':
       return 'cyber_city';
+    case 'quad_team':
+      return 'neon_harbor';
     case 'arms_race':
     case 'search_destroy':
       return 'cargo_factory';
     case 'sniper_only':
+      return 'snow_outpost';
     case 'ffa':
-      return 'desert_camp';
+      return 'ancient_ruins';
     case 'battle_royale':
     case 'weapon_master':
       return 'volcanic_fortress';
@@ -153,10 +184,15 @@ export interface RemoteFpsPlayer {
   y: number;
   z: number;
   yaw: number;
+  pitch?: number;
   weaponId: FpsWeaponId;
   skinHex: string;
   dance: FpsDanceId;
   isSliding: boolean;
+  isCrouching?: boolean;
+  isReloading?: boolean;
+  kills?: number;
+  score?: number;
   hp: number;
   alive: boolean;
 }
@@ -179,6 +215,7 @@ export interface FpsHudSnapshot {
   ammoInMag: number;
   ammoReserve: number;
   isReloading: boolean;
+  reloadProgress: number;
   isAds: boolean;
   isSliding: boolean;
   isCrouching: boolean;
@@ -209,11 +246,13 @@ export interface FpsHudSnapshot {
   nearbyPickup: FpsNearbyPickup | null;
   radar: FpsRadarSnapshot | null;
   realPlayersCount: number;
+  squadMates?: Array<{ uid: string; username: string; hp: number; alive: boolean; kills: number }>;
   pointerLocked: boolean;
   hitmarkerKind: 'none' | 'body' | 'head';
   crosshairSpread: number;
   killFeed: FpsKillFeedItem[];
   matchEnded: FpsMatchResult | null;
+  matchRemainingSec?: number;
 }
 
 interface BoxObstacle {
@@ -239,6 +278,13 @@ interface WeaponPickup3D {
   respawnTimer: number;
 }
 
+interface HpBarAttachment {
+  sprite: THREE.Sprite;
+  canvas: HTMLCanvasElement;
+  tex: THREE.CanvasTexture;
+  timer: number;
+}
+
 interface EnemyBot3D {
   id: string;
   name: string;
@@ -258,6 +304,7 @@ interface EnemyBot3D {
   kills: number;
   dropHeight?: number;
   chuteMesh?: THREE.Mesh;
+  hpBar: HpBarAttachment;
 }
 
 interface RemotePeerRuntime {
@@ -267,6 +314,8 @@ interface RemotePeerRuntime {
   prevPos: THREE.Vector3;
   lastWeapon: FpsWeaponId;
   lastSkin: string;
+  lastHp: number;
+  hpBar: HpBarAttachment;
 }
 
 interface TargetBoard3D {
@@ -344,10 +393,15 @@ export class HarbShaashboonEngine {
     y: number;
     z: number;
     yaw: number;
+    pitch: number;
     weaponId: FpsWeaponId;
     skinHex: string;
     dance: FpsDanceId;
     isSliding: boolean;
+    isCrouching: boolean;
+    isReloading: boolean;
+    kills: number;
+    score: number;
     hp: number;
     alive: boolean;
   }) => void;
@@ -432,6 +486,9 @@ export class HarbShaashboonEngine {
   private reserveAmmo: Record<FpsWeaponId, number>;
   private isReloading = false;
   private reloadTimer = 0;
+  private reloadDuration = 1.6;
+  private reloadStageInPlayed = false;
+  private reloadStageRackPlayed = false;
   private fireCooldown = 0;
   private muzzleTimer = 0;
   private recoilOffset = 0;
@@ -446,6 +503,10 @@ export class HarbShaashboonEngine {
   private speedBoostTimer = 0;
 
   // Match & Mode State
+  private customDurationSec = 0;
+  private matchRemainingSec = -1;
+  private customNoBots = false;
+  private preferredTeam: 'blue' | 'red' = 'blue';
   private kills = 0;
   private deaths = 0;
   private score = 0;
@@ -503,6 +564,9 @@ export class HarbShaashboonEngine {
     danceId: FpsDanceId;
     wmPlayerWeapon?: FpsWeaponId;
     wmOpponentWeapon?: FpsWeaponId;
+    customDurationSec?: number;
+    customNoBots?: boolean;
+    preferredTeam?: 'blue' | 'red';
     settings: GameSettings;
     onHudUpdate: (hud: FpsHudSnapshot) => void;
     onKillRewardCoins: (coins: number) => void;
@@ -513,10 +577,15 @@ export class HarbShaashboonEngine {
       y: number;
       z: number;
       yaw: number;
+      pitch: number;
       weaponId: FpsWeaponId;
       skinHex: string;
       dance: FpsDanceId;
       isSliding: boolean;
+      isCrouching: boolean;
+      isReloading: boolean;
+      kills: number;
+      score: number;
       hp: number;
       alive: boolean;
     }) => void;
@@ -542,6 +611,9 @@ export class HarbShaashboonEngine {
     const oppDefault: FpsWeaponId =
       this.playerPickedWmWeapon === 'akm' ? 'awm' : 'akm';
     this.opponentPickedWmWeapon = opts.wmOpponentWeapon ?? oppDefault;
+    this.customDurationSec = opts.customDurationSec ?? 0;
+    this.customNoBots = Boolean(opts.customNoBots);
+    this.preferredTeam = opts.preferredTeam ?? 'blue';
     this.settings = opts.settings;
     this.onHudUpdate = opts.onHudUpdate;
     this.onKillRewardCoins = opts.onKillRewardCoins;
@@ -667,6 +739,50 @@ export class HarbShaashboonEngine {
         sunCol: 0xffedd5,
         sunInt: 1.75,
         envInt: 0.65,
+      },
+      snow_outpost: {
+        bg: 0xbfe3fa,
+        fog: 0xdbeafe,
+        fogDensity: 0.0095,
+        hemiSky: 0xf0f9ff,
+        hemiGround: 0x64748b,
+        hemiInt: 1.05,
+        sunCol: 0xffffff,
+        sunInt: 1.8,
+        envInt: 0.72,
+      },
+      ancient_ruins: {
+        bg: 0xc28547,
+        fog: 0xd9a86c,
+        fogDensity: 0.0085,
+        hemiSky: 0xfef3c7,
+        hemiGround: 0x785532,
+        hemiInt: 0.95,
+        sunCol: 0xfff7d6,
+        sunInt: 1.95,
+        envInt: 0.68,
+      },
+      neon_harbor: {
+        bg: 0x09152b,
+        fog: 0x0f2544,
+        fogDensity: 0.0085,
+        hemiSky: 0x22d3ee,
+        hemiGround: 0x0f172a,
+        hemiInt: 0.92,
+        sunCol: 0xbae6fd,
+        sunInt: 1.48,
+        envInt: 0.75,
+      },
+      sky_citadel: {
+        bg: 0x60a5fa,
+        fog: 0xcfe8ff,
+        fogDensity: 0.0068,
+        hemiSky: 0xffffff,
+        hemiGround: 0x93c5fd,
+        hemiInt: 1.12,
+        sunCol: 0xfffbeb,
+        sunInt: 1.95,
+        envInt: 0.8,
       },
     };
     const isOpenBr = this.mode === 'battle_royale';
@@ -800,6 +916,14 @@ export class HarbShaashboonEngine {
       this.buildCargoFactoryMap();
     } else if (this.mapId === 'volcanic_fortress') {
       this.buildVolcanicFortressMap();
+    } else if (this.mapId === 'snow_outpost') {
+      this.buildSnowOutpostMap();
+    } else if (this.mapId === 'ancient_ruins') {
+      this.buildAncientRuinsMap();
+    } else if (this.mapId === 'neon_harbor') {
+      this.buildNeonHarborMap();
+    } else if (this.mapId === 'sky_citadel') {
+      this.buildSkyCitadelMap();
     } else {
       this.buildDesertCampMap();
     }
@@ -2011,6 +2135,290 @@ export class HarbShaashboonEngine {
     );
   }
 
+  private buildSnowOutpostMap(): void {
+    const snowTex = this.trackTex(createSnowTexture(12, 15));
+    const iceMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x7dd3fc, roughness: 0.16, metalness: 0.25 })
+    );
+    const snowMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ map: snowTex, roughness: 0.9, metalness: 0.02 })
+    );
+    const bunkerMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.72, metalness: 0.22 })
+    );
+    const frostTrimMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.85, metalness: 0.05 })
+    );
+
+    const floor = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(76, 92)), snowMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set(0, 0, -12);
+    floor.receiveShadow = true;
+    this.scene.add(floor);
+
+    // Frozen Arctic perimeter & icebergs
+    this.addSolidBox(-37.5, 3.6, -12, 1.4, 7.2, 92, bunkerMat, true);
+    this.addSolidBox(37.5, 3.6, -12, 1.4, 7.2, 92, bunkerMat, true);
+    this.addSolidBox(0, 3.6, -57.5, 76, 7.2, 1.4, bunkerMat, true);
+    this.addSolidBox(0, 3.6, 32.5, 76, 7.2, 1.4, bunkerMat, true);
+
+    // Polar Command Hangars & Watchtowers
+    this.addSolidBox(-18, 2.2, -38, 10, 4.4, 6.2, bunkerMat, true);
+    this.addSolidBox(-18, 4.55, -38, 10.6, 0.45, 6.8, frostTrimMat, false);
+    this.addSolidBox(18, 2.2, -38, 10, 4.4, 6.2, bunkerMat, true);
+    this.addSolidBox(18, 4.55, -38, 10.6, 0.45, 6.8, frostTrimMat, false);
+
+    // Translucent Blue Ice Glaciers & Tactical Snow Bunkers
+    const iceCovers: Array<[number, number, number, number, number, boolean]> = [
+      [-10, 6, 4.4, 1.5, 1.5, false],
+      [10, 6, 4.4, 1.5, 1.5, false],
+      [0, -14, 5.5, 2.2, 2.2, true],
+      [-15, -10, 3.2, 3.4, 3.2, true],
+      [15, -10, 3.2, 3.4, 3.2, true],
+      [-9, -24, 3.6, 1.8, 1.8, false],
+      [9, -24, 3.6, 1.8, 1.8, false],
+      [0, -45, 5.2, 2.4, 2.4, true],
+      [-26, -24, 4.0, 5.4, 4.0, true],
+      [26, -24, 4.0, 5.4, 4.0, true],
+    ];
+    for (const [cx, cz, cw, ch, cd, isIce] of iceCovers) {
+      this.addSolidBox(cx, ch / 2, cz, cw, ch, cd, isIce ? iceMat : bunkerMat, true);
+      this.addSolidBox(cx, ch + 0.14, cz, cw * 0.94, 0.28, cd * 0.94, frostTrimMat, false);
+    }
+
+    this.addSupplyCrates(
+      [
+        [0, -8],
+        [-18, -18],
+        [18, -18],
+        [-8, -42],
+        [8, -42],
+      ],
+      0xbae6fd,
+      0x0284c7
+    );
+  }
+
+  private buildAncientRuinsMap(): void {
+    const sandstoneTex = this.trackTex(createSandstoneTexture(12, 15));
+    const sandTex = this.trackTex(createSandTexture(12, 16));
+    const sandstoneMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ map: sandstoneTex, roughness: 0.88, metalness: 0.05 })
+    );
+    const sandMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ map: sandTex, roughness: 0.94, metalness: 0.02 })
+    );
+    const goldMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.3, metalness: 0.78 })
+    );
+    const darkStoneMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x57412b, roughness: 0.9, metalness: 0.04 })
+    );
+
+    const floor = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(76, 92)), sandstoneMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set(0, 0, -12);
+    floor.receiveShadow = true;
+    this.scene.add(floor);
+
+    const oasisSand = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(24, 84)), sandMat);
+    oasisSand.rotation.x = -Math.PI / 2;
+    oasisSand.position.set(0, 0.015, -12);
+    oasisSand.receiveShadow = true;
+    this.scene.add(oasisSand);
+
+    // Temple sandstone perimeter walls
+    this.addSolidBox(-37.5, 4.0, -12, 1.4, 8.0, 92, darkStoneMat, true);
+    this.addSolidBox(37.5, 4.0, -12, 1.4, 8.0, 92, darkStoneMat, true);
+    this.addSolidBox(0, 4.0, -57.5, 76, 8.0, 1.4, darkStoneMat, true);
+    this.addSolidBox(0, 4.0, 32.5, 76, 8.0, 1.4, darkStoneMat, true);
+
+    // Grand Colonnade Archways & Golden Obelisks
+    for (const px of [-20, -10, 10, 20]) {
+      this.addSolidBox(px, 4.0, -14, 2.0, 8.0, 2.0, sandstoneMat, true);
+    }
+    this.addSolidBox(0, 8.4, -14, 44, 1.2, 2.6, sandstoneMat, false);
+    this.addSolidBox(0, 9.15, -14, 44.5, 0.35, 2.8, goldMat, false);
+
+    // Obelisks & Low Stone Ruins Cover
+    const ruinPillars: Array<[number, number, number, number, number, boolean]> = [
+      [-12, 6, 3.6, 1.6, 1.6, false],
+      [12, 6, 3.6, 1.6, 1.6, false],
+      [0, -4, 3.2, 1.8, 2.0, true],
+      [-22, -26, 2.6, 7.5, 2.6, true],
+      [22, -26, 2.6, 7.5, 2.6, true],
+      [-10, -34, 4.2, 1.8, 1.8, false],
+      [10, -34, 4.2, 1.8, 1.8, false],
+      [0, -44, 6.2, 3.2, 3.2, true],
+    ];
+    for (const [cx, cz, cw, ch, cd, goldCap] of ruinPillars) {
+      this.addSolidBox(cx, ch / 2, cz, cw, ch, cd, sandstoneMat, true);
+      if (goldCap) {
+        this.addSolidBox(cx, ch + 0.35, cz, cw * 0.72, 0.7, cd * 0.72, goldMat, false);
+      }
+    }
+
+    this.addSupplyCrates(
+      [
+        [-16, -2],
+        [16, -2],
+        [0, -18],
+        [-16, -42],
+        [16, -42],
+      ],
+      0xfacc15,
+      0xa16207
+    );
+  }
+
+  private buildNeonHarborMap(): void {
+    const deckTex = this.trackTex(createHarborDeckTexture(12, 15));
+    const contCyanTex = this.trackTex(createContainerTexture('#0891b2', '#164e63'));
+    const contMagentaTex = this.trackTex(createContainerTexture('#be185d', '#831843'));
+
+    const deckMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ map: deckTex, roughness: 0.65, metalness: 0.25 })
+    );
+    const oceanMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x0c4a6e, roughness: 0.18, metalness: 0.35 })
+    );
+    const wallMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.55, metalness: 0.45 })
+    );
+    const cyanContMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ map: contCyanTex, roughness: 0.55, metalness: 0.3 })
+    );
+    const magContMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ map: contMagentaTex, roughness: 0.55, metalness: 0.3 })
+    );
+    const neonEdgeMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x22d3ee,
+        emissive: 0x06b6d4,
+        emissiveIntensity: 0.85,
+        roughness: 0.2,
+      })
+    );
+
+    const sea = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(340, 340)), oceanMat);
+    sea.rotation.x = -Math.PI / 2;
+    sea.position.set(0, -0.45, -12);
+    this.scene.add(sea);
+
+    const floor = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(76, 92)), deckMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set(0, 0, -12);
+    floor.receiveShadow = true;
+    this.scene.add(floor);
+
+    this.addSolidBox(-37.5, 3.2, -12, 1.2, 6.4, 92, wallMat, true);
+    this.addSolidBox(37.5, 3.2, -12, 1.2, 6.4, 92, wallMat, true);
+    this.addSolidBox(0, 3.2, -57.5, 76, 6.4, 1.2, wallMat, true);
+    this.addSolidBox(0, 3.2, 32.5, 76, 6.4, 1.2, wallMat, true);
+
+    // Harbor neon containers & glowing crane pillars
+    const blocks: Array<[number, number, number, number, number, number, THREE.Material]> = [
+      [-16, 4, 2.9, 2.9, 7.2, 1.45, cyanContMat],
+      [16, 4, 2.9, 2.9, 7.2, 1.45, magContMat],
+      [-21, -14, 7.4, 2.9, 2.9, 1.45, magContMat],
+      [21, -14, 7.4, 2.9, 2.9, 1.45, cyanContMat],
+      [0, -14, 3.6, 2.2, 3.6, 1.1, wallMat],
+      [-11, -30, 2.9, 2.9, 7.4, 1.45, cyanContMat],
+      [11, -30, 2.9, 2.9, 7.4, 1.45, magContMat],
+      [0, -44, 8.0, 2.8, 2.8, 1.4, cyanContMat],
+    ];
+    for (const [cx, cz, cw, ch, cd, cy, mat] of blocks) {
+      this.addSolidBox(cx, cy, cz, cw, ch, cd, mat, true);
+      this.addSolidBox(cx, cy + ch / 2 + 0.08, cz, cw * 0.92, 0.14, cd * 0.92, neonEdgeMat, false);
+    }
+
+    // Lighthouses flanking dock
+    for (const lx of [-28, 28]) {
+      this.addSolidBox(lx, 6.5, -45, 2.4, 13, 2.4, wallMat, true);
+      this.addSolidBox(lx, 13.4, -45, 3.2, 1.0, 3.2, neonEdgeMat, false);
+    }
+
+    this.addSupplyCrates(
+      [
+        [0, 2],
+        [-22, -24],
+        [22, -24],
+        [-12, -46],
+        [12, -46],
+      ],
+      0x22d3ee,
+      0x0891b2
+    );
+  }
+
+  private buildSkyCitadelMap(): void {
+    const marbleTex = this.trackTex(createMarbleTileTexture(10, 12));
+    const marbleMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ map: marbleTex, roughness: 0.35, metalness: 0.12 })
+    );
+    const goldMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.25, metalness: 0.8 })
+    );
+    const azureMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.4, metalness: 0.25 })
+    );
+
+    const floor = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(76, 92)), marbleMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set(0, 0, -12);
+    floor.receiveShadow = true;
+    this.scene.add(floor);
+
+    // Floating white-cloud discs below the sky citadel
+    const cloudMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, metalness: 0 })
+    );
+    for (let i = 0; i < 14; i++) {
+      const ang = (i / 14) * Math.PI * 2;
+      const rad = 52 + (i % 3) * 14;
+      const puff = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(8 + (i % 4) * 3, 12, 8)), cloudMat);
+      puff.scale.set(1.8, 0.45, 1.4);
+      puff.position.set(Math.cos(ang) * rad, -4 - (i % 3) * 2, -12 + Math.sin(ang) * rad);
+      this.scene.add(puff);
+    }
+
+    // Golden-trimmed marble balustrades
+    this.addSolidBox(-37.5, 2.4, -12, 1.2, 4.8, 92, marbleMat, true);
+    this.addSolidBox(37.5, 2.4, -12, 1.2, 4.8, 92, marbleMat, true);
+    this.addSolidBox(0, 2.4, -57.5, 76, 4.8, 1.2, marbleMat, true);
+    this.addSolidBox(0, 2.4, 32.5, 76, 4.8, 1.2, marbleMat, true);
+
+    // Celestial Temple Sanctuary & Marble Covers
+    const citadelBlocks: Array<[number, number, number, number, number, boolean]> = [
+      [-10, 6, 4.6, 1.4, 1.4, true],
+      [10, 6, 4.6, 1.4, 1.4, true],
+      [0, -12, 4.4, 2.2, 4.4, false],
+      [-18, -12, 3.0, 5.2, 3.0, true],
+      [18, -12, 3.0, 5.2, 3.0, true],
+      [-12, -29, 4.4, 1.7, 1.7, false],
+      [12, -29, 4.4, 1.7, 1.7, false],
+      [0, -42, 6.4, 3.0, 2.6, true],
+      [-23, -39, 3.2, 5.6, 3.2, true],
+      [23, -39, 3.2, 5.6, 3.2, true],
+    ];
+    for (const [cx, cz, cw, ch, cd, goldTrim] of citadelBlocks) {
+      this.addSolidBox(cx, ch / 2, cz, cw, ch, cd, marbleMat, true);
+      this.addSolidBox(cx, ch + 0.12, cz, cw * 0.94, 0.24, cd * 0.94, goldTrim ? goldMat : azureMat, false);
+    }
+
+    this.addSupplyCrates(
+      [
+        [-14, -4],
+        [14, -4],
+        [0, -24],
+        [-14, -44],
+        [14, -44],
+      ],
+      0xfde047,
+      0xca8a04
+    );
+  }
+
   private buildPlayerVisuals(): void {
     this.viewmodels = buildFpsViewmodels(this.charDef.accentColor, this.skinHex);
     this.viewmodels.root.position.set(0.24, -0.22, -0.42);
@@ -2171,14 +2579,69 @@ export class HarbShaashboonEngine {
       this.playerRig.root.rotation.x = 0;
     }
 
+    this.matchRemainingSec = this.customDurationSec > 0 ? this.customDurationSec : -1;
     this.zoneRingMesh.visible = nextMode === 'battle_royale';
     this.spawnEnemiesForMode();
     this.pushHud(true);
   }
 
+  private createHpBarAttachment(parent: THREE.Object3D): HpBarAttachment {
+    const canvas = document.createElement('canvas');
+    canvas.width = 160;
+    canvas.height = 28;
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.set(0, 2.38, 0);
+    sprite.scale.set(1.25, 0.22, 1);
+    sprite.visible = false;
+    parent.add(sprite);
+    return { sprite, canvas, tex, timer: 0 };
+  }
+
+  private drawHpBarAttachment(bar: HpBarAttachment, label: string, hp: number, maxHp: number, isFriendly: boolean): void {
+    const ctx = bar.canvas.getContext('2d');
+    if (!ctx) return;
+    const w = bar.canvas.width;
+    const h = bar.canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.beginPath();
+    ctx.roundRect(2, 2, w - 4, h - 4, 6);
+    ctx.fill();
+
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = 'bold 10px Cairo, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(label.slice(0, 14), w / 2, 12);
+
+    const pct = Math.max(0, Math.min(1, hp / Math.max(1, maxHp)));
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(10, 16, w - 20, 7);
+    ctx.fillStyle = isFriendly ? '#38bdf8' : pct > 0.45 ? '#22c55e' : pct > 0.2 ? '#f59e0b' : '#ef4444';
+    ctx.fillRect(10, 16, Math.round((w - 20) * pct), 7);
+
+    bar.tex.needsUpdate = true;
+    bar.sprite.visible = hp > 0;
+    bar.timer = 3.2;
+  }
+
+  private disposeHpBarAttachment(bar: HpBarAttachment): void {
+    bar.tex.dispose();
+    (bar.sprite.material as THREE.SpriteMaterial).dispose();
+  }
+
   private isTeamMode(): boolean {
     return (
       this.mode === 'tdm' ||
+      this.mode === 'quad_team' ||
       this.mode === 'domination' ||
       this.mode === 'sniper_only' ||
       this.mode === 'search_destroy'
@@ -2187,10 +2650,15 @@ export class HarbShaashboonEngine {
 
   private spawnEnemiesForMode(): void {
     for (const e of this.enemies) {
+      this.disposeHpBarAttachment(e.hpBar);
       this.scene.remove(e.rig.root);
       e.rig.dispose();
     }
     this.enemies = [];
+
+    if (this.customNoBots) {
+      return;
+    }
 
     const pool = CHARACTERS.filter((c) => c.id !== this.charDef.id);
     const botCount =
@@ -2283,6 +2751,7 @@ export class HarbShaashboonEngine {
       rig.root.position.set(spawnX, dropHeight, spawnZ);
       this.scene.add(rig.root);
 
+      const hpBar = this.createHpBarAttachment(rig.root);
       this.enemies.push({
         id: `bot_${this.spawnIndex++}`,
         name: BOT_NAMES[i % BOT_NAMES.length],
@@ -2302,6 +2771,7 @@ export class HarbShaashboonEngine {
         kills: 0,
         dropHeight,
         chuteMesh,
+        hpBar,
       });
     }
   }
@@ -2310,6 +2780,21 @@ export class HarbShaashboonEngine {
     this.weaponId = id;
     this.isReloading = false;
     this.reloadTimer = 0;
+    this.reloadStageInPlayed = false;
+    this.reloadStageRackPlayed = false;
+    if (this.viewmodels) {
+      for (const mg of Object.values(this.viewmodels.magGroups)) {
+        if (mg) {
+          mg.position.set(0, 0, 0);
+          mg.rotation.set(0, 0, 0);
+        }
+      }
+      for (const bg of Object.values(this.viewmodels.boltGroups)) {
+        if (bg) {
+          bg.position.set(0, 0, 0);
+        }
+      }
+    }
     if (id === 'knife') this.adsHeld = false;
     this.syncViewmodelWeaponVisibility();
     this.playerRig?.setHeldWeapon(id, this.skinHex);
@@ -2381,6 +2866,7 @@ export class HarbShaashboonEngine {
     const activeIds = new Set(list.map((p) => p.uid));
     for (const [uid, runtime] of this.remotePeers.entries()) {
       if (!activeIds.has(uid)) {
+        this.disposeHpBarAttachment(runtime.hpBar);
         this.scene.remove(runtime.rig.root);
         runtime.rig.dispose();
         this.remotePeers.delete(uid);
@@ -2394,6 +2880,7 @@ export class HarbShaashboonEngine {
         const rig = buildRobloxCharacterRig3D(ch, rp.team === 'red', rp.weaponId, rp.skinHex);
         rig.root.position.set(rp.x, rp.y, rp.z);
         this.scene.add(rig.root);
+        const hpBar = this.createHpBarAttachment(rig.root);
         existing = {
           data: rp,
           rig,
@@ -2401,9 +2888,15 @@ export class HarbShaashboonEngine {
           prevPos: new THREE.Vector3(rp.x, rp.y, rp.z),
           lastWeapon: rp.weaponId,
           lastSkin: rp.skinHex,
+          lastHp: rp.hp,
+          hpBar,
         };
         this.remotePeers.set(rp.uid, existing);
       } else {
+        if (rp.hp < existing.lastHp && rp.hp > 0) {
+          this.drawHpBarAttachment(existing.hpBar, rp.username, rp.hp, 100, rp.team === this.preferredTeam);
+        }
+        existing.lastHp = rp.hp;
         existing.data = rp;
         existing.targetPos.set(rp.x, rp.y, rp.z);
         if (rp.weaponId !== existing.lastWeapon || rp.skinHex !== existing.lastSkin) {
@@ -2413,6 +2906,7 @@ export class HarbShaashboonEngine {
         }
       }
       existing.rig.root.visible = rp.alive;
+      if (!rp.alive) existing.hpBar.sprite.visible = false;
     }
   }
 
@@ -2609,9 +3103,12 @@ export class HarbShaashboonEngine {
     if (this.reserveAmmo[this.weaponId] <= 0) return;
 
     this.isReloading = true;
-    this.reloadTimer = spec.reloadSec;
+    this.reloadDuration = Math.max(0.55, spec.reloadSec);
+    this.reloadTimer = this.reloadDuration;
+    this.reloadStageInPlayed = false;
+    this.reloadStageRackPlayed = false;
     this.adsHeld = false;
-    soundEngine.playReload();
+    soundEngine.playReloadMagOut();
     this.pushHud(true);
   }
 
@@ -2889,8 +3386,8 @@ export class HarbShaashboonEngine {
   }
 
   private update(dt: number): void {
-    const pad = gamepadManager.poll();
-    if (pad.optionsJustPressed) {
+    const pad = gamepadManager.poll(this.settings.psBindings);
+    if (pad.optionsJustPressed || pad.actions.pause.justPressed) {
       this.onToggleSettings?.();
     }
 
@@ -2900,17 +3397,31 @@ export class HarbShaashboonEngine {
       return;
     }
 
+    if (this.matchRemainingSec > 0) {
+      this.matchRemainingSec = Math.max(0, this.matchRemainingSec - dt);
+      if (this.matchRemainingSec <= 0) {
+        const blueWon = this.blueScore >= this.redScore;
+        this.finishMatch(
+          this.preferredTeam === 'blue' ? blueWon : !blueWon,
+          blueWon ? 1 : 2,
+          'انتهى وقت الغرفة المخصصة!'
+        );
+        return;
+      }
+    }
+
     if (Math.abs(pad.lookX) > 0.01 || Math.abs(pad.lookY) > 0.01) {
       const sens = 2.6 * (this.settings.cameraSensitivity || 1);
       this.yaw -= pad.lookX * sens * dt;
       this.pitch = THREE.MathUtils.clamp(this.pitch - pad.lookY * sens * dt, -1.35, 1.35);
     }
-    if (pad.crossJustPressed || pad.jumpJustPressed) this.triggerJump();
-    if (pad.circleJustPressed || pad.slideJustPressed) this.triggerCrouchOrSlide(false);
-    if (pad.r1JustPressed || pad.abilityJustPressed) this.triggerEvoPower();
+    if (pad.actions.jump.justPressed || pad.crossJustPressed) this.triggerJump();
+    if (pad.actions.crouch.justPressed || pad.circleJustPressed) this.triggerCrouchOrSlide(false);
+    if (pad.actions.ability.justPressed || pad.r1JustPressed) this.triggerEvoPower();
     if (pad.l1JustPressed) this.triggerSecondaryPower();
-    if (pad.squareJustPressed) this.triggerInteractOrReload();
-    if (pad.triangleJustPressed) this.switchWeaponSlot();
+    if (pad.actions.interact.justPressed) this.triggerInteractOrReload();
+    else if (pad.actions.reload.justPressed) this.triggerReload();
+    if (pad.actions.switch_weapon.justPressed || pad.triangleJustPressed) this.switchWeaponSlot();
 
     // Timers
     if (this.fireCooldown > 0) this.fireCooldown = Math.max(0, this.fireCooldown - dt);
@@ -2931,8 +3442,22 @@ export class HarbShaashboonEngine {
       }
     }
 
+    let reloadProgress = 0;
     if (this.isReloading) {
       this.reloadTimer -= dt;
+      reloadProgress = THREE.MathUtils.clamp(
+        1 - this.reloadTimer / Math.max(0.1, this.reloadDuration),
+        0,
+        1
+      );
+      if (!this.reloadStageInPlayed && reloadProgress >= 0.45) {
+        this.reloadStageInPlayed = true;
+        soundEngine.playReloadMagIn();
+      }
+      if (!this.reloadStageRackPlayed && reloadProgress >= 0.8) {
+        this.reloadStageRackPlayed = true;
+        soundEngine.playReloadBoltRack();
+      }
       if (this.reloadTimer <= 0) {
         const spec = FPS_WEAPONS[this.weaponId];
         const needed = spec.magSize - this.magAmmo[this.weaponId];
@@ -2940,6 +3465,14 @@ export class HarbShaashboonEngine {
         this.magAmmo[this.weaponId] += loaded;
         this.reserveAmmo[this.weaponId] -= loaded;
         this.isReloading = false;
+        reloadProgress = 0;
+        const mg = this.viewmodels.magGroups[this.weaponId];
+        const bg = this.viewmodels.boltGroups[this.weaponId];
+        if (mg) {
+          mg.position.set(0, 0, 0);
+          mg.rotation.set(0, 0, 0);
+        }
+        if (bg) bg.position.set(0, 0, 0);
       }
     }
 
@@ -3084,7 +3617,7 @@ export class HarbShaashboonEngine {
     this.adsFactor = THREE.MathUtils.lerp(
       this.adsFactor,
       this.brDropPhase === 'ground' &&
-        (this.adsHeld || pad.l2Down || pad.adsDown) &&
+        (this.adsHeld || pad.l2Down || pad.adsDown || pad.actions.aim.down) &&
         !this.isReloading &&
         !spec.isMelee &&
         this.activeDance === 'none'
@@ -3197,7 +3730,8 @@ export class HarbShaashboonEngine {
           horizSpeed,
           !spec.isMelee && this.activeDance === 'none',
           this.activeDance,
-          this.isSliding
+          this.isSliding,
+          reloadProgress
         );
       }
     }
@@ -3215,20 +3749,58 @@ export class HarbShaashboonEngine {
       const bobTime = performance.now() * 0.008;
       const bobScale = (1 - this.adsFactor * 0.85) * Math.min(1, horizSpeed / 7);
       const hipX = spec.isMelee ? 0.0 : 0.24;
-      const hipY = this.isReloading ? -0.38 : -0.22;
-      const hipZ = -0.42;
+      const reloadTilt = this.isReloading ? Math.sin(reloadProgress * Math.PI) : 0;
+      const hipY = -0.22 - reloadTilt * 0.08;
+      const hipZ = -0.42 + reloadTilt * 0.03;
+      const adsTargetY = spec.category === 'pistol' ? -0.118 : -0.138;
+      const adsTargetZ = spec.category === 'pistol' ? -0.31 : -0.34;
 
       this.viewmodels.root.position.set(
         THREE.MathUtils.lerp(hipX, 0, this.adsFactor) + Math.cos(bobTime) * 0.012 * bobScale,
-        THREE.MathUtils.lerp(hipY, -0.145, this.adsFactor) + Math.abs(Math.sin(bobTime)) * 0.012 * bobScale,
-        THREE.MathUtils.lerp(hipZ, -0.34, this.adsFactor) + this.recoilOffset * 0.35
+        THREE.MathUtils.lerp(hipY, adsTargetY, this.adsFactor) + Math.abs(Math.sin(bobTime)) * 0.012 * bobScale,
+        THREE.MathUtils.lerp(hipZ, adsTargetZ, this.adsFactor) + this.recoilOffset * 0.35
       );
       this.viewmodels.root.rotation.x = this.isReloading
-        ? -0.45
+        ? -0.22 * reloadTilt
         : this.knifeSwingTimer > 0
         ? -Math.sin((this.knifeSwingTimer / 0.24) * Math.PI) * 0.85
         : this.recoilOffset * 0.65;
-      this.viewmodels.root.rotation.z = this.isSliding ? 0.24 * (1 - this.adsFactor) : 0;
+      this.viewmodels.root.rotation.z = this.isReloading
+        ? 0.22 * reloadTilt
+        : this.isSliding
+        ? 0.24 * (1 - this.adsFactor)
+        : 0;
+
+      // Animate detachable 3D magazine + bolt handle during reload
+      const mg = this.viewmodels.magGroups[this.weaponId];
+      if (mg) {
+        if (this.isReloading) {
+          if (reloadProgress < 0.35) {
+            const p = reloadProgress / 0.35;
+            mg.position.set(0, -p * 0.14, p * 0.03);
+            mg.rotation.z = -p * 0.25;
+          } else if (reloadProgress < 0.68) {
+            const p = (reloadProgress - 0.35) / 0.33;
+            mg.position.set(0, -(1 - p) * 0.14, (1 - p) * 0.03);
+            mg.rotation.z = -(1 - p) * 0.25;
+          } else {
+            mg.position.set(0, 0, 0);
+            mg.rotation.z = 0;
+          }
+        } else {
+          mg.position.set(0, 0, 0);
+          mg.rotation.z = 0;
+        }
+      }
+      const bg = this.viewmodels.boltGroups[this.weaponId];
+      if (bg) {
+        if (this.isReloading && reloadProgress >= 0.7 && reloadProgress <= 0.96) {
+          const pull = Math.sin(((reloadProgress - 0.7) / 0.26) * Math.PI);
+          bg.position.z = pull * 0.055;
+        } else {
+          bg.position.z = THREE.MathUtils.damp(bg.position.z, 0, 18, dt);
+        }
+      }
     }
 
     // Shield dome follow
@@ -3390,7 +3962,8 @@ export class HarbShaashboonEngine {
 
     // Fire Input & Death Machine minigun barrel spin (only when on ground!)
     const wantFire =
-      this.brDropPhase === 'ground' && (this.mouseFiring || this.touchFiring || pad.r2Down || pad.shootDown);
+      this.brDropPhase === 'ground' &&
+      (this.mouseFiring || this.touchFiring || pad.r2Down || pad.shootDown || pad.actions.fire.down);
     if (this.weaponId === 'death_machine' && wantFire && !this.isReloading && this.viewmodels.minigunBarrels) {
       this.viewmodels.minigunBarrels.rotation.z += dt * 24;
     }
@@ -3413,10 +3986,15 @@ export class HarbShaashboonEngine {
           y: this.playerPos.y,
           z: this.playerPos.z,
           yaw: this.yaw,
+          pitch: this.pitch,
           weaponId: this.weaponId,
           skinHex: this.skinHex,
           dance: this.activeDance,
           isSliding: this.isSliding,
+          isCrouching: this.isCrouching,
+          isReloading: this.isReloading,
+          kills: this.kills,
+          score: this.score,
           hp: this.hp,
           alive: !this.matchEnded,
         });
@@ -3579,6 +4157,8 @@ export class HarbShaashboonEngine {
           this.hitmarkerKind = isHead ? 'head' : 'body';
           this.hitmarkerTimer = 0.18;
           soundEngine.playHitmarker(isHead);
+          const estHp = Math.max(0, peer.data.hp - dmg);
+          this.drawHpBarAttachment(peer.hpBar, peer.data.username, estHp, 100, peer.data.team === this.preferredTeam);
           this.onHitRemotePlayer?.(peer.data.uid, dmg, isHead, spec.nameAr);
           break;
         }
@@ -3613,6 +4193,12 @@ export class HarbShaashboonEngine {
     if (!bot.alive) return;
     bot.hp -= damage;
     bot.rig.flashTimer = 0.14;
+    if (bot.hp > 0) {
+      this.drawHpBarAttachment(bot.hpBar, bot.name, bot.hp, bot.maxHp, bot.team === this.preferredTeam);
+    } else {
+      bot.hpBar.sprite.visible = false;
+      bot.hpBar.timer = 0;
+    }
 
     if (attackerTeam === 'blue') {
       this.hitmarkerKind = headshot ? 'head' : 'body';
@@ -3652,6 +4238,11 @@ export class HarbShaashboonEngine {
           this.blueScore += 1;
           if (this.blueScore >= 25) {
             this.finishMatch(true, 1, 'فاز الفريق الأزرق (25/25)!');
+          }
+        } else if (this.mode === 'quad_team') {
+          this.blueScore += 1;
+          if (this.blueScore >= 35) {
+            this.finishMatch(true, 1, 'فاز الفريق الرباعي الأزرق (35/35)!');
           }
         } else if (this.mode === 'ffa') {
           if (this.kills >= 20) {
@@ -3765,6 +4356,12 @@ export class HarbShaashboonEngine {
         this.redScore += 1;
         if (this.redScore >= 25) {
           this.finishMatch(false, 2, 'فاز الفريق الأحمر (25 قتلة)');
+          return;
+        }
+      } else if (this.mode === 'quad_team') {
+        this.redScore += 1;
+        if (this.redScore >= 35) {
+          this.finishMatch(false, 2, 'فاز الفريق الأحمر (35 قتلة)');
           return;
         }
       } else if (this.mode === 'search_destroy') {
@@ -3999,12 +4596,17 @@ export class HarbShaashboonEngine {
 
   private updateEnemyBots(dt: number): void {
     for (const bot of this.enemies) {
+      if (bot.hpBar.timer > 0) {
+        bot.hpBar.timer = Math.max(0, bot.hpBar.timer - dt);
+        if (bot.hpBar.timer <= 0) bot.hpBar.sprite.visible = false;
+      }
       if (!bot.alive) {
         if (this.mode !== 'battle_royale' && this.mode !== 'search_destroy') {
           bot.respawnTimer -= dt;
           if (bot.respawnTimer <= 0) {
             bot.alive = true;
             bot.hp = bot.maxHp;
+            bot.hpBar.sprite.visible = false;
             bot.rig.root.rotation.x = 0;
             bot.rig.root.position.copy(bot.homePos);
           }
@@ -4115,12 +4717,13 @@ export class HarbShaashboonEngine {
                 bot.team,
                 bot.name
               );
-              if (!targetBot.alive && (this.mode === 'tdm' || this.mode === 'sniper_only') && bot.team === 'blue') {
+              const scoreGoal = this.mode === 'quad_team' ? 35 : 25;
+              if (!targetBot.alive && (this.mode === 'tdm' || this.mode === 'sniper_only' || this.mode === 'quad_team') && bot.team === 'blue') {
                 this.blueScore += 1;
-                if (this.blueScore >= 25) this.finishMatch(true, 1, 'فاز الفريق الأزرق (25/25)!');
-              } else if (!targetBot.alive && (this.mode === 'tdm' || this.mode === 'sniper_only') && bot.team === 'red') {
+                if (this.blueScore >= scoreGoal) this.finishMatch(true, 1, `فاز الفريق الأزرق (${scoreGoal}/${scoreGoal})!`);
+              } else if (!targetBot.alive && (this.mode === 'tdm' || this.mode === 'sniper_only' || this.mode === 'quad_team') && bot.team === 'red') {
                 this.redScore += 1;
-                if (this.redScore >= 25) this.finishMatch(false, 2, 'فاز الفريق الأحمر (25/25)');
+                if (this.redScore >= scoreGoal) this.finishMatch(false, 2, `فاز الفريق الأحمر (${scoreGoal}/${scoreGoal})`);
               }
             }
           } else if (targetIsPlayer) {
@@ -4156,20 +4759,30 @@ export class HarbShaashboonEngine {
   }
 
   private updateRemotePeers(dt: number): void {
+    const t = performance.now() * 0.004;
     for (const peer of this.remotePeers.values()) {
+      if (peer.hpBar.timer > 0) {
+        peer.hpBar.timer = Math.max(0, peer.hpBar.timer - dt);
+        if (peer.hpBar.timer <= 0) peer.hpBar.sprite.visible = false;
+      }
       if (!peer.data.alive) continue;
       peer.prevPos.copy(peer.rig.root.position);
       peer.rig.root.position.lerp(peer.targetPos, 1 - Math.exp(-16 * dt));
       peer.rig.root.rotation.y = peer.data.yaw + Math.PI;
+      if (peer.data.isCrouching) {
+        peer.rig.root.position.y -= 0.22;
+      }
       const dist = peer.rig.root.position.distanceTo(peer.prevPos);
       const spd = dist / Math.max(0.005, dt);
+      const reloadFrac = peer.data.isReloading ? (t % 1) : 0;
       animateRobloxRig3D(
         peer.rig,
         dt,
         spd,
         peer.data.dance === 'none',
         peer.data.dance,
-        peer.data.isSliding
+        peer.data.isSliding,
+        reloadFrac
       );
     }
   }
@@ -4183,6 +4796,18 @@ export class HarbShaashboonEngine {
       Array.from(this.remotePeers.values()).filter((p) => p.data.alive).length;
     const brTotal = 1 + this.enemies.length + this.remotePeers.size;
     const wmW = this.getWeaponMasterWeaponForRound(this.roundNumber);
+    const reloadProgress = this.isReloading
+      ? THREE.MathUtils.clamp(1 - this.reloadTimer / Math.max(0.1, this.reloadDuration), 0, 1)
+      : 0;
+    const squadMates = Array.from(this.remotePeers.values())
+      .filter((p) => p.data.team === 'blue')
+      .map((p) => ({
+        uid: p.data.uid,
+        username: p.data.username,
+        hp: Math.round(p.data.hp),
+        alive: p.data.alive,
+        kills: p.data.kills ?? 0,
+      }));
 
     this.onHudUpdate({
       hp: Math.round(this.hp),
@@ -4196,6 +4821,7 @@ export class HarbShaashboonEngine {
       ammoInMag: this.magAmmo[this.weaponId],
       ammoReserve: this.reserveAmmo[this.weaponId],
       isReloading: this.isReloading,
+      reloadProgress,
       isAds: this.adsFactor > 0.55,
       isSliding: this.isSliding,
       isCrouching: this.isCrouching,
@@ -4220,6 +4846,8 @@ export class HarbShaashboonEngine {
       targetScore:
         this.mode === 'tdm' || this.mode === 'sniper_only'
           ? 25
+          : this.mode === 'quad_team'
+          ? 35
           : this.mode === 'domination'
           ? 150
           : this.mode === 'search_destroy'
@@ -4261,12 +4889,14 @@ export class HarbShaashboonEngine {
             }
           : null,
       realPlayersCount: 1 + this.remotePeers.size,
+      squadMates,
       pointerLocked: this.pointerLocked,
       hitmarkerKind: this.hitmarkerKind,
       crosshairSpread:
         (this.isSliding ? 18 : 8) * (1 - this.adsFactor) + this.recoilOffset * 40,
       killFeed: this.killFeed,
       matchEnded: this.matchEnded,
+      matchRemainingSec: this.matchRemainingSec >= 0 ? Math.ceil(this.matchRemainingSec) : undefined,
     });
   }
 
@@ -4279,8 +4909,14 @@ export class HarbShaashboonEngine {
       document.exitPointerLock?.();
     }
     this.playerRig?.dispose();
-    for (const bot of this.enemies) bot.rig.dispose();
-    for (const peer of this.remotePeers.values()) peer.rig.dispose();
+    for (const bot of this.enemies) {
+      this.disposeHpBarAttachment(bot.hpBar);
+      bot.rig.dispose();
+    }
+    for (const peer of this.remotePeers.values()) {
+      this.disposeHpBarAttachment(peer.hpBar);
+      peer.rig.dispose();
+    }
     for (const g of this.geometriesToDispose) g.dispose();
     for (const m of this.materialsToDispose) m.dispose();
     for (const t of this.texturesToDispose) t.dispose();

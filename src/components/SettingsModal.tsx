@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Cloud, RotateCcw, Sliders, Volume2, X } from 'lucide-react';
+import { Cloud, Gamepad2, RotateCcw, Sliders, Volume2, X } from 'lucide-react';
 import { GameSettings, GraphicsQuality, SaveData } from '../game/types';
+import { PsControllerMapperModal } from './PsControllerMapperModal';
 
 interface SettingsModalProps {
   save: SaveData;
@@ -17,6 +18,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const s = save.settings;
   const [confirmReset, setConfirmReset] = useState(false);
+  const [showPsMapper, setShowPsMapper] = useState(false);
 
   const patch = (partial: Partial<GameSettings>) => {
     onUpdateSettings({ ...s, ...partial });
@@ -142,6 +144,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 }`}
               >
                 {s.vibrationEnabled ? 'مفعّل' : 'متوقف'}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between pt-2 border-t border-slate-800/80">
+              <div>
+                <div className="text-sm font-bold text-indigo-300 flex items-center gap-1.5">
+                  <Gamepad2 className="w-4 h-4" />
+                  <span>تخصيص أزرار يد البلايستيشن (14 زر)</span>
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  تبديل القفز، الانزلاق، التصويب، الإطلاق، الاختباء والكشاف
+                </div>
+              </div>
+              <button
+                onClick={() => setShowPsMapper(true)}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs cursor-pointer shrink-0"
+              >
+                تخصيص اليد
               </button>
             </div>
           </div>
@@ -362,6 +382,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </div>
       </div>
+
+      {showPsMapper && (
+        <PsControllerMapperModal
+          bindings={s.psBindings}
+          onSave={(psBindings) => patch({ psBindings })}
+          onClose={() => setShowPsMapper(false)}
+        />
+      )}
     </div>
   );
 };

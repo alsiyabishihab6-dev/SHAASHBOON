@@ -2,7 +2,7 @@
   "entities": {
     "UserAccountSave": {
       "title": "UserAccountSave",
-      "description": "Authenticated player's profile, username, and cloud progression for Shaashboon Online & Cloud Sync.",
+      "description": "Authenticated player's profile, username, immutable playerId, and cloud progression for Shaashboon Online & Cloud Sync.",
       "type": "object",
       "properties": {
         "uid": {
@@ -14,6 +14,12 @@
           "type": "string",
           "minLength": 2,
           "maxLength": 24
+        },
+        "playerId": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^JAF-[A-Z0-9]{6}$"
         },
         "email": {
           "type": "string",
@@ -96,6 +102,124 @@
         }
       },
       "required": ["uid", "username", "createdAt", "updatedAt"]
+    },
+    "PlayerIdClaim": {
+      "title": "PlayerIdClaim",
+      "description": "Immutable player ID lookup mapping JAF-XXXXXX to owner UID and display username without exposing email/PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerId": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^JAF-[A-Z0-9]{6}$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "playerId", "username", "createdAt", "updatedAt"]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Friend request sent between two authenticated players.",
+      "type": "object",
+      "properties": {
+        "fromUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromUsername": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "fromCharacterId": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toUsername": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "declined"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "fromUid",
+        "fromUsername",
+        "fromCharacterId",
+        "toUid",
+        "toUsername",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FriendLink": {
+      "title": "FriendLink",
+      "description": "Confirmed bidirectional friend entry under a user's friends subcollection.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "characterId": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requestId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "username", "characterId", "requestId", "createdAt"]
     }
   },
   "firestore": {
@@ -103,9 +227,21 @@
       "schema": { "$ref": "#/entities/UserAccountSave" },
       "description": "Private player profile and cloud save owned strictly by userId."
     },
+    "/users/{userId}/friends/{friendUid}": {
+      "schema": { "$ref": "#/entities/FriendLink" },
+      "description": "Confirmed friend links owned by userId."
+    },
     "/usernames/{usernameKey}": {
       "schema": { "$ref": "#/entities/UsernameClaim" },
       "description": "Unique username reservation keyed by normalized handle."
+    },
+    "/playerIds/{playerId}": {
+      "schema": { "$ref": "#/entities/PlayerIdClaim" },
+      "description": "Immutable JAF-XXXXXX Player ID lookup mapping to UID and display username (no PII)."
+    },
+    "/friendRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/FriendRequest" },
+      "description": "Incoming and outgoing friend requests between registered players."
     }
   }
 }

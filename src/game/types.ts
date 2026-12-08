@@ -1,3 +1,5 @@
+export type ActiveGameApp = 'shaashboon' | 'harb' | 'jafarito';
+
 export type GameScreen =
   | 'menu'
   | 'playing'
@@ -7,7 +9,9 @@ export type GameScreen =
   | 'gameover'
   | 'level100'
   | 'fps_lobby'
-  | 'fps_3d';
+  | 'fps_3d'
+  | 'jafarito_app'
+  | 'chains_3d';
 
 export type FpsWeaponCategory =
   | 'assault'
@@ -18,6 +22,8 @@ export type FpsWeaponCategory =
   | 'pistol'
   | 'explosive'
   | 'melee';
+
+export type FpsWeaponRarity = 'standard' | 'rare' | 'legendary';
 
 export type FpsWeaponId =
   | 'm416'
@@ -73,18 +79,28 @@ export type FpsWeaponId =
   | 'm1911'
   | 'm9'
   | 'deagle'
-  | 'knife';
+  | 'knife'
+  | 'chrono_dragon_ak'
+  | 'quantum_sniper_x'
+  | 'solar_valkyrie_smg'
+  | 'obsidian_plasma_shotgun'
+  | 'cyber_katana_legend';
 
 export type FpsMapId =
   | 'desert_camp'
   | 'cyber_city'
   | 'cargo_factory'
-  | 'volcanic_fortress';
+  | 'volcanic_fortress'
+  | 'snow_outpost'
+  | 'ancient_ruins'
+  | 'neon_harbor'
+  | 'sky_citadel';
 
 export type FpsScopeType = 'red_dot' | 'holo' | 'x4' | 'x8';
 export type FpsPerspective = 'fps' | 'tps';
 export type FpsGameMode =
   | 'battle_royale'
+  | 'quad_team'
   | 'tdm'
   | 'weapon_master'
   | 'arms_race'
@@ -100,6 +116,88 @@ export interface FpsFriendEntry {
   uid: string;
   username: string;
   addedAt: string;
+}
+
+export interface FpsFriendRequest {
+  id: string;
+  fromUid: string;
+  fromUsername: string;
+  toUid: string;
+  toUsername: string;
+  status: 'pending' | 'accepted' | 'declined';
+  createdAtMs: number;
+}
+
+export interface FpsSquadSlot {
+  uid: string;
+  username: string;
+  characterId: string;
+  weaponId: FpsWeaponId;
+  skinHex: string;
+  dance: FpsDanceId;
+  ready: boolean;
+  isLeader: boolean;
+  slotIndex: number; // 0 = leader, 1..3 = squadmates
+}
+
+export interface FpsSquadRoomState {
+  squadCode: string;
+  leaderUid: string;
+  mode: FpsGameMode;
+  mapId: FpsMapId | 'auto';
+  matchRoomCode: string | null;
+  launching: boolean;
+  members: FpsSquadSlot[];
+}
+
+export interface FpsSquadInvite {
+  squadCode: string;
+  fromUid: string;
+  fromUsername: string;
+  mode: FpsGameMode;
+  mapId: FpsMapId | 'auto';
+  createdAtMs: number;
+}
+
+export type FpsCustomRoomMode = '1v1' | '2v2' | '3v3' | '5v5' | '10v10';
+export type FpsCustomRoomTeam = 'blue' | 'red';
+
+export interface FpsCustomRoomMember {
+  uid: string;
+  username: string;
+  characterId: string;
+  weaponId: FpsWeaponId;
+  skinHex: string;
+  team: FpsCustomRoomTeam;
+  ready: boolean;
+  isOwner: boolean;
+  joinedAtMs: number;
+}
+
+export interface FpsCustomRoomState {
+  roomCode: string;
+  roomName: string;
+  ownerUid: string;
+  mode: FpsCustomRoomMode;
+  mapId: FpsMapId;
+  hasPassword: boolean;
+  isPrivate: boolean;
+  durationSec: number;
+  maxPerTeam: number;
+  status: 'lobby' | 'launching' | 'in_match';
+  matchRoomCode: string | null;
+  members: FpsCustomRoomMember[];
+}
+
+export interface FpsCustomRoomInvite {
+  roomCode: string;
+  roomName: string;
+  fromUid: string;
+  fromUsername: string;
+  mode: FpsCustomRoomMode;
+  mapId: FpsMapId;
+  hasPassword: boolean;
+  createdAtMs: number;
 }
 
 export interface FpsPlayerProfile {
@@ -180,7 +278,7 @@ export type VoiceProfile =
   | 'fish'
   | 'fighter';
 
-export type GraphicsQuality = 'low' | 'medium' | 'high';
+export type GraphicsQuality = 'low' | 'medium' | 'high' | 'ultra';
 
 export interface SpriteSheet2DConfig {
   url: string;
@@ -321,6 +419,37 @@ export interface Level2DDef {
   props: Prop2DDef[];
 }
 
+export type PsButtonId =
+  | 'cross'
+  | 'circle'
+  | 'square'
+  | 'triangle'
+  | 'l1'
+  | 'r1'
+  | 'l2'
+  | 'r2'
+  | 'l3'
+  | 'r3'
+  | 'dpad_up'
+  | 'dpad_down'
+  | 'dpad_left'
+  | 'dpad_right';
+
+export type PsActionId =
+  | 'jump'
+  | 'crouch'
+  | 'aim'
+  | 'fire'
+  | 'reload'
+  | 'switch_weapon'
+  | 'interact'
+  | 'hide'
+  | 'flashlight'
+  | 'ability'
+  | 'pause';
+
+export type PsControllerBindings = Record<PsButtonId, PsActionId>;
+
 export interface TouchLayoutSettings {
   scale: number; // 0.7 .. 1.35
   opacity: number; // 0.35 .. 1.0
@@ -337,9 +466,16 @@ export interface GameSettings {
   cameraSensitivity: number;
   showTouchControls: 'auto' | 'always' | 'off';
   fov?: number;
-  fpsCap?: 30 | 60 | 120;
+  fpsCap?: 30 | 60 | 90 | 120;
   renderScale?: number;
+  shadowQuality?: 'off' | 'low' | 'medium' | 'high';
+  textureQuality?: 'low' | 'medium' | 'high';
+  antiAliasing?: boolean;
+  autoQuality?: boolean;
+  moveSensitivity?: number;
+  chainsPerspective?: 'fps' | 'tps';
   touchLayout?: TouchLayoutSettings;
+  psBindings?: PsControllerBindings;
 }
 
 export interface LevelResult {
@@ -456,4 +592,164 @@ export interface OnlineRoomStatePayload {
   players: OnlineArenaPlayerState[];
   rewardCoins: number;
   roundGeneration?: number;
+}
+
+export type JafaritoDifficulty = 'easy' | 'medium' | 'hard' | 'impossible';
+
+export type JafaritoAnimName =
+  | 'idle'
+  | 'walk'
+  | 'run'
+  | 'turn'
+  | 'headMove'
+  | 'eyeMove'
+  | 'hairMove'
+  | 'search'
+  | 'listen'
+  | 'chase'
+  | 'stop'
+  | 'doorInteract';
+
+export interface JafaritoCheckpointData {
+  difficulty: JafaritoDifficulty;
+  fusesPlaced: number;
+  breakerFixed: boolean;
+  hasStudyKey: boolean;
+  hasMasterKey: boolean;
+  hasCrowbar: boolean;
+  foundKeypadCode: boolean;
+  savedAtIso: string;
+}
+
+export interface JafaritoSaveData {
+  version: number;
+  lastDifficulty: JafaritoDifficulty;
+  winsByDifficulty: Record<JafaritoDifficulty, number>;
+  bestEscapeSecByDifficulty: Partial<Record<JafaritoDifficulty, number>>;
+  totalCaptures: number;
+  totalEscapes: number;
+  highestCheckpoint: JafaritoCheckpointData | null;
+}
+
+export interface JafaritoCoopMember {
+  uid: string;
+  username: string;
+  ready: boolean;
+  isHost: boolean;
+  alive: boolean;
+  escaped: boolean;
+}
+
+export interface JafaritoCoopRoomState {
+  roomCode: string;
+  hostUid: string;
+  difficulty: JafaritoDifficulty;
+  status: 'lobby' | 'playing' | 'victory' | 'gameover';
+  members: JafaritoCoopMember[];
+}
+
+export type ChainsBiomeId =
+  | 'forest'
+  | 'mountains'
+  | 'caves'
+  | 'ice'
+  | 'volcano'
+  | 'sky_islands'
+  | 'castle';
+
+export type ChainsAnimState =
+  | 'idle'
+  | 'walk'
+  | 'run'
+  | 'jump'
+  | 'fall'
+  | 'impact'
+  | 'climb'
+  | 'hang'
+  | 'pull';
+
+export type ChainsPerspective = 'fps' | 'tps';
+
+export interface ChainsCheckpointRecord {
+  checkpointIndex: number;
+  biomeId: ChainsBiomeId;
+  elapsedSec: number;
+  savedAtIso: string;
+  roomCode?: string | null;
+}
+
+export interface ChainsSaveData {
+  version: number;
+  highestCheckpointIndex: number;
+  lastCheckpoint: ChainsCheckpointRecord | null;
+  bestRunSec: number | null;
+  completions: number;
+}
+
+export interface ChainsOnlinePlayerState {
+  uid: string;
+  username: string;
+  characterId: string;
+  slotIndex: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  yaw: number;
+  animState: ChainsAnimState;
+  grounded: boolean;
+  hanging: boolean;
+  climbing: boolean;
+  pulling: boolean;
+  connected: boolean;
+}
+
+export interface ChainsRoomStatePayload {
+  roomCode: string;
+  hostUid: string;
+  isPublic: boolean;
+  maxPlayers: number;
+  checkpointIndex: number;
+  status: 'active' | 'victory';
+  teamRespawnSeq: number;
+  victoryAtMs: number | null;
+  players: ChainsOnlinePlayerState[];
+}
+
+export interface ChainsPublicRoomSummary {
+  roomCode: string;
+  hostUsername: string;
+  playerCount: number;
+  maxPlayers: number;
+  checkpointIndex: number;
+}
+
+export interface ChainsHudSnapshot {
+  biomeId: ChainsBiomeId;
+  biomeNameAr: string;
+  heightMeters: number;
+  summitMeters: number;
+  progressPct: number;
+  checkpointIndex: number;
+  totalCheckpoints: number;
+  nextCheckpointMeters: number;
+  perspective: ChainsPerspective;
+  playerCount: number;
+  maxPlayers: number;
+  connectionState: 'offline' | 'connecting' | 'connected' | 'reconnecting';
+  roomCode: string | null;
+  maxChainDistance: number;
+  maxChainLimit: number;
+  chainTensionRatio: number;
+  hangingTeammateName: string | null;
+  localHanging: boolean;
+  canPullTeammate: boolean;
+  canClimb: boolean;
+  interactHintAr: string | null;
+  elapsedSec: number;
+  fps: number;
+  teamRespawnBannerSec: number;
+  victoryReached: boolean;
 }
