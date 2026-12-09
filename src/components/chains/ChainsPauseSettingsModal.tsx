@@ -73,21 +73,13 @@ export const ChainsPauseSettingsModal: React.FC<ChainsPauseSettingsModalProps> =
         antiAliasing: true,
         renderScale: 0.9,
       });
-    } else if (q === 'high') {
+    } else {
       patch({
         graphicsQuality: 'high',
         shadowQuality: 'medium',
         textureQuality: 'high',
         antiAliasing: true,
         renderScale: 1.0,
-      });
-    } else {
-      patch({
-        graphicsQuality: 'ultra',
-        shadowQuality: 'high',
-        textureQuality: 'high',
-        antiAliasing: true,
-        renderScale: 1.25,
       });
     }
   };
@@ -196,21 +188,25 @@ export const ChainsPauseSettingsModal: React.FC<ChainsPauseSettingsModalProps> =
             {/* Quality Presets */}
             <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 space-y-3">
               <div className="text-xs font-black text-amber-300">مستوى جودة الرسومات</div>
-              <div className="grid grid-cols-4 gap-2">
-                {(['low', 'medium', 'high', 'ultra'] as GraphicsQuality[]).map((q) => (
-                  <button
-                    key={q}
-                    type="button"
-                    onClick={() => applyPreset(q)}
-                    className={`py-2 rounded-xl text-xs font-black border cursor-pointer ${
-                      settings.graphicsQuality === q
-                        ? 'bg-amber-400 text-slate-950 border-amber-200'
-                        : 'bg-slate-900 text-slate-300 border-slate-700'
-                    }`}
-                  >
-                    {q === 'low' ? 'Low' : q === 'medium' ? 'Medium' : q === 'high' ? 'High' : 'Ultra'}
-                  </button>
-                ))}
+              <div className="grid grid-cols-3 gap-2">
+                {(['low', 'medium', 'high'] as GraphicsQuality[]).map((q) => {
+                  const normalizedActive =
+                    settings.graphicsQuality === 'ultra' ? 'high' : settings.graphicsQuality;
+                  return (
+                    <button
+                      key={q}
+                      type="button"
+                      onClick={() => applyPreset(q)}
+                      className={`py-2 rounded-xl text-xs font-black border cursor-pointer ${
+                        normalizedActive === q
+                          ? 'bg-amber-400 text-slate-950 border-amber-200'
+                          : 'bg-slate-900 text-slate-300 border-slate-700'
+                      }`}
+                    >
+                      {q === 'low' ? 'Low' : q === 'medium' ? 'Medium' : 'High'}
+                    </button>
+                  );
+                })}
               </div>
 
               {/* Independent Shadow Quality */}

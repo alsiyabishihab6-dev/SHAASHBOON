@@ -10,7 +10,11 @@ service cloud.firestore {
     }
 
     function isValidPlayerIdFormat(pid) {
-      return pid is string && pid.size() == 10 && pid.matches('^JAF-[A-Z0-9]{6}$');
+      return pid is string && pid.size() == 10 && pid.matches('^SHA-[A-Z0-9]{6}$');
+    }
+
+    function isValidSha256Hex(val) {
+      return val is string && val.size() == 64 && val.matches('^[a-f0-9]{64}$');
     }
 
     function incoming() {
@@ -25,18 +29,15 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
     function isOwner(userId) {
-      return isVerified() && request.auth.uid == userId;
+      return isSignedIn() && request.auth.uid == userId;
     }
 
     function isValidUserAccountSave(data, userId) {
       return data.keys().hasAll([
         'uid',
         'username',
+        'playerId',
         'coins',
         'highestUnlockedLevel',
         'selectedCharacterId',
@@ -51,7 +52,6 @@ service cloud.firestore {
         'uid',
         'username',
         'playerId',
-        'email',
         'coins',
         'highestUnlockedLevel',
         'selectedCharacterId',
@@ -60,6 +60,10 @@ service cloud.firestore {
         'totalEnemiesDefeated',
         'totalBossesDefeated',
         'totalSecretsFound',
+        'friendsCount',
+        'recoveryLinked',
+        'activeRecoveryVaultId',
+        'lastFriendReqAt',
         'createdAt',
         'updatedAt'
       ])
@@ -69,8 +73,7 @@ service cloud.firestore {
       && data.username is string
       && data.username.size() >= 2
       && data.username.size() <= 24
-      && (!('playerId' in data) || isValidPlayerIdFormat(data.playerId))
-      && (!('email' in data) || (data.email is string && data.email.size() <= 128))
+      && isValidPlayerIdFormat(data.playerId)
       && data.coins is number
       && data.coins >= 0
       && data.coins <= 10000000
@@ -92,6 +95,60 @@ service cloud.firestore {
       && data.totalBossesDefeated >= 0
       && data.totalSecretsFound is number
       && data.totalSecretsFound >= 0
+      && (!('friendsCount' in data) || (data.friendsCount is number && data.friendsCount >= 0 && data.friendsCount <= 500))
+      && (!('recoveryLinked' in data) || data.recoveryLinked is bool)
+      && (!('activeRecoveryVaultId' in data) || isValidSha256Hex(data.activeRecoveryVaultId))
+      && (!('lastFriendReqAt' in data) || data.lastFriendReqAt is timestamp)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid',
+        'playerId',
+        'displayName',
+        'avatarId',
+        'friendsCount',
+        'highestUnlockedLevel',
+        'totalEnemiesDefeated',
+        'totalBossesDefeated',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid',
+        'playerId',
+        'displayName',
+        'avatarId',
+        'friendsCount',
+        'highestUnlockedLevel',
+        'totalEnemiesDefeated',
+        'totalBossesDefeated',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.uid is string
+      && data.uid == userId
+      && isValidId(data.uid)
+      && isValidPlayerIdFormat(data.playerId)
+      && data.displayName is string
+      && data.displayName.size() >= 2
+      && data.displayName.size() <= 24
+      && data.avatarId is string
+      && data.avatarId.size() >= 1
+      && data.avatarId.size() <= 40
+      && data.avatarId.matches('^[a-zA-Z0-9_\\-]+$')
+      && data.friendsCount is number
+      && data.friendsCount >= 0
+      && data.friendsCount <= 500
+      && data.highestUnlockedLevel is number
+      && data.highestUnlockedLevel >= 1
+      && data.highestUnlockedLevel <= 100
+      && data.totalEnemiesDefeated is number
+      && data.totalEnemiesDefeated >= 0
+      && data.totalBossesDefeated is number
+      && data.totalBossesDefeated >= 0
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -124,6 +181,46 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidRecoveryVaultEntry(data) {
+      return data.keys().hasAll([
+        'ownerUid',
+        'playerId',
+        'verifierHash',
+        'salt',
+        'iv',
+        'ciphertext',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerUid',
+        'playerId',
+        'verifierHash',
+        'salt',
+        'iv',
+        'ciphertext',
+        'createdAt',
+        'updatedAt'
+      ])
+      && isValidId(data.ownerUid)
+      && data.ownerUid == request.auth.uid
+      && isValidPlayerIdFormat(data.playerId)
+      && data.verifierHash is string
+      && data.verifierHash.size() >= 16
+      && data.verifierHash.size() <= 128
+      && data.salt is string
+      && data.salt.size() >= 8
+      && data.salt.size() <= 64
+      && data.iv is string
+      && data.iv.size() >= 8
+      && data.iv.size() <= 64
+      && data.ciphertext is string
+      && data.ciphertext.size() >= 16
+      && data.ciphertext.size() <= 45000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
     function isValidFriendRequest(data) {
       return data.keys().hasAll([
         'fromUid',
@@ -137,9 +234,11 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'fromUid',
+        'fromPlayerId',
         'fromUsername',
         'fromCharacterId',
         'toUid',
+        'toPlayerId',
         'toUsername',
         'status',
         'createdAt',
@@ -148,6 +247,8 @@ service cloud.firestore {
       && isValidId(data.fromUid)
       && isValidId(data.toUid)
       && data.fromUid != data.toUid
+      && (!('fromPlayerId' in data) || isValidPlayerIdFormat(data.fromPlayerId))
+      && (!('toPlayerId' in data) || isValidPlayerIdFormat(data.toPlayerId))
       && data.fromUsername is string
       && data.fromUsername.size() >= 2
       && data.fromUsername.size() <= 24
@@ -166,9 +267,10 @@ service cloud.firestore {
 
     function isValidFriendLink(data, friendUid) {
       return data.keys().hasAll(['uid', 'username', 'characterId', 'requestId', 'createdAt'])
-      && data.keys().hasOnly(['uid', 'username', 'characterId', 'requestId', 'createdAt'])
+      && data.keys().hasOnly(['uid', 'playerId', 'username', 'characterId', 'requestId', 'createdAt'])
       && isValidId(data.uid)
       && data.uid == friendUid
+      && (!('playerId' in data) || isValidPlayerIdFormat(data.playerId))
       && data.username is string
       && data.username.size() >= 2
       && data.username.size() <= 24
@@ -178,6 +280,23 @@ service cloud.firestore {
       && data.characterId.matches('^[a-zA-Z0-9_\\-]+$')
       && isValidId(data.requestId)
       && data.createdAt is timestamp;
+    }
+
+    function canTransferPlayerIdViaRecovery(pid) {
+      let userAfter = getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      let vaultId = userAfter.activeRecoveryVaultId;
+      return isValidSha256Hex(vaultId)
+        && exists(/databases/$(database)/documents/recoveryVault/$(vaultId))
+        && get(/databases/$(database)/documents/recoveryVault/$(vaultId)).data.ownerUid == existing().uid
+        && get(/databases/$(database)/documents/recoveryVault/$(vaultId)).data.playerId == pid
+        && getAfter(/databases/$(database)/documents/recoveryVault/$(vaultId)).data.ownerUid == request.auth.uid;
+    }
+
+    function senderPassedFriendRateLimit() {
+      let senderDoc = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      let senderAfter = getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return senderAfter.lastFriendReqAt == request.time
+        && (!('lastFriendReqAt' in senderDoc) || request.time >= senderDoc.lastFriendReqAt + duration.value(5, 's'));
     }
 
     match /test/connection {
@@ -199,11 +318,9 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (!('playerId' in existing()) || ('playerId' in incoming() && incoming().playerId == existing().playerId))
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'username',
           'playerId',
-          'email',
           'coins',
           'highestUnlockedLevel',
           'selectedCharacterId',
@@ -212,6 +329,10 @@ service cloud.firestore {
           'totalEnemiesDefeated',
           'totalBossesDefeated',
           'totalSecretsFound',
+          'friendsCount',
+          'recoveryLinked',
+          'activeRecoveryVaultId',
+          'lastFriendReqAt',
           'updatedAt'
         ]);
       allow delete: if false;
@@ -222,7 +343,7 @@ service cloud.firestore {
         allow create: if isValidId(userId)
           && isValidId(friendUid)
           && userId != friendUid
-          && isVerified()
+          && isSignedIn()
           && isValidFriendLink(incoming(), friendUid)
           && incoming().createdAt == request.time
           && (request.auth.uid == userId || request.auth.uid == friendUid)
@@ -241,20 +362,37 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isValidId(userId)
           && isValidId(friendUid)
-          && isVerified()
+          && isSignedIn()
           && (request.auth.uid == userId || request.auth.uid == friendUid);
       }
+    }
+
+    match /publicProfiles/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidPublicProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidPublicProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
     }
 
     match /usernames/{usernameKey} {
       allow get: if isSignedIn() && isValidId(usernameKey);
       allow list: if false;
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(usernameKey)
         && isValidUsernameClaim(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerified()
+      allow update: if isSignedIn()
         && isValidId(usernameKey)
         && existing().uid == request.auth.uid
         && isValidUsernameClaim(incoming())
@@ -262,45 +400,83 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'updatedAt']);
-      allow delete: if false;
+      allow delete: if isSignedIn()
+        && isValidId(usernameKey)
+        && existing().uid == request.auth.uid;
     }
 
     match /playerIds/{playerId} {
       allow get: if isSignedIn() && isValidId(playerId) && isValidPlayerIdFormat(playerId);
       allow list: if false;
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(playerId)
         && isValidPlayerIdClaim(incoming(), playerId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerified()
+      allow update: if isSignedIn()
         && isValidId(playerId)
-        && existing().uid == request.auth.uid
         && isValidPlayerIdClaim(incoming(), playerId)
-        && incoming().uid == existing().uid
         && incoming().playerId == existing().playerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'updatedAt']);
-      allow delete: if false;
+        && (
+          (existing().uid == request.auth.uid
+            && incoming().uid == existing().uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'updatedAt']))
+          ||
+          (existing().uid != request.auth.uid
+            && incoming().uid == request.auth.uid
+            && canTransferPlayerIdViaRecovery(playerId))
+        );
+      allow delete: if isSignedIn()
+        && isValidId(playerId)
+        && isValidPlayerIdFormat(playerId)
+        && existing().uid == request.auth.uid;
+    }
+
+    match /recoveryVault/{vaultId} {
+      allow get: if isSignedIn() && isValidSha256Hex(vaultId);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidSha256Hex(vaultId)
+        && isValidRecoveryVaultEntry(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidSha256Hex(vaultId)
+        && isValidRecoveryVaultEntry(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          existing().ownerUid == request.auth.uid
+          || (
+            incoming().ownerUid == request.auth.uid
+            && incoming().verifierHash == existing().verifierHash
+            && incoming().playerId == existing().playerId
+          )
+        );
+      allow delete: if isSignedIn()
+        && isValidSha256Hex(vaultId)
+        && existing().ownerUid == request.auth.uid;
     }
 
     match /friendRequests/{requestId} {
       allow get: if isValidId(requestId)
-        && isVerified()
+        && isSignedIn()
         && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
-      allow list: if isVerified()
+      allow list: if isSignedIn()
         && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
       allow create: if isValidId(requestId)
-        && isVerified()
+        && isSignedIn()
         && isValidFriendRequest(incoming())
         && incoming().fromUid == request.auth.uid
         && incoming().status == 'pending'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/users/$(incoming().toUid));
+        && exists(/databases/$(database)/documents/users/$(incoming().toUid))
+        && senderPassedFriendRateLimit();
       allow update: if isValidId(requestId)
-        && isVerified()
+        && isSignedIn()
         && isValidFriendRequest(incoming())
         && existing().status == 'pending'
         && existing().toUid == request.auth.uid
@@ -321,7 +497,7 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidId(requestId)
-        && isVerified()
+        && isSignedIn()
         && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
     }
   }

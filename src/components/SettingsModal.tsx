@@ -98,19 +98,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div>
               <div className="text-xs font-bold text-slate-300 mb-2">جودة الرسومات</div>
               <div className="grid grid-cols-3 gap-2">
-                {(['low', 'medium', 'high'] as GraphicsQuality[]).map((q) => (
-                  <button
-                    key={q}
-                    onClick={() => patch({ graphicsQuality: q })}
-                    className={`py-2 rounded-xl text-xs font-bold border cursor-pointer ${
-                      s.graphicsQuality === q
-                        ? 'bg-amber-400 text-slate-950 border-amber-300'
-                        : 'bg-slate-900 text-slate-300 border-slate-700'
-                    }`}
-                  >
-                    {q === 'low' ? 'منخفضة' : q === 'medium' ? 'متوسطة' : 'عالية'}
-                  </button>
-                ))}
+                {(['low', 'medium', 'high'] as GraphicsQuality[]).map((q) => {
+                  const activeQ = s.graphicsQuality === 'ultra' ? 'high' : s.graphicsQuality;
+                  return (
+                    <button
+                      key={q}
+                      onClick={() => patch({ graphicsQuality: q })}
+                      className={`py-2 rounded-xl text-xs font-bold border cursor-pointer ${
+                        activeQ === q
+                          ? 'bg-amber-400 text-slate-950 border-amber-300'
+                          : 'bg-slate-900 text-slate-300 border-slate-700'
+                      }`}
+                    >
+                      {q === 'low' ? 'منخفضة' : q === 'medium' ? 'متوسطة' : 'عالية'}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 

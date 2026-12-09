@@ -3,6 +3,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { CHARACTERS, getCharacterById } from '../characters/characterRegistry';
 import { soundEngine } from '../audio/soundEngine';
 import { gamepadManager } from '../input/gamepadManager';
+import { getGraphicsPreset } from '../systems/graphicsConfig';
 import {
   CharacterDef,
   FpsBrDropPhase,
@@ -667,15 +668,17 @@ export class HarbShaashboonEngine {
     const w = Math.max(320, this.mountEl.clientWidth || window.innerWidth);
     const h = Math.max(240, this.mountEl.clientHeight || window.innerHeight);
 
+    const preset = getGraphicsPreset(this.settings.graphicsQuality, this.isSoftwareGl);
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl && this.settings.graphicsQuality !== 'low',
+      antialias: !this.isSoftwareGl && (this.settings.antiAliasing ?? preset.antialias),
       powerPreference: 'high-performance',
     });
     this.applyRendererQuality();
     this.renderer.setSize(w, h);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl && this.settings.graphicsQuality !== 'low';
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && preset.shadowEnabled;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.mountEl.innerHTML = '';
     this.mountEl.appendChild(this.renderer.domElement);
@@ -800,10 +803,10 @@ export class HarbShaashboonEngine {
         }
       : mapAtmos[this.mapId];
     this.scene.background = new THREE.Color(atmos.bg);
-    this.scene.fog = new THREE.FogExp2(atmos.fog, atmos.fogDensity);
+    this.scene.fog = new THREE.FogExp2(atmos.fog, atmos.fogDensity * preset.fogScale);
 
     this.camera = new THREE.PerspectiveCamera(
-      this.settings.fov ?? 74,
+      this.settings.fov ?? preset.fovDefault,
       w / h,
       0.08,
       isOpenBr ? 900 : 260
@@ -817,7 +820,7 @@ export class HarbShaashboonEngine {
         const roomEnv = new RoomEnvironment();
         this.envRT = this.pmremGen.fromScene(roomEnv, 0.04);
         this.scene.environment = this.envRT.texture;
-        this.scene.environmentIntensity = atmos.envInt;
+        this.scene.environmentIntensity = atmos.envInt * preset.envIntensity;
         roomEnv.dispose();
       } catch {
         // fallback lighting below
@@ -829,9 +832,9 @@ export class HarbShaashboonEngine {
 
     const sun = new THREE.DirectionalLight(atmos.sunCol, atmos.sunInt);
     sun.position.set(isOpenBr ? -95 : -24, isOpenBr ? 150 : 42, isOpenBr ? 95 : 28);
-    if (this.renderer.shadowMap.enabled) {
+    if (this.renderer.shadowMap.enabled && preset.shadowEnabled) {
       sun.castShadow = true;
-      sun.shadow.mapSize.set(1024, 1024);
+      sun.shadow.mapSize.set(preset.shadowMapSize, preset.shadowMapSize);
       sun.shadow.camera.near = 2;
       sun.shadow.camera.far = isOpenBr ? 420 : 120;
       const d = isOpenBr ? 180 : 48;
@@ -846,18 +849,15 @@ export class HarbShaashboonEngine {
 
   private applyRendererQuality(): void {
     if (!this.renderer) return;
+    const preset = getGraphicsPreset(this.settings.graphicsQuality, this.isSoftwareGl);
     if (this.isSoftwareGl) {
-      this.renderer.setPixelRatio(1);
+      this.renderer.setPixelRatio(Math.min(1.2, preset.dprCap));
+      this.renderer.shadowMap.enabled = false;
       return;
     }
-    const baseCap =
-      this.settings.graphicsQuality === 'high'
-        ? 1.8
-        : this.settings.graphicsQuality === 'low'
-        ? 0.9
-        : 1.3;
     const scale = THREE.MathUtils.clamp(this.settings.renderScale ?? 1, 0.6, 1.5);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, baseCap) * scale);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, preset.dprCap) * scale);
+    this.renderer.shadowMap.enabled = preset.shadowEnabled;
   }
 
   private addSolidBox(

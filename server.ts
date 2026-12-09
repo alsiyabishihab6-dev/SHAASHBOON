@@ -11,6 +11,7 @@ import type {
   ChainsOnlinePlayerState,
   ChainsRoomStatePayload,
   CharacterAnimState,
+  EcosystemGameId,
   FpsCustomRoomMode,
   FpsCustomRoomTeam,
   FpsMapId,
@@ -20,6 +21,9 @@ import type {
   OnlineBossDef,
   OnlineGameMode,
   OnlineRoomStatePayload,
+  UnifiedGameInvite,
+  UnifiedRoomParticipant,
+  UnifiedRoomState,
   WorldBiome,
 } from './src/game/types';
 
@@ -466,6 +470,7 @@ async function startServer() {
           const parsed = new URL(origin);
           if (
             ALLOWED_OAUTH_REDIRECT_HOSTS.has(parsed.host) ||
+            parsed.host.endsWith('.run.app') ||
             (forwardedHost && parsed.host === forwardedHost)
           ) {
             originAllowed = true;
@@ -478,7 +483,7 @@ async function startServer() {
     if (originAllowed && origin) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     }
     if (req.method === 'OPTIONS') {
@@ -486,6 +491,10 @@ async function startServer() {
       return;
     }
     next();
+  });
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, status: 'healthy', timestamp: Date.now() });
   });
 
   // Google JWKS cache & cryptographic ID token verifier for native/web OAuth handoff
@@ -928,10 +937,36 @@ async function startServer() {
   const chainsRooms = new Map<string, ChainsRoomRuntime>();
   const chainsUserSockets = new Map<string, Set<WebSocket>>();
   const lobbySockets = new Map<string, Set<WebSocket>>();
+  const ecosystemSockets = new Map<string, Set<WebSocket>>();
+  const ecosystemRooms = new Map<
+    string,
+    UnifiedRoomState & {
+      subMode?: string;
+      difficulty?: JafaritoDifficulty;
+      disconnectTimers: Map<string, ReturnType<typeof setTimeout>>;
+    }
+  >();
+  const pendingEcosystemInvites = new Map<string, UnifiedGameInvite[]>();
   const onlinePresence = new Map<
     string,
-    { uid: string; username: string; status: string; roomCode: string; lastSeen: number }
+    {
+      uid: string;
+      playerId?: string;
+      username: string;
+      avatarId?: string;
+      currentGame?: EcosystemGameId | 'hub';
+      status: string;
+      roomCode: string;
+      lastSeen: number;
+    }
   >();
+
+  const sanitizeEcoGameId = (raw: unknown): EcosystemGameId => {
+    if (raw === 'shaashboon' || raw === 'harb' || raw === 'chains' || raw === 'jafarito') {
+      return raw;
+    }
+    return 'shaashboon';
+  };
 
   const hashRoomPassword = (password: string, saltHex: string): string => {
     return crypto.createHash('sha256').update(`${saltHex}:${password}`).digest('hex');
@@ -985,10 +1020,60 @@ async function startServer() {
   app.post('/api/fps/heartbeat', (req, res) => {
     const uid = sanitizeText(req.body?.uid, 64, '');
     const username = sanitizeText(req.body?.username, 24, '');
-    const status = sanitizeText(req.body?.status, 32, 'في اللوبي');
+    const playerId = sanitizeText(req.body?.playerId, 16, '');
+    const avatarId = sanitizeText(req.body?.avatarId, 40, '');
+    const currentGameRaw = req.body?.currentGame;
+    const currentGame: EcosystemGameId | 'hub' =
+      currentGameRaw === 'shaashboon' ||
+      currentGameRaw === 'harb' ||
+      currentGameRaw === 'chains' ||
+      currentGameRaw === 'jafarito'
+        ? currentGameRaw
+        : 'hub';
+    const status = sanitizeText(req.body?.status, 40, 'في اللوبي');
     const roomCode = sanitizeRoomCode(req.body?.roomCode);
     if (uid && username) {
-      onlinePresence.set(uid, { uid, username, status, roomCode, lastSeen: Date.now() });
+      const prev = onlinePresence.get(uid);
+      onlinePresence.set(uid, {
+        uid,
+        playerId: playerId || prev?.playerId,
+        username,
+        avatarId: avatarId || prev?.avatarId,
+        currentGame,
+        status,
+        roomCode,
+        lastSeen: Date.now(),
+      });
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/platform/presence', (req, res) => {
+    const uid = sanitizeText(req.body?.uid, 64, '');
+    const username = sanitizeText(req.body?.displayName ?? req.body?.username, 24, '');
+    const playerId = sanitizeText(req.body?.playerId, 16, '');
+    const avatarId = sanitizeText(req.body?.avatarId, 40, '');
+    const currentGameRaw = req.body?.currentGame;
+    const currentGame: EcosystemGameId | 'hub' =
+      currentGameRaw === 'shaashboon' ||
+      currentGameRaw === 'harb' ||
+      currentGameRaw === 'chains' ||
+      currentGameRaw === 'jafarito'
+        ? currentGameRaw
+        : 'hub';
+    const status = sanitizeText(req.body?.status, 40, 'متصل الآن');
+    const roomCode = sanitizeRoomCode(req.body?.roomCode);
+    if (uid && username) {
+      onlinePresence.set(uid, {
+        uid,
+        playerId: playerId || undefined,
+        username,
+        avatarId: avatarId || undefined,
+        currentGame,
+        status,
+        roomCode,
+        lastSeen: Date.now(),
+      });
     }
     res.json({ ok: true });
   });
@@ -1000,10 +1085,69 @@ async function startServer() {
       if (entry.lastSeen < cutoff) {
         onlinePresence.delete(uid);
       } else {
-        users.push({ uid: entry.uid, username: entry.username, status: entry.status, roomCode: entry.roomCode });
+        users.push({
+          uid: entry.uid,
+          playerId: entry.playerId,
+          username: entry.username,
+          avatarId: entry.avatarId,
+          currentGame: entry.currentGame ?? 'hub',
+          status: entry.status,
+          roomCode: entry.roomCode,
+        });
       }
     }
     res.json({ users });
+  });
+
+  app.get('/api/platform/online-users', (_req, res) => {
+    const cutoff = Date.now() - 45000;
+    const users = [];
+    for (const [uid, entry] of onlinePresence.entries()) {
+      if (entry.lastSeen < cutoff) {
+        onlinePresence.delete(uid);
+      } else {
+        users.push({
+          uid: entry.uid,
+          playerId: entry.playerId,
+          displayName: entry.username,
+          avatarId: entry.avatarId,
+          currentGame: entry.currentGame ?? 'hub',
+          status: entry.status,
+          roomCode: entry.roomCode,
+        });
+      }
+    }
+    res.json({ users });
+  });
+
+  app.get('/api/platform/rooms', (_req, res) => {
+    const list = Array.from(ecosystemRooms.values())
+      .filter((r) => !r.isPrivate && r.status === 'lobby' && r.participants.length > 0)
+      .map((r) => ({
+        roomCode: r.roomCode,
+        gameId: r.gameId,
+        hostUid: r.hostUid,
+        hostName: r.participants.find((m) => m.isHost)?.displayName ?? 'مضيف',
+        playerCount: r.participants.length,
+        maxPlayers: r.maxPlayers,
+      }));
+    res.json({ rooms: list });
+  });
+
+  app.get('/api/platform/invites/:uid', (req, res) => {
+    const uid = sanitizeText(req.params.uid, 64, '');
+    if (!uid) {
+      res.json({ invites: [] });
+      return;
+    }
+    const cutoff = Date.now() - 180_000;
+    const list = (pendingEcosystemInvites.get(uid) ?? []).filter((inv) => inv.createdAtMs >= cutoff);
+    if (list.length === 0) {
+      pendingEcosystemInvites.delete(uid);
+    } else {
+      pendingEcosystemInvites.set(uid, list);
+    }
+    res.json({ invites: list });
   });
 
   app.get('/api/fps/rooms', (_req, res) => {
@@ -1182,6 +1326,7 @@ async function startServer() {
   const fpsWss = new WebSocketServer({ noServer: true });
   const jafaritoWss = new WebSocketServer({ noServer: true });
   const chainsWss = new WebSocketServer({ noServer: true });
+  const ecosystemWss = new WebSocketServer({ noServer: true });
 
   server.on('upgrade', (request, socket, head) => {
     const pathname = (request.url || '').split('?')[0];
@@ -1200,6 +1345,10 @@ async function startServer() {
     } else if (pathname === '/ws/chains-arena') {
       chainsWss.handleUpgrade(request, socket, head, (ws) => {
         chainsWss.emit('connection', ws, request);
+      });
+    } else if (pathname === '/ws/ecosystem') {
+      ecosystemWss.handleUpgrade(request, socket, head, (ws) => {
+        ecosystemWss.emit('connection', ws, request);
       });
     } else {
       socket.destroy();
@@ -2954,6 +3103,389 @@ async function startServer() {
               removeChainsPlayerImmediate(rCode, uId);
             }, 15000);
             broadcastChainsRoom(room);
+          }
+        }
+      }
+    });
+  });
+
+  // --- Unified Ecosystem Multiplayer & Friend Invites Hub (/ws/ecosystem) ---
+  const sendToEcosystemUser = (uid: string, packet: string): boolean => {
+    const socks = ecosystemSockets.get(uid);
+    if (!socks || socks.size === 0) return false;
+    let sent = false;
+    for (const sock of socks) {
+      if (sock.readyState === WebSocket.OPEN) {
+        sock.send(packet);
+        sent = true;
+      }
+    }
+    return sent;
+  };
+
+  const serializeEcosystemRoom = (
+    room: UnifiedRoomState & { subMode?: string; difficulty?: JafaritoDifficulty }
+  ): UnifiedRoomState => ({
+    roomCode: room.roomCode,
+    transport: 'online',
+    gameId: room.gameId,
+    hostUid: room.hostUid,
+    isPrivate: room.isPrivate,
+    maxPlayers: room.maxPlayers,
+    status: room.status,
+    launchRoomCode: room.launchRoomCode,
+    participants: room.participants,
+  });
+
+  const broadcastEcosystemRoom = (
+    room: UnifiedRoomState & { subMode?: string; difficulty?: JafaritoDifficulty }
+  ) => {
+    const packet = JSON.stringify({
+      type: 'platform_room_state',
+      payload: {
+        ...serializeEcosystemRoom(room),
+        subMode: room.subMode,
+        difficulty: room.difficulty,
+      },
+    });
+    for (const m of room.participants) {
+      sendToEcosystemUser(m.uid, packet);
+    }
+  };
+
+  const removeEcosystemMemberImmediate = (roomCode: string, uid: string) => {
+    const room = ecosystemRooms.get(roomCode);
+    if (!room) return;
+    const t = room.disconnectTimers.get(uid);
+    if (t) {
+      clearTimeout(t);
+      room.disconnectTimers.delete(uid);
+    }
+    room.participants = room.participants.filter((m) => m.uid !== uid);
+    if (room.participants.length === 0) {
+      ecosystemRooms.delete(roomCode);
+      return;
+    }
+    if (room.hostUid === uid || !room.participants.some((m) => m.isHost)) {
+      room.hostUid = room.participants[0].uid;
+      room.participants.forEach((m, idx) => {
+        m.isHost = idx === 0;
+        if (idx === 0) m.ready = true;
+      });
+    }
+    broadcastEcosystemRoom(room);
+  };
+
+  ecosystemWss.on('connection', (ws) => {
+    let myUid: string | null = null;
+    let joinedRoomCode: string | null = null;
+
+    const registerEcoSocket = (uid: string) => {
+      if (myUid && myUid !== uid) {
+        const prev = ecosystemSockets.get(myUid);
+        prev?.delete(ws);
+        if (prev && prev.size === 0) ecosystemSockets.delete(myUid);
+      }
+      myUid = uid;
+      let set = ecosystemSockets.get(uid);
+      if (!set) {
+        set = new Set();
+        ecosystemSockets.set(uid, set);
+      }
+      set.add(ws);
+    };
+
+    ws.on('message', (raw) => {
+      let msg: { type?: string; payload?: Record<string, unknown> };
+      try {
+        msg = JSON.parse(raw.toString()) as { type?: string; payload?: Record<string, unknown> };
+      } catch {
+        return;
+      }
+      const p = msg.payload ?? {};
+
+      if (msg.type === 'platform_register') {
+        const uid = sanitizeText(p.uid, 64, '');
+        if (!uid) return;
+        registerEcoSocket(uid);
+        const displayName = sanitizeText(p.displayName, 24, 'لاعب شعشبون');
+        const playerId = sanitizeText(p.playerId, 16, 'SHA-NEW001');
+        const avatarId = sanitizeText(p.avatarId, 40, 'mc_flame_hood');
+        const currentGame =
+          p.currentGame === 'shaashboon' ||
+          p.currentGame === 'harb' ||
+          p.currentGame === 'chains' ||
+          p.currentGame === 'jafarito'
+            ? p.currentGame
+            : 'hub';
+        onlinePresence.set(uid, {
+          uid,
+          playerId,
+          username: displayName,
+          avatarId,
+          currentGame,
+          status: sanitizeText(p.statusText, 40, 'متصل الآن'),
+          roomCode: joinedRoomCode ?? '',
+          lastSeen: Date.now(),
+        });
+
+        const queued = pendingEcosystemInvites.get(uid);
+        if (queued && queued.length > 0) {
+          const valid = queued.filter((inv) => Date.now() - inv.createdAtMs < 180_000);
+          pendingEcosystemInvites.delete(uid);
+          for (const inv of valid) {
+            ws.send(JSON.stringify({ type: 'platform_invite', payload: inv }));
+          }
+        }
+
+        const reconnectCode = sanitizeRoomCode(p.reconnectRoomCode);
+        if (reconnectCode) {
+          const existingRoom = ecosystemRooms.get(reconnectCode);
+          const participant = existingRoom?.participants.find((m) => m.uid === uid);
+          if (existingRoom && participant) {
+            const timer = existingRoom.disconnectTimers.get(uid);
+            if (timer) {
+              clearTimeout(timer);
+              existingRoom.disconnectTimers.delete(uid);
+            }
+            participant.connectionState = 'connected';
+            joinedRoomCode = reconnectCode;
+            broadcastEcosystemRoom(existingRoom);
+          }
+        }
+        return;
+      }
+
+      if (msg.type === 'platform_create_room') {
+        const uid = sanitizeText(p.uid, 64, myUid ?? '');
+        if (!uid) return;
+        registerEcoSocket(uid);
+        if (joinedRoomCode) {
+          removeEcosystemMemberImmediate(joinedRoomCode, uid);
+          joinedRoomCode = null;
+        }
+        let code = sanitizeRoomCode(p.roomCode);
+        if (!code || ecosystemRooms.has(code)) {
+          code = `ECO${Math.floor(1000 + Math.random() * 8999)}`;
+        }
+        const gameId = sanitizeEcoGameId(p.gameId);
+        const maxPlayers = clampNum(p.maxPlayers, 2, 10, 4);
+        const isPrivate = p.isPrivate !== undefined ? Boolean(p.isPrivate) : true;
+        const hostParticipant: UnifiedRoomParticipant = {
+          uid,
+          playerId: sanitizeText(p.playerId, 16, 'SHA-HOST01'),
+          displayName: sanitizeText(p.displayName, 24, 'المضيف'),
+          avatarId: sanitizeText(p.avatarId, 40, 'mc_flame_hood'),
+          isHost: true,
+          ready: true,
+          connectionState: 'connected',
+        };
+        const room = {
+          roomCode: code,
+          transport: 'online' as const,
+          gameId,
+          hostUid: uid,
+          isPrivate,
+          maxPlayers,
+          status: 'lobby' as const,
+          launchRoomCode: null,
+          subMode: sanitizeText(p.subMode, 24, 'coop_boss'),
+          difficulty: sanitizeJafaritoDifficulty(p.difficulty),
+          participants: [hostParticipant],
+          disconnectTimers: new Map<string, ReturnType<typeof setTimeout>>(),
+        };
+        ecosystemRooms.set(code, room);
+        joinedRoomCode = code;
+        broadcastEcosystemRoom(room);
+        return;
+      }
+
+      if (msg.type === 'platform_join_room') {
+        const uid = sanitizeText(p.uid, 64, myUid ?? '');
+        const code = sanitizeRoomCode(p.roomCode);
+        if (!uid || !code) return;
+        registerEcoSocket(uid);
+        const room = ecosystemRooms.get(code);
+        if (!room) {
+          ws.send(
+            JSON.stringify({
+              type: 'platform_room_error',
+              payload: { messageAr: 'لم يتم العثور على غرفة بهذا الرمز.' },
+            })
+          );
+          return;
+        }
+        const existing = room.participants.find((m) => m.uid === uid);
+        if (!existing && room.participants.length >= room.maxPlayers) {
+          ws.send(
+            JSON.stringify({
+              type: 'platform_room_error',
+              payload: { messageAr: 'الغرفة ممتلئة حالياً.' },
+            })
+          );
+          return;
+        }
+        if (joinedRoomCode && joinedRoomCode !== code) {
+          removeEcosystemMemberImmediate(joinedRoomCode, uid);
+        }
+        if (existing) {
+          const timer = room.disconnectTimers.get(uid);
+          if (timer) {
+            clearTimeout(timer);
+            room.disconnectTimers.delete(uid);
+          }
+          existing.displayName = sanitizeText(p.displayName, 24, existing.displayName);
+          existing.playerId = sanitizeText(p.playerId, 16, existing.playerId);
+          existing.avatarId = sanitizeText(p.avatarId, 40, existing.avatarId);
+          existing.connectionState = 'connected';
+        } else {
+          room.participants.push({
+            uid,
+            playerId: sanitizeText(p.playerId, 16, 'SHA-GUEST1'),
+            displayName: sanitizeText(p.displayName, 24, 'لاعب'),
+            avatarId: sanitizeText(p.avatarId, 40, 'mc_flame_hood'),
+            isHost: false,
+            ready: true,
+            connectionState: 'connected',
+          });
+        }
+        joinedRoomCode = code;
+        broadcastEcosystemRoom(room);
+        return;
+      }
+
+      if (msg.type === 'platform_set_game' && joinedRoomCode && myUid) {
+        const room = ecosystemRooms.get(joinedRoomCode);
+        if (!room || room.hostUid !== myUid) return;
+        room.gameId = sanitizeEcoGameId(p.gameId);
+        if (typeof p.subMode === 'string') {
+          room.subMode = sanitizeText(p.subMode, 24, room.subMode || 'coop_boss');
+        }
+        if (typeof p.difficulty === 'string') {
+          room.difficulty = sanitizeJafaritoDifficulty(p.difficulty);
+        }
+        broadcastEcosystemRoom(room);
+        return;
+      }
+
+      if (msg.type === 'platform_toggle_ready' && joinedRoomCode && myUid) {
+        const room = ecosystemRooms.get(joinedRoomCode);
+        const me = room?.participants.find((m) => m.uid === myUid);
+        if (!room || !me) return;
+        me.ready = me.isHost ? true : Boolean(p.ready);
+        broadcastEcosystemRoom(room);
+        return;
+      }
+
+      if (msg.type === 'platform_invite' && myUid) {
+        const toUid = sanitizeText(p.toUid, 64, '');
+        const code = sanitizeRoomCode(p.roomCode) || joinedRoomCode || '';
+        const room = code ? ecosystemRooms.get(code) : undefined;
+        if (!toUid || !code) return;
+        const invite: UnifiedGameInvite = {
+          inviteId: `inv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          fromUid: myUid,
+          fromPlayerId: sanitizeText(p.fromPlayerId, 16, 'SHA-FRIEND'),
+          fromDisplayName: sanitizeText(p.fromDisplayName, 24, 'صديق'),
+          fromAvatarId: sanitizeText(p.fromAvatarId, 40, 'mc_flame_hood'),
+          toUid,
+          gameId: room ? room.gameId : sanitizeEcoGameId(p.gameId),
+          roomCode: code,
+          transport: 'online',
+          createdAtMs: Date.now(),
+        };
+        const delivered = sendToEcosystemUser(
+          toUid,
+          JSON.stringify({ type: 'platform_invite', payload: invite })
+        );
+        if (!delivered) {
+          const list = pendingEcosystemInvites.get(toUid) ?? [];
+          list.unshift(invite);
+          pendingEcosystemInvites.set(toUid, list.slice(0, 12));
+        }
+        ws.send(
+          JSON.stringify({
+            type: 'platform_invite_ack',
+            payload: { toUid, delivered, queued: !delivered },
+          })
+        );
+        return;
+      }
+
+      if (msg.type === 'platform_start_match' && joinedRoomCode && myUid) {
+        const room = ecosystemRooms.get(joinedRoomCode);
+        if (!room || room.hostUid !== myUid) return;
+        const gameId = sanitizeEcoGameId(p.gameId ?? room.gameId);
+        room.gameId = gameId;
+        const prefix =
+          gameId === 'shaashboon'
+            ? 'SHA'
+            : gameId === 'harb'
+              ? 'FPS'
+              : gameId === 'chains'
+                ? 'CHN'
+                : 'JAF';
+        const launchRoomCode = `${prefix}_${room.roomCode}`;
+        room.launchRoomCode = launchRoomCode;
+        room.status = 'in_match';
+        const subMode = sanitizeText(p.subMode, 24, room.subMode || 'coop_boss');
+        const difficulty = sanitizeJafaritoDifficulty(p.difficulty ?? room.difficulty);
+        const launchPacket = JSON.stringify({
+          type: 'platform_match_launch',
+          payload: {
+            roomCode: room.roomCode,
+            launchRoomCode,
+            gameId,
+            subMode,
+            difficulty,
+            hostUid: room.hostUid,
+          },
+        });
+        for (const m of room.participants) {
+          sendToEcosystemUser(m.uid, launchPacket);
+        }
+        broadcastEcosystemRoom(room);
+        return;
+      }
+
+      if (msg.type === 'platform_end_match' && joinedRoomCode && myUid) {
+        const room = ecosystemRooms.get(joinedRoomCode);
+        if (!room || room.hostUid !== myUid) return;
+        room.status = 'lobby';
+        room.launchRoomCode = null;
+        broadcastEcosystemRoom(room);
+        return;
+      }
+
+      if (msg.type === 'platform_leave_room' && joinedRoomCode && myUid) {
+        removeEcosystemMemberImmediate(joinedRoomCode, myUid);
+        joinedRoomCode = null;
+      }
+    });
+
+    ws.on('close', () => {
+      if (myUid) {
+        const set = ecosystemSockets.get(myUid);
+        set?.delete(ws);
+        if (set && set.size === 0) {
+          ecosystemSockets.delete(myUid);
+          if (joinedRoomCode) {
+            const room = ecosystemRooms.get(joinedRoomCode);
+            const participant = room?.participants.find((m) => m.uid === myUid);
+            if (room && participant) {
+              participant.connectionState = 'reconnecting';
+              broadcastEcosystemRoom(room);
+              const rCode = joinedRoomCode;
+              const uId = myUid;
+              const prevTimer = room.disconnectTimers.get(uId);
+              if (prevTimer) clearTimeout(prevTimer);
+              room.disconnectTimers.set(
+                uId,
+                setTimeout(() => {
+                  removeEcosystemMemberImmediate(rCode, uId);
+                }, 15_000)
+              );
+            }
           }
         }
       }

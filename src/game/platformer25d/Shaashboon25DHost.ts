@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getGraphicsPreset } from '../systems/graphicsConfig';
 import { GameSettings, OnlineGameMode, OnlineRoomStatePayload, WorldBiome } from '../types';
 import { Menu25DScene } from './Menu25DScene';
 import { OnlineBoss25DScene, OnlineBossSceneCallbacks } from './OnlineBoss25DScene';
@@ -54,22 +55,19 @@ export class Shaashboon25DHost {
     const w = Math.max(320, this.mountEl.clientWidth || window.innerWidth);
     const h = Math.max(240, this.mountEl.clientHeight || window.innerHeight);
 
+    const preset = getGraphicsPreset(this.settings.graphicsQuality, this.isSoftwareGl);
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl && this.settings.graphicsQuality !== 'low',
+      antialias: preset.antialias && !this.isSoftwareGl,
       powerPreference: 'high-performance',
     });
-    const dprCap =
-      this.isSoftwareGl
-        ? 1
-        : this.settings.graphicsQuality === 'low'
-        ? 1
-        : Math.min(window.devicePixelRatio || 1, 1.75);
+    const dprCap = Math.min(window.devicePixelRatio || 1, preset.dprCap);
     this.renderer.setPixelRatio(dprCap * (this.settings.renderScale ?? 1));
     this.renderer.setSize(w, h);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    this.renderer.shadowMap.enabled =
-      !this.isSoftwareGl && this.settings.graphicsQuality !== 'low';
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && preset.shadowEnabled;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
@@ -188,13 +186,12 @@ export class Shaashboon25DHost {
 
   public updateSettings(settings: GameSettings): void {
     this.settings = settings;
-    const dprCap =
-      this.isSoftwareGl
-        ? 1
-        : settings.graphicsQuality === 'low'
-        ? 1
-        : Math.min(window.devicePixelRatio || 1, 1.75);
+    const preset = getGraphicsPreset(settings.graphicsQuality, this.isSoftwareGl);
+    const dprCap = Math.min(window.devicePixelRatio || 1, preset.dprCap);
     this.renderer?.setPixelRatio(dprCap * (settings.renderScale ?? 1));
+    if (this.renderer) {
+      this.renderer.shadowMap.enabled = !this.isSoftwareGl && preset.shadowEnabled;
+    }
     this.playScene?.updateSettings(settings);
     this.onlineScene?.updateSettings(settings);
   }

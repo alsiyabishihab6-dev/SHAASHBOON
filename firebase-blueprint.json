@@ -2,7 +2,7 @@
   "entities": {
     "UserAccountSave": {
       "title": "UserAccountSave",
-      "description": "Authenticated player's profile, username, immutable playerId, and cloud progression for Shaashboon Online & Cloud Sync.",
+      "description": "Authenticated player's private profile, changeable SHA-XXXXXX playerId, recovery metadata, and cloud progression for the SHAASHBOON ecosystem.",
       "type": "object",
       "properties": {
         "uid": {
@@ -19,12 +19,7 @@
           "type": "string",
           "minLength": 10,
           "maxLength": 10,
-          "pattern": "^JAF-[A-Z0-9]{6}$"
-        },
-        "email": {
-          "type": "string",
-          "format": "email",
-          "maxLength": 128
+          "pattern": "^SHA-[A-Z0-9]{6}$"
         },
         "coins": {
           "type": "number"
@@ -54,6 +49,21 @@
         "totalSecretsFound": {
           "type": "number"
         },
+        "friendsCount": {
+          "type": "number"
+        },
+        "recoveryLinked": {
+          "type": "boolean"
+        },
+        "activeRecoveryVaultId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "lastFriendReqAt": {
+          "type": "string",
+          "format": "date-time"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -66,6 +76,7 @@
       "required": [
         "uid",
         "username",
+        "playerId",
         "coins",
         "highestUnlockedLevel",
         "selectedCharacterId",
@@ -77,9 +88,69 @@
         "updatedAt"
       ]
     },
+    "PublicPlayerProfile": {
+      "title": "PublicPlayerProfile",
+      "description": "Non-PII public profile summary used for friend search previews and social cards.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerId": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^SHA-[A-Z0-9]{6}$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "avatarId": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "friendsCount": {
+          "type": "number"
+        },
+        "highestUnlockedLevel": {
+          "type": "number"
+        },
+        "totalEnemiesDefeated": {
+          "type": "number"
+        },
+        "totalBossesDefeated": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "playerId",
+        "displayName",
+        "avatarId",
+        "friendsCount",
+        "highestUnlockedLevel",
+        "totalEnemiesDefeated",
+        "totalBossesDefeated",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "UsernameClaim": {
       "title": "UsernameClaim",
-      "description": "Unique username reservation mapping lowercase username key to owner UID.",
+      "description": "Unique display name lookup mapping normalized name key to owner UID.",
       "type": "object",
       "properties": {
         "uid": {
@@ -105,7 +176,7 @@
     },
     "PlayerIdClaim": {
       "title": "PlayerIdClaim",
-      "description": "Immutable player ID lookup mapping JAF-XXXXXX to owner UID and display username without exposing email/PII.",
+      "description": "Public Player ID lookup mapping SHA-XXXXXX to owner UID and display name without PII.",
       "type": "object",
       "properties": {
         "uid": {
@@ -117,7 +188,7 @@
           "type": "string",
           "minLength": 10,
           "maxLength": 10,
-          "pattern": "^JAF-[A-Z0-9]{6}$"
+          "pattern": "^SHA-[A-Z0-9]{6}$"
         },
         "username": {
           "type": "string",
@@ -135,15 +206,62 @@
       },
       "required": ["uid", "playerId", "username", "createdAt", "updatedAt"]
     },
+    "RecoveryVaultEntry": {
+      "title": "RecoveryVaultEntry",
+      "description": "Client-encrypted portable account snapshot keyed by SHA-256 hash of a high-entropy Recovery Key.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerId": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^SHA-[A-Z0-9]{6}$"
+        },
+        "verifierHash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "salt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "iv": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "ciphertext": {
+          "type": "string",
+          "maxLength": 45000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "playerId", "verifierHash", "salt", "iv", "ciphertext", "createdAt", "updatedAt"]
+    },
     "FriendRequest": {
       "title": "FriendRequest",
-      "description": "Friend request sent between two authenticated players.",
+      "description": "Friend request sent between two authenticated SHAASHBOON ID players.",
       "type": "object",
       "properties": {
         "fromUid": {
           "type": "string",
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromPlayerId": {
+          "type": "string",
+          "maxLength": 10
         },
         "fromUsername": {
           "type": "string",
@@ -159,6 +277,10 @@
           "type": "string",
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toPlayerId": {
+          "type": "string",
+          "maxLength": 10
         },
         "toUsername": {
           "type": "string",
@@ -199,6 +321,10 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "playerId": {
+          "type": "string",
+          "maxLength": 10
+        },
         "username": {
           "type": "string",
           "minLength": 2,
@@ -225,23 +351,31 @@
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserAccountSave" },
-      "description": "Private player profile and cloud save owned strictly by userId."
+      "description": "Private player profile and cloud save owned strictly by userId (Anonymous or linked Auth)."
     },
     "/users/{userId}/friends/{friendUid}": {
       "schema": { "$ref": "#/entities/FriendLink" },
       "description": "Confirmed friend links owned by userId."
     },
+    "/publicProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/PublicPlayerProfile" },
+      "description": "Non-PII public profile preview readable by signed-in players (no list enumeration)."
+    },
     "/usernames/{usernameKey}": {
       "schema": { "$ref": "#/entities/UsernameClaim" },
-      "description": "Unique username reservation keyed by normalized handle."
+      "description": "Unique display name reservation keyed by normalized handle."
     },
     "/playerIds/{playerId}": {
       "schema": { "$ref": "#/entities/PlayerIdClaim" },
-      "description": "Immutable JAF-XXXXXX Player ID lookup mapping to UID and display username (no PII)."
+      "description": "Changeable SHA-XXXXXX Player ID lookup mapping to UID and display name (no PII)."
+    },
+    "/recoveryVault/{vaultId}": {
+      "schema": { "$ref": "#/entities/RecoveryVaultEntry" },
+      "description": "Encrypted recovery snapshot keyed by SHA-256 of secret recovery code."
     },
     "/friendRequests/{requestId}": {
       "schema": { "$ref": "#/entities/FriendRequest" },
-      "description": "Incoming and outgoing friend requests between registered players."
+      "description": "Incoming and outgoing friend requests between SHAASHBOON ID players."
     }
   }
 }

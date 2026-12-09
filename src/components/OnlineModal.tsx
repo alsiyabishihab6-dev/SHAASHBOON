@@ -34,11 +34,13 @@ export interface OpenRoomInfo {
 interface OnlineModalProps {
   isSignedIn: boolean;
   userEmail: string | null;
+  playerId?: string | null;
   username: string | null;
   accountAvatarId?: string;
   authBusy: boolean;
   authError: string | null;
   onSignInGoogle: () => Promise<void>;
+  onBootstrapSession?: () => Promise<void>;
   onSaveUsername: (username: string) => Promise<void>;
   onSelectAccountAvatar?: (avatarId: string) => void;
   onSignOut: () => Promise<void>;
@@ -99,15 +101,14 @@ const MODE_LABELS: Record<OnlineGameMode, { title: string; subtitle: string; bad
 
 export const OnlineModal: React.FC<OnlineModalProps> = ({
   isSignedIn,
-  userEmail,
+  playerId,
   username,
   accountAvatarId = 'mc_flame_hood',
   authBusy,
   authError,
-  onSignInGoogle,
+  onBootstrapSession,
   onSaveUsername,
   onSelectAccountAvatar,
-  onSignOut,
   onStartOnlineBattle,
   onClose,
 }) => {
@@ -208,7 +209,7 @@ export const OnlineModal: React.FC<OnlineModalProps> = ({
               <div>
                 <div className="font-black text-xs sm:text-sm text-amber-200">وضع أوفلاين (حفظ محلي)</div>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  العب الـ 100 مرحلة كاملة بدون تسجيل — تقدمك ونجومك محفوظة تلقائياً.
+                  العب الـ 100 مرحلة كاملة بدون إنترنت — تقدمك ونجومك محفوظة تلقائياً.
                 </p>
               </div>
             </div>
@@ -216,9 +217,9 @@ export const OnlineModal: React.FC<OnlineModalProps> = ({
             <div className="bg-emerald-950/40 border border-emerald-500/40 rounded-2xl p-3 flex items-start gap-2.5">
               <Cloud className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
               <div>
-                <div className="font-black text-xs sm:text-sm text-emerald-300">مواجهات أونلاين حية</div>
+                <div className="font-black text-xs sm:text-sm text-emerald-300">مواجهات أونلاين حية عبر SHAASHBOON ID</div>
                 <p className="text-[11px] text-slate-300 mt-0.5">
-                  سجّل دخولك واختر اسم مستخدم للمطابقة التلقائية في 1v1 و 2v2 وقتال الزعماء.
+                  حسابك التلقائي جاهز فورياً للعب الجماعي والمطابقة السريعة في 1v1 و 2v2 وقتال الزعماء.
                 </p>
               </div>
             </div>
@@ -233,18 +234,20 @@ export const OnlineModal: React.FC<OnlineModalProps> = ({
           {!isSignedIn ? (
             <div className="bg-slate-950 border-2 border-sky-500/50 rounded-2xl p-6 text-center space-y-3">
               <LogIn className="w-10 h-10 text-sky-400 mx-auto" />
-              <h3 className="text-lg font-black text-white">سجل الدخول للانضمام لساحة الأونلاين</h3>
+              <h3 className="text-lg font-black text-white">تفعيل جلسة SHAASHBOON ID التلقائية</h3>
               <p className="text-xs text-slate-400 max-w-md mx-auto">
-                يُستخدم حساب Google لتأكيد اسمك وحفظ تقدمك ومكافآتك في المباريات الأونلاين.
+                يتم إنشاء حساب SHAASHBOON ID تلقائياً دون الحاجة لتسجيل دخول يدوي أو Google.
               </p>
-              <button
-                onClick={() => void onSignInGoogle()}
-                disabled={authBusy}
-                className="px-6 py-3 rounded-2xl bg-gradient-to-l from-sky-400 to-indigo-500 hover:brightness-110 text-slate-950 font-black text-sm inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
-              >
-                <LogIn className="w-4 h-4" />
-                <span>{authBusy ? 'جاري تسجيل الدخول...' : 'تسجيل الدخول بحساب Google'}</span>
-              </button>
+              {onBootstrapSession && (
+                <button
+                  onClick={() => void onBootstrapSession()}
+                  disabled={authBusy}
+                  className="px-6 py-3 rounded-2xl bg-gradient-to-l from-sky-400 to-indigo-500 hover:brightness-110 text-slate-950 font-black text-sm inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-4 h-4 ${authBusy ? 'animate-spin' : ''}`} />
+                  <span>{authBusy ? 'جاري التفعيل...' : 'تفعيل الجلسة الآن'}</span>
+                </button>
+              )}
             </div>
           ) : (
             <div className="space-y-4">
@@ -258,12 +261,12 @@ export const OnlineModal: React.FC<OnlineModalProps> = ({
                     className="rounded-xl border-2 border-emerald-400 shrink-0"
                   />
                   <div>
-                    <div className="text-[11px] text-slate-400 flex items-center gap-1">
+                    <div className="text-[11px] text-amber-300 font-mono font-black flex items-center gap-1">
                       <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>{userEmail}</span>
+                      <span>{playerId || 'SHAASHBOON ID'}</span>
                     </div>
                     <div className="text-sm font-black text-emerald-300">
-                      {username ? `اللاعب: ${username}` : 'يرجى كتابة اسم مستخدم أولاً'}
+                      {username ? `اللاعب: ${username}` : 'اختر اسمك الظاهر للمواجهات'}
                     </div>
                   </div>
                 </div>
@@ -274,7 +277,7 @@ export const OnlineModal: React.FC<OnlineModalProps> = ({
                     maxLength={24}
                     value={draftName}
                     onChange={(e) => setDraftName(e.target.value)}
-                    placeholder="اكتب اسم المستخدم..."
+                    placeholder="اكتب اسمك الظاهر..."
                     className="bg-slate-900 border border-slate-600 focus:border-amber-400 rounded-xl px-3 py-1.5 text-sm text-white outline-none w-40 sm:w-44"
                   />
                   <button
@@ -283,13 +286,6 @@ export const OnlineModal: React.FC<OnlineModalProps> = ({
                     className="px-3.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs cursor-pointer disabled:opacity-50"
                   >
                     {username ? 'تحديث' : 'حفظ'}
-                  </button>
-                  <button
-                    onClick={() => void onSignOut()}
-                    className="p-2 rounded-xl bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white cursor-pointer"
-                    title="تسجيل الخروج"
-                  >
-                    <LogOut className="w-4 h-4" />
                   </button>
                 </div>
               </div>

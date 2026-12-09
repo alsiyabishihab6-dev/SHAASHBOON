@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getSharedProceduralPbrMaps } from '../systems/graphicsConfig';
 import {
   CHAINS_BIOMES,
   ChainsCheckpointDef,
@@ -211,7 +212,8 @@ export interface ChainsWorldSceneBuild {
 export function buildChainsWorldScene(
   layout: ChainsWorldLayout,
   texSize: number,
-  maxChainsCount = 4
+  maxChainsCount = 4,
+  anisotropy = 4
 ): ChainsWorldSceneBuild {
   const root = new THREE.Group();
   const disposableGeos: THREE.BufferGeometry[] = [];
@@ -235,13 +237,18 @@ export function buildChainsWorldScene(
     asphalt: { base: '#272a30', accent: '#4b5563', rough: 0.92, metal: 0.08 },
   };
 
+  const pbrMaps = getSharedProceduralPbrMaps();
   const materialCache = new Map<ChainsPlatformMaterial, THREE.MeshStandardMaterial>();
   (Object.keys(matSpecs) as ChainsPlatformMaterial[]).forEach((key) => {
     const sp = matSpecs[key];
     const tex = createTileTexture(sp.base, sp.accent, key, texSize);
+    tex.anisotropy = Math.max(1, anisotropy);
     disposableTex.push(tex);
     const mat = new THREE.MeshStandardMaterial({
       map: tex,
+      bumpMap: pbrMaps.bumpMap,
+      bumpScale: key === 'cloud' || key === 'bounce' ? 0.015 : 0.04,
+      roughnessMap: pbrMaps.roughnessMap,
       roughness: sp.rough,
       metalness: sp.metal,
       ...(sp.emissive ? { emissive: sp.emissive, emissiveIntensity: sp.emissiveInt } : {}),

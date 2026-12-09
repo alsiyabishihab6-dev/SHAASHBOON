@@ -8,6 +8,7 @@ import {
   RobloxRig3D,
 } from '../fps3d/robloxRig3d';
 import { gamepadManager } from '../input/gamepadManager';
+import { getGraphicsPreset } from '../systems/graphicsConfig';
 import {
   CharacterAnimState,
   CharacterDef,
@@ -159,13 +160,14 @@ export class OnlineBoss25DScene implements AssetTracker25D {
     this.camera.position.set(pxTo3dX(ARENA_W / 2), pxTo3dY(ARENA_FLOOR_Y - 190), 21.5);
     this.camera.lookAt(pxTo3dX(ARENA_W / 2), pxTo3dY(ARENA_FLOOR_Y - 165), 0);
 
+    const preset = getGraphicsPreset(opts.settings.graphicsQuality, opts.isSoftwareGl);
     if (!opts.isSoftwareGl) {
       try {
         this.pmrem = new THREE.PMREMGenerator(opts.renderer);
         const env = new RoomEnvironment();
         this.envRT = this.pmrem.fromScene(env, 0.04);
         this.scene.environment = this.envRT.texture;
-        this.scene.environmentIntensity = 0.65;
+        this.scene.environmentIntensity = 0.65 * preset.envIntensity;
         env.dispose();
       } catch {
         // fallback lighting
@@ -175,7 +177,11 @@ export class OnlineBoss25DScene implements AssetTracker25D {
     this.scene.add(new THREE.HemisphereLight(0xf8fafc, this.theme.soilDark, 1.0));
     const sun = new THREE.DirectionalLight(0xfffbeb, 1.85);
     sun.position.set(14, 16, 16);
-    if (opts.renderer.shadowMap.enabled) sun.castShadow = true;
+    if (opts.renderer.shadowMap.enabled && preset.shadowEnabled) {
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(preset.shadowMapSize, preset.shadowMapSize);
+      sun.shadow.bias = -0.0005;
+    }
     this.scene.add(sun);
 
     this.buildArena();

@@ -232,6 +232,11 @@ export function loadSaveData(): SaveData {
     const safeSelected = validIds.has(migratedSelected) ? migratedSelected : 'mc_flame_hood';
     const migratedAvatar = migrateCharId(parsed.accountAvatarId ?? safeSelected);
     const safeAvatar = validIds.has(migratedAvatar) ? migratedAvatar : safeSelected;
+    const rawGraphics = parsed.settings?.graphicsQuality;
+    const normalizedGraphics =
+      rawGraphics === 'low' || rawGraphics === 'medium' || rawGraphics === 'high'
+        ? rawGraphics
+        : 'high';
 
     return {
       ...base,
@@ -248,12 +253,31 @@ export function loadSaveData(): SaveData {
       settings: {
         ...DEFAULT_SETTINGS,
         ...(parsed.settings ?? {}),
+        graphicsQuality: normalizedGraphics,
         touchLayout: {
           ...DEFAULT_SETTINGS.touchLayout!,
           ...(parsed.settings?.touchLayout ?? {}),
         },
         psBindings: normalizePsBindings(parsed.settings?.psBindings),
       },
+      shaashboonAccount: parsed.shaashboonAccount
+        ? {
+            uid: String(parsed.shaashboonAccount.uid ?? ''),
+            playerId: String(parsed.shaashboonAccount.playerId ?? ''),
+            displayName: String(
+              parsed.shaashboonAccount.displayName ??
+                parsed.googleProfile?.playerName ??
+                'لاعب شعشبون'
+            ),
+            avatarId: migrateCharId(parsed.shaashboonAccount.avatarId ?? safeAvatar),
+            createdAtIso: String(
+              parsed.shaashboonAccount.createdAtIso ?? new Date().toISOString()
+            ),
+            onboardingCompleted: Boolean(parsed.shaashboonAccount.onboardingCompleted),
+            recoveryLinked: Boolean(parsed.shaashboonAccount.recoveryLinked),
+            friendsCount: Math.max(0, Number(parsed.shaashboonAccount.friendsCount ?? 0)),
+          }
+        : undefined,
       googleProfile: {
         ...base.googleProfile,
         ...(parsed.googleProfile ?? {}),

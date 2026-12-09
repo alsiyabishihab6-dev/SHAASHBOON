@@ -7,8 +7,10 @@ import {
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
+  linkWithPopup,
   onAuthStateChanged,
   setPersistence,
+  signInAnonymously,
   signInWithCredential,
   signInWithPopup,
   signOut,
@@ -33,7 +35,12 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../../../firebase-applet-config.json';
-import { FpsFriendEntry, FpsFriendRequest, SaveData } from '../types';
+import {
+  FpsFriendEntry,
+  FpsFriendRequest,
+  PublicPlayerPreview,
+  SaveData,
+} from '../types';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -41,6 +48,8 @@ export const auth = getAuth(app);
 void setPersistence(auth, browserLocalPersistence).catch(() => {});
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export const SHA_PLAYER_ID_REGEX = /^SHA-[A-Z0-9]{6}$/;
 
 export enum OperationType {
   CREATE = 'create',
@@ -112,7 +121,6 @@ export interface CloudUserAccount {
   uid: string;
   username: string;
   playerId?: string;
-  email?: string;
   coins: number;
   highestUnlockedLevel: number;
   selectedCharacterId: string;
@@ -121,16 +129,37 @@ export interface CloudUserAccount {
   totalEnemiesDefeated: number;
   totalBossesDefeated: number;
   totalSecretsFound: number;
+  friendsCount?: number;
+  recoveryLinked?: boolean;
+  activeRecoveryVaultId?: string;
+  lastFriendReqAt?: Timestamp;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
 
 const PLAYER_ID_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
+export function normalizePlayerIdInput(raw: string): string {
+  let clean = raw.trim().toUpperCase();
+  if (clean.startsWith('SHAASHBOON_ADD:')) {
+    clean = clean.slice('SHAASHBOON_ADD:'.length).trim();
+  }
+  if (clean.startsWith('JAFARITO_ADD:')) {
+    clean = clean.slice('JAFARITO_ADD:'.length).trim();
+  }
+  if (clean.startsWith('@')) {
+    clean = clean.slice(1).trim();
+  }
+  if (!clean.startsWith('SHA-') && /^[A-Z0-9]{6}$/.test(clean)) {
+    clean = `SHA-${clean}`;
+  }
+  return clean;
+}
+
 export function generateDeterministicPlayerId(uid: string, salt = 0): string {
   let h1 = 0x811c9dc5 ^ salt;
   let h2 = 0x9e3779b9 + salt * 131;
-  const seed = `${uid}#${salt}#SXF4`;
+  const seed = `${uid}#${salt}#SHA_ECO`;
   for (let i = 0; i < seed.length; i++) {
     const ch = seed.charCodeAt(i);
     h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
@@ -143,11 +172,11 @@ export function generateDeterministicPlayerId(uid: string, salt = 0): string {
     code += PLAYER_ID_ALPHABET[Number(comb % base)];
     comb /= base;
   }
-  return `JAF-${code}`;
+  return `SHA-${code}`;
 }
 
-async function findAvailablePlayerId(uid: string): Promise<string> {
-  for (let salt = 0; salt < 12; salt++) {
+export async function findAvailablePlayerId(uid: string): Promise<string> {
+  for (let salt = 0; salt < 16; salt++) {
     const candidate = generateDeterministicPlayerId(uid, salt);
     const snap = await getDoc(doc(db, 'playerIds', candidate));
     if (!snap.exists() || snap.data()?.uid === uid) {
@@ -157,14 +186,71 @@ async function findAvailablePlayerId(uid: string): Promise<string> {
   return generateDeterministicPlayerId(`${uid}_${Date.now()}`, 99);
 }
 
+export async function checkPlayerIdAvailability(
+  candidatePid: string,
+  myUid?: string | null
+): Promise<{ valid: boolean; available: boolean; normalized: string; reasonAr?: string }> {
+  const normalized = normalizePlayerIdInput(candidatePid);
+  if (!SHA_PLAYER_ID_REGEX.test(normalized)) {
+    return {
+      valid: false,
+      available: false,
+      normalized,
+      reasonAr: 'المعرّف يجب أن يكون بصيغة SHA-XXXXXX باستخدام أحرف إنجليزية كبيرة وأرقام فقط (6 خانات).',
+    };
+  }
+  try {
+    const snap = await getDoc(doc(db, 'playerIds', normalized));
+    if (!snap.exists() || (myUid && snap.data()?.uid === myUid)) {
+      return { valid: true, available: true, normalized };
+    }
+    return {
+      valid: true,
+      available: false,
+      normalized,
+      reasonAr: 'هذا المعرّف مستخدم بالفعل من لاعب آخر، اختر معرّفاً آخر.',
+    };
+  } catch {
+    return {
+      valid: true,
+      available: false,
+      normalized,
+      reasonAr: 'تعذر التحقق من توفر المعرّف الآن، تأكد من الاتصال بالإنترنت.',
+    };
+  }
+}
+
+export async function ensureShaashboonSession(): Promise<User> {
+  if (auth.currentUser) {
+    return auth.currentUser;
+  }
+  try {
+    const cred = await signInAnonymously(auth);
+    return cred.user;
+  } catch (err) {
+    const code = (err as { code?: string })?.code ?? '';
+    if (
+      code === 'auth/operation-not-allowed' ||
+      code === 'auth/admin-restricted-operation'
+    ) {
+      throw new Error(
+        'خدمة المصادقة المجهولة (Anonymous Auth) غير مفعّلة في Firebase Console للمشروع. فعّل Anonymous Sign-in من Firebase Authentication > Sign-in method.'
+      );
+    }
+    throw new Error(formatFirebaseAuthErrorAr(err));
+  }
+}
+
 export async function ensurePlayerIdClaim(user: User, username: string): Promise<string> {
-  const cleanName = username.trim().slice(0, 24) || 'الناجي';
+  const cleanName = username.trim().slice(0, 24) || 'لاعب شعشبون';
   const userRef = doc(db, 'users', user.uid);
   const userPath = `users/${user.uid}`;
   try {
     const userSnap = await getDoc(userRef);
-    const existingPid = userSnap.exists() ? (userSnap.data()?.playerId as string | undefined) : undefined;
-    if (existingPid && /^JAF-[A-Z0-9]{6}$/.test(existingPid)) {
+    const existingPid = userSnap.exists()
+      ? (userSnap.data()?.playerId as string | undefined)
+      : undefined;
+    if (existingPid && SHA_PLAYER_ID_REGEX.test(existingPid)) {
       const pidRef = doc(db, 'playerIds', existingPid);
       const pidSnap = await getDoc(pidRef);
       if (!pidSnap.exists()) {
@@ -210,13 +296,95 @@ export async function ensurePlayerIdClaim(user: User, username: string): Promise
   }
 }
 
+export async function changePublicPlayerId(
+  user: User,
+  candidatePid: string,
+  displayName: string
+): Promise<string> {
+  const check = await checkPlayerIdAvailability(candidatePid, user.uid);
+  if (!check.valid || !check.available) {
+    throw new Error(check.reasonAr || 'المعرّف غير صالح أو محجوز.');
+  }
+  const newPid = check.normalized;
+  const cleanName = displayName.trim().slice(0, 24) || 'لاعب شعشبون';
+  const userRef = doc(db, 'users', user.uid);
+  const profileRef = doc(db, 'publicProfiles', user.uid);
+  const newPidRef = doc(db, 'playerIds', newPid);
+
+  try {
+    const userSnap = await getDoc(userRef);
+    const prevPid = userSnap.exists()
+      ? (userSnap.data()?.playerId as string | undefined)
+      : undefined;
+
+    if (prevPid === newPid) {
+      const pidSnap = await getDoc(newPidRef);
+      if (!pidSnap.exists()) {
+        await setDoc(newPidRef, {
+          uid: user.uid,
+          playerId: newPid,
+          username: cleanName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return newPid;
+    }
+
+    const batch = writeBatch(db);
+    if (prevPid && SHA_PLAYER_ID_REGEX.test(prevPid)) {
+      const prevPidRef = doc(db, 'playerIds', prevPid);
+      const prevSnap = await getDoc(prevPidRef);
+      if (prevSnap.exists() && prevSnap.data()?.uid === user.uid) {
+        batch.delete(prevPidRef);
+      }
+    }
+
+    const newSnap = await getDoc(newPidRef);
+    if (!newSnap.exists()) {
+      batch.set(newPidRef, {
+        uid: user.uid,
+        playerId: newPid,
+        username: cleanName,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else if (newSnap.data()?.uid === user.uid) {
+      batch.update(newPidRef, {
+        username: cleanName,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (userSnap.exists()) {
+      batch.update(userRef, {
+        playerId: newPid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const profileSnap = await getDoc(profileRef);
+    if (profileSnap.exists()) {
+      batch.update(profileRef, {
+        playerId: newPid,
+        displayName: cleanName,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+    return newPid;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `playerIds/${newPid}`);
+  }
+}
+
 export function normalizeUsernameKey(username: string): string {
   const trimmed = username.trim().toLowerCase();
   const ascii = trimmed.replace(/[^a-z0-9_\-]/g, '');
   if (ascii.length >= 2 && ascii.length <= 64) {
     return `u_${ascii}`;
   }
-  // Safe deterministic hex key for Arabic/Unicode usernames matching ^[a-zA-Z0-9_\-]+$
   let hex = 'uh_';
   for (let i = 0; i < trimmed.length && hex.length < 110; i++) {
     hex += trimmed.charCodeAt(i).toString(16);
@@ -224,7 +392,7 @@ export function normalizeUsernameKey(username: string): string {
   return hex;
 }
 
-export type AuthReturnTarget = 'online' | 'harb' | 'chains_friends' | 'menu';
+export type AuthReturnTarget = 'online' | 'harb' | 'chains_friends' | 'menu' | 'profile';
 
 const PENDING_AUTH_TARGET_KEY = 'shaashboon_pending_auth_target';
 const WEB_REDIR_PENDING_KEY = 'shaashboon_web_redirect_pending';
@@ -269,7 +437,13 @@ export function consumeAuthReturnTarget(): AuthReturnTarget | null {
   try {
     const raw = sessionStorage.getItem(PENDING_AUTH_TARGET_KEY);
     sessionStorage.removeItem(PENDING_AUTH_TARGET_KEY);
-    if (raw === 'online' || raw === 'harb' || raw === 'chains_friends' || raw === 'menu') {
+    if (
+      raw === 'online' ||
+      raw === 'harb' ||
+      raw === 'chains_friends' ||
+      raw === 'menu' ||
+      raw === 'profile'
+    ) {
       return raw;
     }
     return null;
@@ -290,6 +464,9 @@ export function formatFirebaseAuthErrorAr(err: unknown): string {
   if (msg.includes('popup-blocked')) {
     return 'المتصفح حجب نافذة Google، يرجى السماح بالنوافذ المنبثقة أو المحاولة مرة أخرى.';
   }
+  if (msg.includes('operation-not-allowed') || msg.includes('Anonymous')) {
+    return 'يجب تفعيل Anonymous Authentication من إعدادات Firebase Authentication لإتمام إنشاء الحساب التلقائي.';
+  }
   if (
     msg.includes('unauthorized-domain') ||
     msg.includes('operation-not-supported') ||
@@ -297,11 +474,11 @@ export function formatFirebaseAuthErrorAr(err: unknown): string {
     msg.includes('requested action is invalid')
   ) {
     return Capacitor.isNativePlatform()
-      ? 'تعذر إكمال تسجيل الدخول عبر متصفح الهاتف، تحقق من اتصال الخادم والمحاولة مجدداً.'
-      : 'هذا النطاق (مثل localhost) غير مضاف في Authorized Domains داخل Firebase Console. افتح اللعبة عبر رابط الخادم المعتمد أو أضف النطاق.';
+      ? 'تعذر إكمال الربط عبر متصفح الهاتف، تحقق من اتصال الخادم والمحاولة مجدداً.'
+      : 'هذا النطاق غير مضاف في Authorized Domains داخل Firebase Console.';
   }
   if (msg.includes('network-request-failed') || msg.includes('Failed to fetch')) {
-    return 'تعذر الاتصال بخدمة Google، تحقق من اتصال الإنترنت.';
+    return 'تعذر الاتصال بخدمة المصادقة، تحقق من اتصال الإنترنت.';
   }
   return msg;
 }
@@ -349,7 +526,7 @@ async function signInNativeCapacitorGoogle(returnTarget: AuthReturnTarget): Prom
     body: JSON.stringify({ returnTarget }),
   });
   if (!startRes.ok) {
-    throw new Error('تعذر بدء جلسة تسجيل الدخول عبر الخادم، تأكد من تحديث الخادم واتصال الإنترنت.');
+    throw new Error('تعذر بدء جلسة الربط عبر الخادم، تأكد من تحديث الخادم واتصال الإنترنت.');
   }
 
   const startData = (await startRes.json()) as {
@@ -399,7 +576,7 @@ async function signInNativeCapacitorGoogle(returnTarget: AuthReturnTarget): Prom
           }),
         });
         if (!res.ok) {
-          if (fromBrowserFinished) failWith('تعذر التحقق من جلسة تسجيل الدخول.');
+          if (fromBrowserFinished) failWith('تعذر التحقق من جلسة المصادقة.');
           return;
         }
         const data = (await res.json()) as {
@@ -423,15 +600,15 @@ async function signInNativeCapacitorGoogle(returnTarget: AuthReturnTarget): Prom
           return;
         }
         if (data.status === 'error' || data.status === 'expired') {
-          failWith(data.error ? formatFirebaseAuthErrorAr(data.error) : 'انتهت صلاحية جلسة تسجيل الدخول، حاول مجدداً.');
+          failWith(data.error ? formatFirebaseAuthErrorAr(data.error) : 'انتهت صلاحية الجلسة، حاول مجدداً.');
           return;
         }
         if (fromBrowserFinished && data.status === 'pending') {
-          failWith('تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية.');
+          failWith('تم إغلاق النافذة قبل إتمام العملية.');
         }
       } catch {
         if (fromBrowserFinished) {
-          failWith('تعذر الاتصال بالخادم لإتمام تسجيل الدخول.');
+          failWith('تعذر الاتصال بالخادم لإتمام الربط.');
         }
       } finally {
         claiming = false;
@@ -468,7 +645,7 @@ async function signInNativeCapacitorGoogle(returnTarget: AuthReturnTarget): Prom
         }, 1200);
 
         timeoutTimer = window.setTimeout(() => {
-          failWith('انتهت مهلة تسجيل الدخول عبر Google، يرجى المحاولة مرة أخرى.');
+          failWith('انتهت مهلة العملية، يرجى المحاولة مرة أخرى.');
         }, 180_000);
 
         await Browser.open({
@@ -476,7 +653,7 @@ async function signInNativeCapacitorGoogle(returnTarget: AuthReturnTarget): Prom
           presentationStyle: 'popover',
         });
       } catch {
-        failWith('تعذر فتح متصفح تسجيل الدخول عبر Google.');
+        failWith('تعذر فتح متصفح الربط عبر Google.');
       }
     })();
   });
@@ -490,7 +667,7 @@ async function signInSameOriginGoogleOAuth(returnTarget: AuthReturnTarget): Prom
   const host = window.location.hostname;
   if (window.location.protocol !== 'https:' || host === 'localhost' || host === '127.0.0.1') {
     throw new Error(
-      'تسجيل دخول Google على localhost يتطلب إضافته في Firebase Authorized Domains أو فتح اللعبة من رابط الخادم المعتمد.'
+      'ربط Google على localhost يتطلب إضافته في Firebase Authorized Domains أو فتح اللعبة من رابط الخادم المعتمد.'
     );
   }
 
@@ -568,11 +745,11 @@ async function signInSameOriginGoogleOAuth(returnTarget: AuthReturnTarget): Prom
         // Ignore
       }
       if (data.error || !data.idToken) {
-        reject(new Error('تم إلغاء تسجيل الدخول عبر Google.'));
+        reject(new Error('تم إلغاء الربط عبر Google.'));
         return;
       }
       if (decodeGoogleJwtNonce(data.idToken) !== nonce) {
-        reject(new Error('تعذر التحقق من أمان رمز تسجيل الدخول.'));
+        reject(new Error('تعذر التحقق من أمان رمز الجلسة.'));
         return;
       }
       try {
@@ -631,7 +808,7 @@ async function signInSameOriginGoogleOAuth(returnTarget: AuthReturnTarget): Prom
           if (!settled) {
             settled = true;
             cleanup();
-            reject(new Error('تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية.'));
+            reject(new Error('تم إغلاق النافذة قبل إتمام العملية.'));
           }
         }, 700);
       }
@@ -639,17 +816,29 @@ async function signInSameOriginGoogleOAuth(returnTarget: AuthReturnTarget): Prom
   });
 }
 
-export async function signInWithGooglePopup(returnTarget: AuthReturnTarget = 'online'): Promise<User> {
+/**
+ * Purely optional Google linking/sign-in used ONLY if the user chooses optional Google backup in Profile.
+ * Normal gameplay, Online Play, and Friends work immediately via Firebase Anonymous Auth.
+ */
+export async function signInWithGooglePopup(returnTarget: AuthReturnTarget = 'profile'): Promise<User> {
   if (Capacitor.isNativePlatform()) {
     return signInNativeCapacitorGoogle(returnTarget);
   }
 
   try {
+    if (auth.currentUser?.isAnonymous) {
+      const linked = await linkWithPopup(auth.currentUser, googleProvider);
+      return linked.user;
+    }
     const result = await signInWithPopup(auth, googleProvider);
     return result.user;
   } catch (err) {
     const code = (err as { code?: string })?.code ?? '';
     const msg = err instanceof Error ? err.message : String(err);
+    if (code === 'auth/credential-already-in-use') {
+      const result = await signInWithPopup(auth, googleProvider);
+      return result.user;
+    }
     if (code === 'auth/popup-closed-by-user') {
       throw new Error(formatFirebaseAuthErrorAr(err));
     }
@@ -694,11 +883,12 @@ export async function fetchCloudAccount(uid: string): Promise<CloudUserAccount |
 export async function registerOrUpdateUsernameAndSave(
   user: User,
   username: string,
-  localSave: SaveData
+  localSave: SaveData,
+  preferredPlayerId?: string
 ): Promise<CloudUserAccount> {
-  const cleanName = username.trim().slice(0, 24);
+  const cleanName = username.trim().slice(0, 24) || 'لاعب شعشبون';
   if (cleanName.length < 2) {
-    throw new Error('يجب أن يتكون اسم المستخدم من حرفين على الأقل.');
+    throw new Error('يجب أن يتكون الاسم الظاهر من حرفين على الأقل.');
   }
 
   const key = normalizeUsernameKey(cleanName);
@@ -707,13 +897,13 @@ export async function registerOrUpdateUsernameAndSave(
     const existingClaim = await getDoc(doc(db, 'usernames', key));
     if (existingClaim.exists()) {
       const ownerUid = existingClaim.data()?.uid as string | undefined;
-      if (ownerUid && ownerUid !== user.uid) {
-        throw new Error('اسم المستخدم محجوز للاعب آخر، اختر اسماً مختلفاً.');
+      if (ownerUid && ownerUid === user.uid) {
+        await updateDoc(doc(db, 'usernames', key), {
+          username: cleanName,
+          updatedAt: serverTimestamp(),
+        });
       }
-      await updateDoc(doc(db, 'usernames', key), {
-        username: cleanName,
-        updatedAt: serverTimestamp(),
-      });
+      // Note: Display Name no longer blocks Anonymous accounts if shared; playerId SHA-XXXXXX is unique!
     } else {
       await setDoc(doc(db, 'usernames', key), {
         uid: user.uid,
@@ -723,97 +913,153 @@ export async function registerOrUpdateUsernameAndSave(
       });
     }
   } catch (error) {
-    if (error instanceof Error && error.message.includes('محجوز')) {
-      throw error;
-    }
-    handleFirestoreError(error, OperationType.WRITE, usernamePath);
+    console.warn('Username index optional sync:', usernamePath, error);
   }
 
   const userPath = `users/${user.uid}`;
   const boundedChars = localSave.purchasedCharacters.slice(0, 60);
   if (boundedChars.length === 0) boundedChars.push('mc_flame_hood');
-  const avatarId = (localSave.accountAvatarId || localSave.selectedCharacterId || 'mc_flame_hood').slice(0, 40);
+  const avatarId = (
+    localSave.accountAvatarId ||
+    localSave.shaashboonAccount?.avatarId ||
+    localSave.selectedCharacterId ||
+    'mc_flame_hood'
+  ).slice(0, 40);
 
   try {
-    const existingUser = await getDoc(doc(db, 'users', user.uid));
-    if (existingUser.exists()) {
-      const prev = existingUser.data() as CloudUserAccount;
+    const existingUserSnap = await getDoc(doc(db, 'users', user.uid));
+    const existingProfileSnap = await getDoc(doc(db, 'publicProfiles', user.uid));
+    let assignedPid =
+      existingUserSnap.exists() &&
+      SHA_PLAYER_ID_REGEX.test(String(existingUserSnap.data()?.playerId ?? ''))
+        ? String(existingUserSnap.data()?.playerId)
+        : '';
+
+    if (!assignedPid && preferredPlayerId) {
+      const check = await checkPlayerIdAvailability(preferredPlayerId, user.uid);
+      if (check.valid && check.available) {
+        assignedPid = check.normalized;
+      }
+    }
+    if (!assignedPid) {
+      assignedPid = await findAvailablePlayerId(user.uid);
+    }
+
+    const pidRef = doc(db, 'playerIds', assignedPid);
+    const pidSnap = await getDoc(pidRef);
+    const batch = writeBatch(db);
+
+    if (!pidSnap.exists()) {
+      batch.set(pidRef, {
+        uid: user.uid,
+        playerId: assignedPid,
+        username: cleanName,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else if (pidSnap.data()?.uid === user.uid) {
+      batch.update(pidRef, {
+        username: cleanName,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (existingUserSnap.exists()) {
+      const prev = existingUserSnap.data() as CloudUserAccount;
       const mergedChars = Array.from(
         new Set([...(prev.purchasedCharacters || []), ...boundedChars])
       ).slice(0, 60);
-      const assignedPid =
-        prev.playerId && /^JAF-[A-Z0-9]{6}$/.test(prev.playerId)
-          ? prev.playerId
-          : await findAvailablePlayerId(user.uid);
-      const nextPayload = {
+      const nextHighest = Math.min(
+        100,
+        Math.max(prev.highestUnlockedLevel ?? 1, localSave.highestUnlockedLevel)
+      );
+      const nextEnemies = Math.max(prev.totalEnemiesDefeated ?? 0, localSave.totalEnemiesDefeated);
+      const nextBosses = Math.max(prev.totalBossesDefeated ?? 0, localSave.totalBossesDefeated ?? 0);
+      const friendsCount = Math.max(
+        prev.friendsCount ?? 0,
+        localSave.shaashboonAccount?.friendsCount ?? 0
+      );
+
+      batch.update(doc(db, 'users', user.uid), {
         username: cleanName,
         playerId: assignedPid,
-        email: (user.email ?? '').slice(0, 128),
-        coins: Math.max(prev.coins ?? 0, localSave.coins),
-        highestUnlockedLevel: Math.max(prev.highestUnlockedLevel ?? 1, localSave.highestUnlockedLevel),
+        coins: Math.min(10000000, Math.max(prev.coins ?? 0, localSave.coins)),
+        highestUnlockedLevel: nextHighest,
         selectedCharacterId: localSave.selectedCharacterId.slice(0, 40),
         accountAvatarId: avatarId,
         purchasedCharacters: mergedChars,
-        totalEnemiesDefeated: Math.max(prev.totalEnemiesDefeated ?? 0, localSave.totalEnemiesDefeated),
-        totalBossesDefeated: Math.max(prev.totalBossesDefeated ?? 0, localSave.totalBossesDefeated ?? 0),
+        totalEnemiesDefeated: nextEnemies,
+        totalBossesDefeated: nextBosses,
         totalSecretsFound: Math.max(prev.totalSecretsFound ?? 0, localSave.totalSecretsFound),
+        friendsCount,
+        recoveryLinked: Boolean(prev.recoveryLinked || localSave.shaashboonAccount?.recoveryLinked),
+        updatedAt: serverTimestamp(),
+      });
+
+      const profilePayload = {
+        uid: user.uid,
+        playerId: assignedPid,
+        displayName: cleanName,
+        avatarId,
+        friendsCount,
+        highestUnlockedLevel: nextHighest,
+        totalEnemiesDefeated: nextEnemies,
+        totalBossesDefeated: nextBosses,
         updatedAt: serverTimestamp(),
       };
-      const pidRef = doc(db, 'playerIds', assignedPid);
-      const pidSnap = await getDoc(pidRef);
-      const batch = writeBatch(db);
-      if (!pidSnap.exists()) {
-        batch.set(pidRef, {
-          uid: user.uid,
-          playerId: assignedPid,
-          username: cleanName,
+      if (existingProfileSnap.exists()) {
+        batch.update(doc(db, 'publicProfiles', user.uid), profilePayload);
+      } else {
+        batch.set(doc(db, 'publicProfiles', user.uid), {
+          ...profilePayload,
           createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } else if (pidSnap.data()?.uid === user.uid) {
-        batch.update(pidRef, {
-          username: cleanName,
-          updatedAt: serverTimestamp(),
         });
       }
-      batch.update(doc(db, 'users', user.uid), nextPayload);
-      await batch.commit();
-      const refreshed = await getDoc(doc(db, 'users', user.uid));
-      return refreshed.data() as CloudUserAccount;
     } else {
-      const assignedPid = await findAvailablePlayerId(user.uid);
-      const pidRef = doc(db, 'playerIds', assignedPid);
-      const pidSnap = await getDoc(pidRef);
-      const batch = writeBatch(db);
-      if (!pidSnap.exists()) {
-        batch.set(pidRef, {
-          uid: user.uid,
-          playerId: assignedPid,
-          username: cleanName,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
+      const nextHighest = Math.min(100, Math.max(1, localSave.highestUnlockedLevel));
+      const friendsCount = Math.max(0, localSave.shaashboonAccount?.friendsCount ?? 0);
       batch.set(doc(db, 'users', user.uid), {
         uid: user.uid,
         username: cleanName,
         playerId: assignedPid,
-        email: (user.email ?? '').slice(0, 128),
         coins: Math.min(10000000, Math.max(0, localSave.coins)),
-        highestUnlockedLevel: Math.min(100, Math.max(1, localSave.highestUnlockedLevel)),
+        highestUnlockedLevel: nextHighest,
         selectedCharacterId: localSave.selectedCharacterId.slice(0, 40),
         accountAvatarId: avatarId,
         purchasedCharacters: boundedChars,
         totalEnemiesDefeated: Math.max(0, localSave.totalEnemiesDefeated),
         totalBossesDefeated: Math.max(0, localSave.totalBossesDefeated ?? 0),
         totalSecretsFound: Math.max(0, localSave.totalSecretsFound),
+        friendsCount,
+        recoveryLinked: Boolean(localSave.shaashboonAccount?.recoveryLinked),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      await batch.commit();
-      const created = await getDoc(doc(db, 'users', user.uid));
-      return created.data() as CloudUserAccount;
+
+      const profilePayload = {
+        uid: user.uid,
+        playerId: assignedPid,
+        displayName: cleanName,
+        avatarId,
+        friendsCount,
+        highestUnlockedLevel: nextHighest,
+        totalEnemiesDefeated: Math.max(0, localSave.totalEnemiesDefeated),
+        totalBossesDefeated: Math.max(0, localSave.totalBossesDefeated ?? 0),
+        updatedAt: serverTimestamp(),
+      };
+      if (existingProfileSnap.exists()) {
+        batch.update(doc(db, 'publicProfiles', user.uid), profilePayload);
+      } else {
+        batch.set(doc(db, 'publicProfiles', user.uid), {
+          ...profilePayload,
+          createdAt: serverTimestamp(),
+        });
+      }
     }
+
+    await batch.commit();
+    const refreshed = await getDoc(doc(db, 'users', user.uid));
+    return refreshed.data() as CloudUserAccount;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, userPath);
   }
@@ -825,15 +1071,31 @@ export async function syncCloudProgress(
   localSave: SaveData
 ): Promise<void> {
   const userPath = `users/${user.uid}`;
+  const cleanName = username.trim().slice(0, 24) || 'لاعب شعشبون';
   const boundedChars = localSave.purchasedCharacters.slice(0, 60);
   if (boundedChars.length === 0) boundedChars.push('mc_flame_hood');
-  const avatarId = (localSave.accountAvatarId || localSave.selectedCharacterId || 'mc_flame_hood').slice(0, 40);
+  const avatarId = (
+    localSave.accountAvatarId ||
+    localSave.shaashboonAccount?.avatarId ||
+    localSave.selectedCharacterId ||
+    'mc_flame_hood'
+  ).slice(0, 40);
   try {
     const existingUser = await getDoc(doc(db, 'users', user.uid));
     if (!existingUser.exists()) return;
-    await updateDoc(doc(db, 'users', user.uid), {
-      username: username.trim().slice(0, 24),
-      email: (user.email ?? '').slice(0, 128),
+    const prev = existingUser.data() as CloudUserAccount;
+    const pid =
+      prev.playerId && SHA_PLAYER_ID_REGEX.test(prev.playerId)
+        ? prev.playerId
+        : localSave.shaashboonAccount?.playerId || (await findAvailablePlayerId(user.uid));
+    const friendsCount = Math.max(
+      prev.friendsCount ?? 0,
+      localSave.shaashboonAccount?.friendsCount ?? 0
+    );
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', user.uid), {
+      username: cleanName,
       coins: Math.min(10000000, Math.max(0, localSave.coins)),
       highestUnlockedLevel: Math.min(100, Math.max(1, localSave.highestUnlockedLevel)),
       selectedCharacterId: localSave.selectedCharacterId.slice(0, 40),
@@ -842,10 +1104,54 @@ export async function syncCloudProgress(
       totalEnemiesDefeated: Math.max(0, localSave.totalEnemiesDefeated),
       totalBossesDefeated: Math.max(0, localSave.totalBossesDefeated ?? 0),
       totalSecretsFound: Math.max(0, localSave.totalSecretsFound),
+      friendsCount,
       updatedAt: serverTimestamp(),
     });
+
+    const profileRef = doc(db, 'publicProfiles', user.uid);
+    const profileSnap = await getDoc(profileRef);
+    const profileData = {
+      uid: user.uid,
+      playerId: pid,
+      displayName: cleanName,
+      avatarId,
+      friendsCount,
+      highestUnlockedLevel: Math.min(100, Math.max(1, localSave.highestUnlockedLevel)),
+      totalEnemiesDefeated: Math.max(0, localSave.totalEnemiesDefeated),
+      totalBossesDefeated: Math.max(0, localSave.totalBossesDefeated ?? 0),
+      updatedAt: serverTimestamp(),
+    };
+    if (profileSnap.exists()) {
+      batch.update(profileRef, profileData);
+    } else {
+      batch.set(profileRef, { ...profileData, createdAt: serverTimestamp() });
+    }
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+}
+
+export async function syncOwnFriendsCount(uid: string, friendsCount: number): Promise<void> {
+  const safeCount = Math.min(500, Math.max(0, Math.floor(friendsCount)));
+  try {
+    const userSnap = await getDoc(doc(db, 'users', uid));
+    if (!userSnap.exists()) return;
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', uid), {
+      friendsCount: safeCount,
+      updatedAt: serverTimestamp(),
+    });
+    const profSnap = await getDoc(doc(db, 'publicProfiles', uid));
+    if (profSnap.exists()) {
+      batch.update(doc(db, 'publicProfiles', uid), {
+        friendsCount: safeCount,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch {
+    // Non-fatal counter sync
   }
 }
 
@@ -869,13 +1175,8 @@ export async function lookupRegisteredPlayerByUsername(
 export async function lookupPlayerByIdOrUsername(
   queryInput: string
 ): Promise<{ uid: string; username: string; playerId?: string } | null> {
-  let clean = queryInput.trim();
-  if (clean.startsWith('JAFARITO_ADD:')) {
-    clean = clean.slice('JAFARITO_ADD:'.length).trim();
-  }
-  if (clean.startsWith('@')) clean = clean.slice(1).trim();
-  const upperPid = clean.toUpperCase();
-  if (/^JAF-[A-Z0-9]{6}$/.test(upperPid)) {
+  const upperPid = normalizePlayerIdInput(queryInput);
+  if (SHA_PLAYER_ID_REGEX.test(upperPid) || /^JAF-[A-Z0-9]{6}$/.test(upperPid)) {
     try {
       const snap = await getDoc(doc(db, 'playerIds', upperPid));
       if (!snap.exists()) return null;
@@ -886,7 +1187,47 @@ export async function lookupPlayerByIdOrUsername(
       return null;
     }
   }
-  return lookupRegisteredPlayerByUsername(clean);
+  return lookupRegisteredPlayerByUsername(queryInput.trim());
+}
+
+/**
+ * Look up a player by SHA-XXXXXX ID or display name and return full public profile preview card data.
+ */
+export async function lookupPublicPlayerPreview(
+  queryInput: string
+): Promise<PublicPlayerPreview | null> {
+  const base = await lookupPlayerByIdOrUsername(queryInput);
+  if (!base) return null;
+  try {
+    const profSnap = await getDoc(doc(db, 'publicProfiles', base.uid));
+    if (profSnap.exists()) {
+      const p = profSnap.data();
+      const createdDate = p.createdAt?.toDate?.();
+      return {
+        uid: String(p.uid ?? base.uid),
+        playerId: String(p.playerId ?? base.playerId ?? 'SHA-000000'),
+        displayName: String(p.displayName ?? base.username),
+        avatarId: String(p.avatarId ?? 'mc_flame_hood'),
+        friendsCount: Number(p.friendsCount ?? 0),
+        highestUnlockedLevel: Number(p.highestUnlockedLevel ?? 1),
+        totalEnemiesDefeated: Number(p.totalEnemiesDefeated ?? 0),
+        totalBossesDefeated: Number(p.totalBossesDefeated ?? 0),
+        createdAtIso: createdDate ? createdDate.toISOString() : undefined,
+      };
+    }
+  } catch {
+    // Fallback to minimal profile info if publicProfile isn't created yet
+  }
+  return {
+    uid: base.uid,
+    playerId: base.playerId || 'SHA-LEGACY',
+    displayName: base.username,
+    avatarId: 'mc_flame_hood',
+    friendsCount: 0,
+    highestUnlockedLevel: 1,
+    totalEnemiesDefeated: 0,
+    totalBossesDefeated: 0,
+  };
 }
 
 export interface FriendWithAvatar extends FpsFriendEntry {
@@ -897,15 +1238,16 @@ export async function sendFriendRequest(
   user: User,
   fromUsername: string,
   fromCharacterId: string,
-  targetUsernameOrId: string
-): Promise<{ toUid: string; toUsername: string }> {
+  targetUsernameOrId: string,
+  fromPlayerId?: string
+): Promise<{ toUid: string; toUsername: string; toPlayerId?: string }> {
   const cleanFrom = fromUsername.trim().slice(0, 24);
   if (cleanFrom.length < 2) {
-    throw new Error('قم بتسجيل اسمك أولاً قبل إرسال طلبات الصداقة.');
+    throw new Error('قم بإعداد اسمك الظاهر أولاً قبل إرسال طلبات الصداقة.');
   }
-  const target = await lookupPlayerByIdOrUsername(targetUsernameOrId);
+  const target = await lookupPublicPlayerPreview(targetUsernameOrId);
   if (!target) {
-    throw new Error('لم يتم العثور على لاعب مسجل بهذا الاسم أو المعرّف.');
+    throw new Error('لم يتم العثور على لاعب مسجل بهذا المعرّف (SHA-XXXXXX) أو الاسم.');
   }
   if (target.uid === user.uid) {
     throw new Error('لا يمكنك إضافة نفسك كصديق.');
@@ -913,7 +1255,7 @@ export async function sendFriendRequest(
 
   const existingFriend = await getDoc(doc(db, 'users', user.uid, 'friends', target.uid));
   if (existingFriend.exists()) {
-    throw new Error(`${target.username} موجود بالفعل في قائمة أصدقائك!`);
+    throw new Error(`${target.displayName} موجود بالفعل في قائمة أصدقائك!`);
   }
 
   const reverseId = `${target.uid}_${user.uid}`;
@@ -921,7 +1263,7 @@ export async function sendFriendRequest(
   try {
     const reverseSnap = await getDoc(reverseRef);
     if (reverseSnap.exists() && reverseSnap.data()?.status === 'pending') {
-      throw new Error(`${target.username} أرسل لك طلباً بالفعل — اقبله من تبويب الطلبات الواردة!`);
+      throw new Error(`${target.displayName} أرسل لك طلباً بالفعل — اقبله من تبويب الطلبات الواردة!`);
     }
   } catch (err) {
     if (err instanceof Error && err.message.includes('الواردة')) throw err;
@@ -929,29 +1271,62 @@ export async function sendFriendRequest(
 
   const requestId = `${user.uid}_${target.uid}`;
   const reqRef = doc(db, 'friendRequests', requestId);
+  const myUserRef = doc(db, 'users', user.uid);
   const path = `friendRequests/${requestId}`;
   try {
+    const mySnap = await getDoc(myUserRef);
+    if (mySnap.exists()) {
+      const lastMs = mySnap.data()?.lastFriendReqAt?.toMillis?.();
+      if (typeof lastMs === 'number' && Date.now() - lastMs < 5200) {
+        const waitSec = Math.max(1, Math.ceil((5200 - (Date.now() - lastMs)) / 1000));
+        throw new Error(`انتظر ${waitSec} ثوانٍ قبل إرسال طلب صداقة جديد (حماية من الإزعاج).`);
+      }
+    }
+
     const existingReq = await getDoc(reqRef);
     if (existingReq.exists()) {
       const st = existingReq.data()?.status;
       if (st === 'pending') {
-        throw new Error(`طلب الصداقة مُرسل بالفعل إلى ${target.username}.`);
+        throw new Error(`طلب الصداقة مُرسل بالفعل إلى ${target.displayName}.`);
       }
       await deleteDoc(reqRef);
     }
-    await setDoc(reqRef, {
+
+    const payload: Record<string, unknown> = {
       fromUid: user.uid,
       fromUsername: cleanFrom,
       fromCharacterId: fromCharacterId.slice(0, 40) || 'mc_flame_hood',
       toUid: target.uid,
-      toUsername: target.username.slice(0, 24),
+      toUsername: target.displayName.slice(0, 24),
       status: 'pending',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
-    return { toUid: target.uid, toUsername: target.username };
+    };
+    const resolvedFromPid = fromPlayerId || (mySnap.exists() ? mySnap.data()?.playerId : undefined);
+    if (resolvedFromPid && SHA_PLAYER_ID_REGEX.test(String(resolvedFromPid))) {
+      payload.fromPlayerId = String(resolvedFromPid);
+    }
+    if (target.playerId && SHA_PLAYER_ID_REGEX.test(target.playerId)) {
+      payload.toPlayerId = target.playerId;
+    }
+
+    const batch = writeBatch(db);
+    if (mySnap.exists()) {
+      batch.update(myUserRef, {
+        lastFriendReqAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    batch.set(reqRef, payload);
+    await batch.commit();
+    return { toUid: target.uid, toUsername: target.displayName, toPlayerId: target.playerId };
   } catch (error) {
-    if (error instanceof Error && (error.message.includes('بالفعل') || error.message.includes('نفسك'))) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('بالفعل') ||
+        error.message.includes('نفسك') ||
+        error.message.includes('حماية من الإزعاج'))
+    ) {
       throw error;
     }
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -977,8 +1352,10 @@ export function subscribeIncomingFriendRequests(
         return {
           id: d.id,
           fromUid: String(data.fromUid ?? ''),
+          fromPlayerId: typeof data.fromPlayerId === 'string' ? data.fromPlayerId : undefined,
           fromUsername: String(data.fromUsername ?? ''),
           toUid: String(data.toUid ?? ''),
+          toPlayerId: typeof data.toPlayerId === 'string' ? data.toPlayerId : undefined,
           toUsername: String(data.toUsername ?? ''),
           status: (data.status as FpsFriendRequest['status']) || 'pending',
           createdAtMs: data.createdAt?.toMillis?.() ?? Date.now(),
@@ -1012,8 +1389,10 @@ export function subscribeOutgoingFriendRequests(
         return {
           id: d.id,
           fromUid: String(data.fromUid ?? ''),
+          fromPlayerId: typeof data.fromPlayerId === 'string' ? data.fromPlayerId : undefined,
           fromUsername: String(data.fromUsername ?? ''),
           toUid: String(data.toUid ?? ''),
+          toPlayerId: typeof data.toPlayerId === 'string' ? data.toPlayerId : undefined,
           toUsername: String(data.toUsername ?? ''),
           status: (data.status as FpsFriendRequest['status']) || 'pending',
           createdAtMs: data.createdAt?.toMillis?.() ?? Date.now(),
@@ -1032,7 +1411,8 @@ export async function respondFriendRequest(
   request: FpsFriendRequest,
   accept: boolean,
   myUsername: string,
-  myCharacterId: string
+  myCharacterId: string,
+  myPlayerId?: string
 ): Promise<void> {
   const path = `friendRequests/${request.id}`;
   const reqRef = doc(db, 'friendRequests', request.id);
@@ -1046,7 +1426,19 @@ export async function respondFriendRequest(
     }
 
     const reqSnap = await getDoc(reqRef);
-    const fromChar = String(reqSnap.data()?.fromCharacterId ?? 'mc_flame_hood').slice(0, 40) || 'mc_flame_hood';
+    const reqData = reqSnap.data() ?? {};
+    const fromChar =
+      String(reqData.fromCharacterId ?? 'mc_flame_hood').slice(0, 40) || 'mc_flame_hood';
+    const fromPid =
+      typeof reqData.fromPlayerId === 'string' && SHA_PLAYER_ID_REGEX.test(reqData.fromPlayerId)
+        ? reqData.fromPlayerId
+        : request.fromPlayerId;
+    const toPid =
+      myPlayerId && SHA_PLAYER_ID_REGEX.test(myPlayerId)
+        ? myPlayerId
+        : typeof reqData.toPlayerId === 'string' && SHA_PLAYER_ID_REGEX.test(reqData.toPlayerId)
+          ? reqData.toPlayerId
+          : undefined;
     const cleanMyName = myUsername.trim().slice(0, 24) || request.toUsername;
     const cleanMyChar = myCharacterId.slice(0, 40) || 'mc_flame_hood';
 
@@ -1055,20 +1447,27 @@ export async function respondFriendRequest(
       status: 'accepted',
       updatedAt: serverTimestamp(),
     });
-    batch.set(doc(db, 'users', request.toUid, 'friends', request.fromUid), {
+
+    const linkA: Record<string, unknown> = {
       uid: request.fromUid,
       username: request.fromUsername.slice(0, 24),
       characterId: fromChar,
       requestId: request.id,
       createdAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'users', request.fromUid, 'friends', request.toUid), {
+    };
+    if (fromPid) linkA.playerId = fromPid;
+
+    const linkB: Record<string, unknown> = {
       uid: request.toUid,
       username: cleanMyName,
       characterId: cleanMyChar,
       requestId: request.id,
       createdAt: serverTimestamp(),
-    });
+    };
+    if (toPid) linkB.playerId = toPid;
+
+    batch.set(doc(db, 'users', request.toUid, 'friends', request.fromUid), linkA);
+    batch.set(doc(db, 'users', request.fromUid, 'friends', request.toUid), linkB);
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -1098,6 +1497,7 @@ export function subscribeFriendsList(
         const ts = data.createdAt?.toDate?.();
         return {
           uid: String(data.uid ?? d.id),
+          playerId: typeof data.playerId === 'string' ? data.playerId : undefined,
           username: String(data.username ?? ''),
           characterId: String(data.characterId ?? 'mc_flame_hood'),
           addedAt: ts ? ts.toISOString() : new Date().toISOString(),
@@ -1123,5 +1523,3 @@ export async function removeFriendRecord(myUid: string, friendUid: string): Prom
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
-
-

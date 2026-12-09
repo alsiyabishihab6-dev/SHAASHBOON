@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { getGraphicsPreset } from '../systems/graphicsConfig';
 import { GameSettings } from '../types';
 import { jafaritoAudio } from './jafaritoAudio';
 import { createJafaritoRig, JafaritoRigController } from './jafaritoRig3d';
@@ -146,19 +147,18 @@ export class JafaritoMenuScene {
     const w = Math.max(320, container.clientWidth || window.innerWidth);
     const h = Math.max(240, container.clientHeight || window.innerHeight);
 
+    const preset = getGraphicsPreset(settings.graphicsQuality, this.isSoftwareGl);
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && preset.antialias,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    const baseDpr = this.isSoftwareGl
-      ? 1
-      : Math.min(window.devicePixelRatio || 1, settings.graphicsQuality === 'low' ? 1 : 2);
+    const baseDpr = Math.min(window.devicePixelRatio || 1, preset.dprCap);
     this.renderer.setPixelRatio(baseDpr * (settings.renderScale ?? 1));
     this.renderer.setSize(w, h);
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl && settings.graphicsQuality !== 'low';
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && preset.shadowEnabled;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
@@ -195,8 +195,8 @@ export class JafaritoMenuScene {
 
     this.flickerLight = new THREE.PointLight('#f59e0b', 2.9, 11, 1.55);
     this.flickerLight.position.set(0.88, 2.42, 1.45);
-    this.flickerLight.castShadow = !this.isSoftwareGl;
-    this.flickerLight.shadow.mapSize.set(1024, 1024);
+    this.flickerLight.castShadow = !this.isSoftwareGl && preset.shadowEnabled;
+    this.flickerLight.shadow.mapSize.set(preset.shadowMapSize, preset.shadowMapSize);
     this.flickerLight.shadow.bias = -0.0005;
     this.scene.add(this.flickerLight);
 
@@ -321,11 +321,13 @@ export class JafaritoMenuScene {
   };
 
   public applySettings(settings: GameSettings): void {
-    const baseDpr = this.isSoftwareGl
-      ? 1
-      : Math.min(window.devicePixelRatio || 1, settings.graphicsQuality === 'low' ? 1 : 2);
+    const preset = getGraphicsPreset(settings.graphicsQuality, this.isSoftwareGl);
+    const baseDpr = Math.min(window.devicePixelRatio || 1, preset.dprCap);
     this.renderer.setPixelRatio(baseDpr * (settings.renderScale ?? 1));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl && settings.graphicsQuality !== 'low';
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && preset.shadowEnabled;
+    if (this.flickerLight) {
+      this.flickerLight.castShadow = !this.isSoftwareGl && preset.shadowEnabled;
+    }
   }
 
   private scheduleNext = () => {

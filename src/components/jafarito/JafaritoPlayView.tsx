@@ -20,6 +20,7 @@ import {
 import { jafaritoAudio, JafaritoSubtitleState } from '../../game/jafarito3d/jafaritoAudio';
 import { JafaritoEngine, JafaritoHudSnapshot } from '../../game/jafarito3d/JafaritoEngine';
 import { JafaritoStoryBeat } from '../../game/jafarito3d/jafaritoStory';
+import { sharedMultiplayer } from '../../game/multiplayer/sharedMultiplayer';
 import { getWsUrl } from '../../game/network/serverUrl';
 import {
   GameSettings,
@@ -42,6 +43,7 @@ interface JafaritoPlayViewProps {
     isHost: boolean;
     uid: string;
     username: string;
+    transport?: 'online' | 'nearby';
   } | null;
   onUpdateSettings: (next: GameSettings) => void;
   onCheckpointUpdate: (cp: JafaritoCheckpointData) => void;
@@ -168,7 +170,60 @@ export const JafaritoPlayView: React.FC<JafaritoPlayViewProps> = ({
     if (!el) return;
 
     let ws: WebSocket | null = null;
-    if (coopSession) {
+    const useNearby = coopSession?.transport === 'nearby';
+    const nearbySurvivors = new Map<
+      string,
+      {
+        uid: string;
+        username: string;
+        alive: boolean;
+        escaped: boolean;
+        x?: number;
+        y?: number;
+        z?: number;
+        yaw?: number;
+        flashlightOn?: boolean;
+        hiding?: boolean;
+      }
+    >();
+    let unsubNearby: (() => void) | null = null;
+
+    if (coopSession && useNearby) {
+      unsubNearby = sharedMultiplayer.subscribeNearbyPackets((pkt) => {
+        if (pkt.gameId !== 'jafarito' || pkt.fromUid === coopSession.uid) return;
+        if (pkt.kind === 'player_state' && pkt.data.survivor) {
+          const s = pkt.data.survivor as {
+            uid: string;
+            username: string;
+            alive: boolean;
+            escaped: boolean;
+            x?: number;
+            y?: number;
+            z?: number;
+            yaw?: number;
+            flashlightOn?: boolean;
+            hiding?: boolean;
+          };
+          nearbySurvivors.set(s.uid, s);
+          engineRef.current?.syncRemoteSurvivors(Array.from(nearbySurvivors.values()), coopSession.uid);
+        } else if (pkt.kind === 'event' && pkt.data.eventType === 'monster_state') {
+          engineRef.current?.applyRemoteMonsterState({
+            x: Number(pkt.data.x ?? 0),
+            y: Number(pkt.data.y ?? 0),
+            z: Number(pkt.data.z ?? 0),
+            yaw: Number(pkt.data.yaw ?? 0),
+            anim: (pkt.data.anim as JafaritoAnimName) || 'walk',
+            state: String(pkt.data.state ?? 'patrol'),
+          });
+        } else if (pkt.kind === 'event' && pkt.data.eventType === 'world_event') {
+          engineRef.current?.applyRemoteWorldEvent(
+            String(pkt.data.kind ?? ''),
+            String(pkt.data.targetId ?? ''),
+            pkt.data.value
+          );
+        }
+      });
+    } else if (coopSession) {
       ws = new WebSocket(getWsUrl('/ws/jafarito-arena'));
       wsRef.current = ws;
       ws.addEventListener('open', () => {
@@ -286,16 +341,44 @@ export const JafaritoPlayView: React.FC<JafaritoPlayViewProps> = ({
           }
         },
         onEmitPlayerState: (st) => {
+          if (useNearby && coopSession) {
+            sharedMultiplayer.sendNearbyGamePacket('jafarito', 'player_state', {
+              survivor: {
+                uid: coopSession.uid,
+                username: coopSession.username,
+                alive: true,
+                escaped: false,
+                ...st,
+              },
+            });
+            return;
+          }
           if (ws?.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'jafarito_player_state', payload: st }));
           }
         },
         onEmitMonsterState: (st) => {
+          if (useNearby) {
+            sharedMultiplayer.sendNearbyGamePacket('jafarito', 'event', {
+              eventType: 'monster_state',
+              ...st,
+            });
+            return;
+          }
           if (ws?.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'jafarito_monster_state', payload: st }));
           }
         },
         onEmitWorldEvent: (kind, targetId, value) => {
+          if (useNearby) {
+            sharedMultiplayer.sendNearbyGamePacket('jafarito', 'event', {
+              eventType: 'world_event',
+              kind,
+              targetId,
+              value,
+            });
+            return;
+          }
           if (ws?.readyState === WebSocket.OPEN) {
             ws.send(
               JSON.stringify({ type: 'jafarito_world_event', payload: { kind, targetId, value } })
@@ -307,6 +390,7 @@ export const JafaritoPlayView: React.FC<JafaritoPlayViewProps> = ({
     engineRef.current = engine;
 
     return () => {
+      unsubNearby?.();
       engine.dispose();
       engineRef.current = null;
       if (ws) {

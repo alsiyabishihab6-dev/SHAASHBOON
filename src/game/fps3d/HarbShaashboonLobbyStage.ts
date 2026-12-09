@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { getCharacterById } from '../characters/characterRegistry';
+import { getGraphicsPreset, getSharedProceduralPbrMaps } from '../systems/graphicsConfig';
 import { FpsDanceId, FpsSquadSlot, FpsWeaponId, GameSettings } from '../types';
 import {
   animateRobloxRig3D,
@@ -279,24 +280,26 @@ export class HarbShaashboonLobbyStage {
   private initScene(settings: GameSettings): void {
     const w = Math.max(320, this.mountEl.clientWidth || window.innerWidth);
     const h = Math.max(240, this.mountEl.clientHeight || window.innerHeight);
+    const preset = getGraphicsPreset(settings.graphicsQuality, this.isSoftwareGl);
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl && settings.graphicsQuality !== 'low',
+      antialias: !this.isSoftwareGl && preset.antialias,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.75)
-    );
+    const dpr = Math.min(window.devicePixelRatio || 1, preset.dprCap);
+    this.renderer.setPixelRatio(dpr * (settings.renderScale ?? 1));
     this.renderer.setSize(w, h);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && preset.shadowEnabled;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.mountEl.innerHTML = '';
     this.mountEl.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0b0509);
-    this.scene.fog = new THREE.FogExp2(0x0b0509, 0.036);
+    this.scene.fog = new THREE.FogExp2(0x0b0509, 0.036 * preset.fogScale);
 
     this.camera = new THREE.PerspectiveCamera(46, w / h, 0.1, 80);
     this.camera.position.set(0, 1.85, 5.75);
@@ -308,7 +311,7 @@ export class HarbShaashboonLobbyStage {
         const env = new RoomEnvironment();
         this.envRT = this.pmremGen.fromScene(env, 0.04);
         this.scene.environment = this.envRT.texture;
-        this.scene.environmentIntensity = 0.72;
+        this.scene.environmentIntensity = 0.72 * preset.envIntensity;
         env.dispose();
       } catch {
         // Fallback lighting still illuminates cleanly
@@ -321,8 +324,10 @@ export class HarbShaashboonLobbyStage {
     this.spotLight = new THREE.SpotLight(0xfff1f2, 44, 24, 0.72, 0.55, 1.15);
     this.spotLight.position.set(1.5, 6.0, 4.4);
     this.spotLight.target.position.set(0, 1.1, 0);
-    if (this.renderer.shadowMap.enabled) {
+    if (this.renderer.shadowMap.enabled && preset.shadowEnabled) {
       this.spotLight.castShadow = true;
+      this.spotLight.shadow.mapSize.set(preset.shadowMapSize, preset.shadowMapSize);
+      this.spotLight.shadow.bias = -0.0005;
     }
     this.scene.add(this.spotLight);
     this.scene.add(this.spotLight.target);
@@ -333,8 +338,16 @@ export class HarbShaashboonLobbyStage {
   }
 
   private buildStage(): void {
+    const pbrMaps = getSharedProceduralPbrMaps();
     const floorMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x161219, roughness: 0.35, metalness: 0.48 })
+      new THREE.MeshStandardMaterial({
+        color: 0x161219,
+        bumpMap: pbrMaps.bumpMap,
+        bumpScale: 0.02,
+        roughnessMap: pbrMaps.roughnessMap,
+        roughness: 0.35,
+        metalness: 0.48,
+      })
     );
     this.floorMesh = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(38, 30)), floorMat);
     this.floorMesh.rotation.x = -Math.PI / 2;
@@ -342,7 +355,13 @@ export class HarbShaashboonLobbyStage {
     this.scene.add(this.floorMesh);
 
     const pedestalMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.42, metalness: 0.65 })
+      new THREE.MeshStandardMaterial({
+        color: 0x0f172a,
+        bumpMap: pbrMaps.bumpMap,
+        bumpScale: 0.015,
+        roughness: 0.42,
+        metalness: 0.65,
+      })
     );
     const hitMat = this.trackMat(
       new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
@@ -574,11 +593,13 @@ export class HarbShaashboonLobbyStage {
   }
 
   public applySettings(settings: GameSettings): void {
-    const baseDpr = this.isSoftwareGl
-      ? 1
-      : Math.min(window.devicePixelRatio || 1, settings.graphicsQuality === 'low' ? 1 : 1.75);
+    const preset = getGraphicsPreset(settings.graphicsQuality, this.isSoftwareGl);
+    const baseDpr = Math.min(window.devicePixelRatio || 1, preset.dprCap);
     this.renderer.setPixelRatio(baseDpr * (settings.renderScale ?? 1));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl && settings.graphicsQuality !== 'low';
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && preset.shadowEnabled;
+    if (this.spotLight) {
+      this.spotLight.castShadow = !this.isSoftwareGl && preset.shadowEnabled;
+    }
   }
 
   public applyBackdrop(bgId: LobbyBgId): void {

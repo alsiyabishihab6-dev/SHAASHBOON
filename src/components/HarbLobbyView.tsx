@@ -98,10 +98,12 @@ interface HarbLobbyViewProps {
   psConnected?: boolean;
   isSignedIn: boolean;
   onlineUsername: string | null;
+  playerId?: string | null;
   authUid: string | null;
   authBusy: boolean;
   authError: string | null;
   onSignInGoogle: () => Promise<void>;
+  onOpenProfile?: () => void;
   onSaveUsername: (name: string) => Promise<void>;
   onSelectCharacter: (charId: string) => void;
   onOpenCharacterCreator: () => void;
@@ -222,10 +224,12 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
   psConnected = false,
   isSignedIn,
   onlineUsername,
+  playerId,
   authUid,
   authBusy,
   authError,
   onSignInGoogle,
+  onOpenProfile,
   onSaveUsername,
   onSelectCharacter,
   onOpenCharacterCreator,
@@ -691,7 +695,7 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
       return;
     }
     if (!isSignedIn || !auth.currentUser) {
-      setFriendFeedback('سجل دخولك بحساب Google أولاً لإرسال طلبات الصداقة الحقيقية.');
+      setFriendFeedback('تأكد من تفعيل حساب SHAASHBOON ID التلقائي من الملف الشخصي لإرسال طلبات الصداقة.');
       return;
     }
     if (!onlineUsername) {
@@ -705,7 +709,8 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
         auth.currentUser,
         onlineUsername,
         selectedCharacterId,
-        q
+        q,
+        playerId ?? undefined
       );
       soundEngine.playPurchase();
       if (!explicitName) setFriendSearch('');
@@ -725,7 +730,8 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
         req,
         accept,
         onlineUsername || req.toUsername,
-        selectedCharacterId
+        selectedCharacterId,
+        playerId ?? undefined
       );
       setFriendFeedback(
         accept ? `أصبح @${req.fromUsername} صديقك الآن!` : `تم رفض طلب @${req.fromUsername}.`
@@ -911,8 +917,13 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
             <div>
               <div className="flex items-center gap-1.5 text-xs font-black">
                 <span className="text-white">
-                  {onlineUsername ? `@${onlineUsername}` : 'وضع الضيف المحلي'}
+                  {onlineUsername ? `@${onlineUsername}` : 'حساب محلي'}
                 </span>
+                {playerId && (
+                  <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-amber-300 font-mono text-[10px]">
+                    {playerId}
+                  </span>
+                )}
                 <span className="px-1.5 py-0.5 rounded bg-amber-400 text-zinc-950 text-[10px]">
                   Lv.{fpsProfile.level}
                 </span>
@@ -937,9 +948,9 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
           </div>
         </div>
 
-        {/* Account Login + Friends + Custom Character Shortcut */}
+        {/* Account Identity + Friends + Custom Character Shortcut */}
         <div className="pointer-events-auto flex flex-wrap items-center gap-2">
-          {!isSignedIn && (
+          {!isSignedIn ? (
             <button
               type="button"
               disabled={authBusy}
@@ -947,9 +958,18 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
               className="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-black flex items-center gap-1.5 cursor-pointer shadow-lg"
             >
               <LogIn className="w-4 h-4" />
-              <span>دخول Google لحفظ الرتبة والأصدقاء</span>
+              <span>تفعيل SHAASHBOON ID</span>
             </button>
-          )}
+          ) : onOpenProfile ? (
+            <button
+              type="button"
+              onClick={onOpenProfile}
+              className="px-3 py-2 rounded-xl bg-zinc-950/92 hover:border-amber-400 border border-amber-400/50 text-amber-200 text-xs font-black flex items-center gap-1.5 cursor-pointer shadow-lg"
+            >
+              <UserCheck className="w-4 h-4 text-amber-400" />
+              <span>{playerId || 'الحساب'}</span>
+            </button>
+          ) : null}
 
           <button
             type="button"

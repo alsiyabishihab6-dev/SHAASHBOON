@@ -100,7 +100,7 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
     setSearchResult(null);
     const q = searchInput.trim();
     if (q.length < 2) {
-      setErrMsg('أدخل اسم اللاعب أو معرّف JAF-XXXXXX للبحث.');
+      setErrMsg('أدخل اسم اللاعب أو معرّف SHA-XXXXXX للبحث.');
       return;
     }
     setBusy(true);
@@ -128,7 +128,8 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
         authUser,
         username,
         selectedCharacterId,
-        targetInput
+        targetInput,
+        playerId ?? undefined
       );
       setStatusMsg(`تم إرسال طلب الصداقة إلى ${res.toUsername}`);
       setSearchInput('');
@@ -144,7 +145,7 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
     setErrMsg(null);
     setBusy(true);
     try {
-      await respondFriendRequest(req, accept, username, selectedCharacterId);
+      await respondFriendRequest(req, accept, username, selectedCharacterId, playerId ?? undefined);
       setStatusMsg(accept ? `تمت إضافة ${req.fromUsername} إلى قائمة أصدقائك!` : 'تم رفض الطلب.');
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : 'تعذر معالجة الطلب.');
@@ -173,8 +174,8 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
               </h2>
               <p className="text-xs text-slate-400">
                 {authUser
-                  ? `متصل بالحساب: ${username}${playerId ? ` (${playerId})` : ''}`
-                  : 'سجّل الدخول بحساب Google لتفعيل قائمة الأصدقاء والدعوات'}
+                  ? `متصل بحساب SHAASHBOON ID: ${username}${playerId ? ` (${playerId})` : ''}`
+                  : 'جاري تفعيل جلسة SHAASHBOON ID التلقائية للأصدقاء والدعوات'}
               </p>
             </div>
           </div>
@@ -222,10 +223,10 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
           <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 text-center space-y-3">
             <UserPlus className="w-10 h-10 text-sky-400 mx-auto" />
             <div className="text-sm font-black text-white">
-              سجّل دخولك عبر Google لإضافة الأصدقاء ودعوتهم للماب
+              تفعيل جلسة SHAASHBOON ID لإضافة الأصدقاء ودعوتهم للماب
             </div>
             <p className="text-xs text-slate-400">
-              يُستخدم حسابك فقط لحفظ قائمة الأصدقاء الحقيقية وإرسال دعوات الغرف الفورية.
+              لا يلزم Google أو بريد إلكتروني — يتم التفعيل تلقائياً عبر حسابك الموحّد.
             </p>
             {authError && (
               <div className="text-xs font-bold text-rose-300 bg-rose-950 border border-rose-500/60 rounded-xl px-3 py-2">
@@ -238,7 +239,7 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
               onClick={() => void onSignInGoogle()}
               className="bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-black text-sm px-6 py-3 rounded-2xl cursor-pointer"
             >
-              {authBusy ? 'جاري تسجيل الدخول...' : 'تسجيل الدخول عبر Google'}
+              {authBusy ? 'جاري التفعيل...' : 'إعادة تفعيل الحساب التلقائي'}
             </button>
           </div>
         ) : (
@@ -349,7 +350,7 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
               <div className="space-y-2 max-h-72 overflow-y-auto">
                 {friends.length === 0 ? (
                   <div className="text-center py-8 text-xs text-slate-400">
-                    لا يوجد أصدقاء مضافون بعد — افتح تبويب «إضافة والبحث عن صديق» للبحث بالاسم أو معرّف JAF.
+                    لا يوجد أصدقاء مضافون بعد — افتح تبويب «إضافة والبحث عن صديق» للبحث بالاسم أو معرّف SHA-XXXXXX.
                   </div>
                 ) : (
                   friends.map((fr) => {
@@ -471,7 +472,7 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
                     type="text"
                     value={searchInput}
                     onChange={(e) => setSearchInput(e.target.value)}
-                    placeholder="ابحث باسم اللاعب أو معرّف JAF-XXXXXX..."
+                    placeholder="ابحث باسم اللاعب أو معرّف SHA-XXXXXX..."
                     maxLength={32}
                     className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm font-bold text-white placeholder:text-slate-500 outline-none focus:border-sky-400"
                   />

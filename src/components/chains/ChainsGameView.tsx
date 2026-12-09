@@ -11,10 +11,12 @@ import {
   subscribeOutgoingFriendRequests,
 } from '../../game/firebase/firebaseClient';
 import { gamepadManager } from '../../game/input/gamepadManager';
+import { sharedMultiplayer } from '../../game/multiplayer/sharedMultiplayer';
 import { getApiUrl, getWsUrl } from '../../game/network/serverUrl';
 import { loadChainsSave, persistChainsSave } from '../../game/systems/saveSystem';
 import {
   ChainsHudSnapshot,
+  ChainsOnlinePlayerState,
   ChainsRoomStatePayload,
   ChainsSaveData,
   FpsFriendRequest,
@@ -30,6 +32,9 @@ import { ChainsPauseSettingsModal } from './ChainsPauseSettingsModal';
 interface ChainsGameViewProps {
   uid: string;
   username: string;
+  playerIdOverride?: string | null;
+  autoJoinRoomCode?: string | null;
+  isNearbyPlay?: boolean;
   authUser: User | null;
   authBusy: boolean;
   authError: string | null;
@@ -75,6 +80,9 @@ const INITIAL_CHAINS_HUD: ChainsHudSnapshot = {
 export const ChainsGameView: React.FC<ChainsGameViewProps> = ({
   uid,
   username,
+  playerIdOverride = null,
+  autoJoinRoomCode = null,
+  isNearbyPlay = false,
   authUser,
   authBusy,
   authError,
@@ -88,7 +96,9 @@ export const ChainsGameView: React.FC<ChainsGameViewProps> = ({
   onSelectCharacter,
   onExitToMenu,
 }) => {
-  const [phase, setPhase] = useState<'loading' | 'menu' | 'playing'>('loading');
+  const [phase, setPhase] = useState<'loading' | 'menu' | 'playing'>(
+    autoJoinRoomCode ? 'playing' : 'loading'
+  );
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
 
@@ -164,21 +174,25 @@ export const ChainsGameView: React.FC<ChainsGameViewProps> = ({
       setFriends([]);
       setIncomingRequests([]);
       setOutgoingRequests([]);
-      setPlayerId(null);
+      setPlayerId(playerIdOverride ?? null);
       return;
     }
     const unsubFriends = subscribeFriendsList(authUser.uid, setFriends);
     const unsubIn = subscribeIncomingFriendRequests(authUser.uid, setIncomingRequests);
     const unsubOut = subscribeOutgoingFriendRequests(authUser.uid, setOutgoingRequests);
-    void ensurePlayerIdClaim(authUser, username)
-      .then((pid) => setPlayerId(pid))
-      .catch(() => {});
+    if (playerIdOverride) {
+      setPlayerId(playerIdOverride);
+    } else {
+      void ensurePlayerIdClaim(authUser, username)
+        .then((pid) => setPlayerId(pid))
+        .catch(() => {});
+    }
     return () => {
       unsubFriends();
       unsubIn();
       unsubOut();
     };
-  }, [authUser, username]);
+  }, [authUser, username, playerIdOverride]);
 
   // Real Online Presence Heartbeat + Polling
   useEffect(() => {
@@ -367,8 +381,71 @@ export const ChainsGameView: React.FC<ChainsGameViewProps> = ({
 
   // Establish persistent WS registration for real-time invites & subscribe gamepad
   useEffect(() => {
+    const useNearby =
+      isNearbyPlay ||
+      (Boolean(autoJoinRoomCode?.startsWith('NB_')) && sharedMultiplayer.getSnapshot().nearbyActive);
+
     unmountedRef.current = false;
-    connectChainsSocket();
+    if (useNearby && autoJoinRoomCode) {
+      activeRoomCodeRef.current = autoJoinRoomCode;
+      setConnectionState('connected');
+      engineRef.current?.setConnectionState('connected');
+    } else {
+      connectChainsSocket((ws) => {
+        if (autoJoinRoomCode) {
+          pendingRoomJoinIntoPlayRef.current = true;
+          ws.send(
+            JSON.stringify({
+              type: 'chains_room_join',
+              payload: {
+                uid,
+                username,
+                characterId: charIdRef.current,
+                roomCode: autoJoinRoomCode.trim().toUpperCase(),
+                allowCreateIfMissing: true,
+              },
+            })
+          );
+        }
+      });
+    }
+
+    const nearbyPlayers = new Map<string, ChainsOnlinePlayerState>();
+    const unsubNearby = useNearby
+      ? sharedMultiplayer.subscribeNearbyPackets((pkt) => {
+          if (pkt.gameId !== 'chains') return;
+          if (pkt.kind === 'player_state' && pkt.data.player) {
+            const snap = pkt.data.player as ChainsOnlinePlayerState;
+            nearbyPlayers.set(snap.uid, snap);
+            const payload: ChainsRoomStatePayload = {
+              roomCode: autoJoinRoomCode || 'NB_CHAINS',
+              hostUid: sharedMultiplayer.getSnapshot().currentRoom?.hostUid || uid,
+              isPublic: false,
+              maxPlayers: 4,
+              checkpointIndex: roomStateRef.current?.checkpointIndex ?? saveRef.current.lastCheckpoint?.checkpointIndex ?? 0,
+              status: roomStateRef.current?.status ?? 'active',
+              teamRespawnSeq: roomStateRef.current?.teamRespawnSeq ?? 0,
+              victoryAtMs: roomStateRef.current?.victoryAtMs ?? null,
+              players: Array.from(nearbyPlayers.values()),
+            };
+            setRoomState(payload);
+            engineRef.current?.setConnectionState('connected');
+            engineRef.current?.applyRoomState(payload);
+          } else if (pkt.kind === 'checkpoint' && typeof pkt.data.checkpointIndex === 'number') {
+            const cpIdx = pkt.data.checkpointIndex;
+            const prev = roomStateRef.current;
+            if (prev && cpIdx > prev.checkpointIndex) {
+              const next = { ...prev, checkpointIndex: cpIdx };
+              setRoomState(next);
+              engineRef.current?.applyRoomState(next);
+            }
+          } else if (pkt.kind === 'event' && pkt.data.eventType === 'shatter' && pkt.data.id) {
+            engineRef.current?.applyRemoteShatter(String(pkt.data.id));
+          } else if (pkt.kind === 'event' && pkt.data.eventType === 'team_respawn') {
+            engineRef.current?.respawnAtActiveCheckpoint();
+          }
+        })
+      : () => {};
 
     const unsubGamepad = gamepadManager.subscribe(() => {
       setControllerFamily(gamepadManager.getControllerFamily());
@@ -377,6 +454,7 @@ export const ChainsGameView: React.FC<ChainsGameViewProps> = ({
     return () => {
       unmountedRef.current = true;
       unsubGamepad();
+      unsubNearby();
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
       if (wsRef.current) {
         try {
@@ -390,7 +468,7 @@ export const ChainsGameView: React.FC<ChainsGameViewProps> = ({
         wsRef.current = null;
       }
     };
-  }, [connectChainsSocket]);
+  }, [connectChainsSocket, autoJoinRoomCode, isNearbyPlay, uid, username]);
 
   // Mount / Unmount 3D Gameplay Engine strictly when phase === 'playing'
   useEffect(() => {
@@ -450,15 +528,38 @@ export const ChainsGameView: React.FC<ChainsGameViewProps> = ({
         },
         onPauseRequest: () => setShowPause(true),
         onSendPlayerState: (st) => {
+          if (isNearbyPlay || autoJoinRoomCode?.startsWith('NB_')) {
+            sharedMultiplayer.sendNearbyGamePacket('chains', 'player_state', {
+              player: {
+                uid,
+                username,
+                characterId: charIdRef.current,
+                ...st,
+              },
+            });
+            return;
+          }
           sendWsPacket('chains_player_state', st);
         },
         onSendCheckpoint: (checkpointIndex) => {
+          if (isNearbyPlay || autoJoinRoomCode?.startsWith('NB_')) {
+            sharedMultiplayer.sendNearbyGamePacket('chains', 'checkpoint', { checkpointIndex });
+            return;
+          }
           sendWsPacket('chains_checkpoint', { checkpointIndex });
         },
         onSendTeamRespawn: () => {
+          if (isNearbyPlay || autoJoinRoomCode?.startsWith('NB_')) {
+            sharedMultiplayer.sendNearbyGamePacket('chains', 'event', { eventType: 'team_respawn' });
+            return;
+          }
           sendWsPacket('chains_team_respawn', {});
         },
         onSendShatter: (id) => {
+          if (isNearbyPlay || autoJoinRoomCode?.startsWith('NB_')) {
+            sharedMultiplayer.sendNearbyGamePacket('chains', 'event', { eventType: 'shatter', id });
+            return;
+          }
           sendWsPacket('chains_shatter', { id });
         },
       }

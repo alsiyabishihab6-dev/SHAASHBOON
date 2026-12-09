@@ -21,6 +21,13 @@ interface JafaritoAppProps {
   isCoarsePointer: boolean;
   authUser: User | null;
   onlineUsername: string | null;
+  playerIdOverride?: string | null;
+  autoLaunchCoop?: {
+    roomCode: string;
+    difficulty: JafaritoDifficulty;
+    isHost: boolean;
+    transport: 'online' | 'nearby';
+  } | null;
   authBusy: boolean;
   authError: string | null;
   onSignInGoogle: () => Promise<void>;
@@ -39,6 +46,8 @@ export const JafaritoApp: React.FC<JafaritoAppProps> = ({
   isCoarsePointer,
   authUser,
   onlineUsername,
+  playerIdOverride = null,
+  autoLaunchCoop = null,
   authBusy,
   authError,
   onSignInGoogle,
@@ -46,28 +55,45 @@ export const JafaritoApp: React.FC<JafaritoAppProps> = ({
   onUpdateSettings,
   onExitToHub,
 }) => {
-  const [stage, setStage] = useState<'splash' | 'menu' | 'story_intro' | 'play'>('splash');
+  const [stage, setStage] = useState<'splash' | 'menu' | 'story_intro' | 'play'>(
+    autoLaunchCoop ? 'play' : 'splash'
+  );
   const [storyIntroMode, setStoryIntroMode] = useState<'before_play' | 'replay'>('before_play');
   const [jafaritoSave, setJafaritoSave] = useState<JafaritoSaveData>(() => loadJafaritoSave());
   const [activeDifficulty, setActiveDifficulty] = useState<JafaritoDifficulty>(
-    () => loadJafaritoSave().lastDifficulty || 'medium'
+    () => autoLaunchCoop?.difficulty || loadJafaritoSave().lastDifficulty || 'medium'
   );
   const [activeCheckpoint, setActiveCheckpoint] = useState<JafaritoCheckpointData | null>(null);
   const [showOnlineModal, setShowOnlineModal] = useState(false);
-  const [playerId, setPlayerId] = useState<string | null>(null);
+  const [playerId, setPlayerId] = useState<string | null>(playerIdOverride);
   const [coopSession, setCoopSession] = useState<{
     roomCode: string;
     isHost: boolean;
     uid: string;
     username: string;
-  } | null>(null);
+    transport?: 'online' | 'nearby';
+  } | null>(() =>
+    autoLaunchCoop
+      ? {
+          roomCode: autoLaunchCoop.roomCode,
+          isHost: autoLaunchCoop.isHost,
+          uid: authUser?.uid || `local_${onlineUsername || 'survivor'}`,
+          username: onlineUsername || 'بطل شعشبون',
+          transport: autoLaunchCoop.transport,
+        }
+      : null
+  );
 
   useEffect(() => {
     jafaritoAudio.applySettings(settings);
   }, [settings]);
 
-  // Claim / fetch immutable JAF-XXXXXX Player ID once signed in with username
+  // Claim / fetch SHA-XXXXXX Player ID once signed in with username
   useEffect(() => {
+    if (playerIdOverride) {
+      setPlayerId(playerIdOverride);
+      return;
+    }
     if (!authUser || !onlineUsername) {
       setPlayerId(null);
       return;
@@ -81,7 +107,7 @@ export const JafaritoApp: React.FC<JafaritoAppProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [authUser, onlineUsername]);
+  }, [authUser, onlineUsername, playerIdOverride]);
 
   const commitJafSave = (updater: (prev: JafaritoSaveData) => JafaritoSaveData) => {
     setJafaritoSave((prev) => {

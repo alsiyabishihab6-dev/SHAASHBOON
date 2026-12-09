@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { getCharacterById } from '../characters/characterRegistry';
 import { gamepadManager } from '../input/gamepadManager';
+import { getGraphicsPreset } from '../systems/graphicsConfig';
 import {
   ChainsAnimState,
   ChainsHudSnapshot,
@@ -229,7 +230,8 @@ export class ChainsEngine {
       this.isSoftwareGl = /swiftshader|llvmpipe|software/i.test(rStr);
     }
 
-    const useAA = !this.isSoftwareGl && (this.settings.antiAliasing ?? this.settings.graphicsQuality !== 'low');
+    const preset = getGraphicsPreset(this.settings.graphicsQuality, this.isSoftwareGl);
+    const useAA = !this.isSoftwareGl && (this.settings.antiAliasing ?? preset.antialias);
     this.renderer = new THREE.WebGLRenderer({
       antialias: useAA,
       powerPreference: 'high-performance',
@@ -252,10 +254,11 @@ export class ChainsEngine {
       const roomEnv = new RoomEnvironment();
       this.envRT = this.pmremGenerator.fromScene(roomEnv, 0.04);
       this.scene.environment = this.envRT.texture;
+      this.scene.environmentIntensity = 0.72 * preset.envIntensity;
       roomEnv.dispose();
     }
 
-    this.camera = new THREE.PerspectiveCamera(this.settings.fov ?? 74, w / h, 0.12, 280);
+    this.camera = new THREE.PerspectiveCamera(this.settings.fov ?? preset.fovDefault, w / h, 0.12, 280);
 
     this.hemiLight = new THREE.HemisphereLight(0xcbe8ff, 0x334155, 0.85);
     this.scene.add(this.hemiLight);
@@ -271,7 +274,7 @@ export class ChainsEngine {
         : this.settings.textureQuality === 'medium'
         ? 128
         : 256;
-    this.worldBuild = buildChainsWorldScene(this.layout, texSize, 4);
+    this.worldBuild = buildChainsWorldScene(this.layout, texSize, 4, preset.anisotropy);
     this.scene.add(this.worldBuild.root);
 
     const ch = getCharacterById(this.localCharacterId);
@@ -435,20 +438,22 @@ export class ChainsEngine {
 
   private applyGraphicsSettings(s: GameSettings): void {
     if (!this.renderer) return;
-    const q = s.graphicsQuality;
-    const baseMaxDpr = q === 'low' ? 1.0 : q === 'medium' ? 1.35 : q === 'high' ? 1.75 : 2.0;
+    const preset = getGraphicsPreset(s.graphicsQuality, this.isSoftwareGl);
     const scale = Math.max(0.5, Math.min(1.5, s.renderScale ?? 1.0)) * this.autoAdaptScale;
-    const dpr = this.isSoftwareGl
-      ? Math.min(1.0, scale)
-      : Math.min(baseMaxDpr, (window.devicePixelRatio || 1) * scale);
+    const dpr = Math.min(preset.dprCap, (window.devicePixelRatio || 1) * scale);
     this.renderer.setPixelRatio(Math.max(0.5, dpr));
 
-    const shadowSetting = s.shadowQuality ?? (q === 'low' ? 'off' : q === 'medium' ? 'low' : q === 'high' ? 'medium' : 'high');
-    const shadowsEnabled = !this.isSoftwareGl && shadowSetting !== 'off';
+    const shadowSetting = s.shadowQuality ?? (preset.quality === 'low' ? 'off' : preset.quality === 'medium' ? 'low' : 'medium');
+    const shadowsEnabled = !this.isSoftwareGl && preset.shadowEnabled && shadowSetting !== 'off';
     this.renderer.shadowMap.enabled = shadowsEnabled;
     this.sunLight.castShadow = shadowsEnabled;
     if (shadowsEnabled) {
-      const mapSz = shadowSetting === 'high' ? 2048 : shadowSetting === 'medium' ? 1024 : 512;
+      const mapSz =
+        shadowSetting === 'high'
+          ? Math.max(1024, preset.shadowMapSize)
+          : shadowSetting === 'medium'
+            ? 1024
+            : 512;
       if (this.sunLight.shadow.mapSize.width !== mapSz) {
         this.sunLight.shadow.mapSize.set(mapSz, mapSz);
         this.sunLight.shadow.map?.dispose();
@@ -463,8 +468,12 @@ export class ChainsEngine {
       this.sunLight.shadow.bias = -0.0006;
     }
 
+    if (this.scene && !this.isSoftwareGl) {
+      this.scene.environmentIntensity = 0.72 * preset.envIntensity;
+    }
+
     if (this.camera) {
-      this.camera.fov = s.fov ?? 74;
+      this.camera.fov = s.fov ?? preset.fovDefault;
       this.camera.updateProjectionMatrix();
     }
   }

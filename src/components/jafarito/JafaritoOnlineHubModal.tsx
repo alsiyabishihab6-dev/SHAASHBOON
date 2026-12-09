@@ -95,9 +95,9 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
     if (onlineUsername && !nameInput) setNameInput(onlineUsername);
   }, [onlineUsername, nameInput]);
 
-  // Generate real QR code data URL for immutable playerId
+  // Generate real QR code data URL for SHAASHBOON ID
   useEffect(() => {
-    const codeValue = playerId ? `JAFARITO_ADD:${playerId}` : onlineUsername ? `JAFARITO_ADD:${onlineUsername}` : '';
+    const codeValue = playerId ? `SHAASHBOON_ADD:${playerId}` : onlineUsername ? `SHAASHBOON_ADD:${onlineUsername}` : '';
     if (!codeValue) {
       setQrDataUrl('');
       return;
@@ -185,7 +185,7 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
   }, []);
 
   const handleDecodedQrText = async (rawValue: string) => {
-    const clean = rawValue.replace(/^JAFARITO_ADD:/i, '').trim();
+    const clean = rawValue.replace(/^(SHAASHBOON_ADD|JAFARITO_ADD):/i, '').trim();
     setScanInput(clean);
     setSearchQuery(clean);
     stopCameraScan();
@@ -197,7 +197,7 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
     const res = await lookupPlayerByIdOrUsername(q);
     setSearchResult(res);
     if (!res) {
-      setFriendFeedback('لم يتم العثور على لاعب بهذا المعرّف (JAF-XXXXXX) أو الاسم.');
+      setFriendFeedback('لم يتم العثور على لاعب بهذا المعرّف (SHA-XXXXXX) أو الاسم.');
     }
   };
 
@@ -266,7 +266,13 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
     if (!authUser || !onlineUsername) return;
     setFriendFeedback(null);
     try {
-      const res = await sendFriendRequest(authUser, onlineUsername, 'mc_flame_hood', target);
+      const res = await sendFriendRequest(
+        authUser,
+        onlineUsername,
+        'mc_flame_hood',
+        target,
+        playerId ?? undefined
+      );
       setFriendFeedback(`تم إرسال طلب صداقة إلى ${res.toUsername}!`);
       setSearchResult(null);
       setSearchQuery('');
@@ -333,7 +339,7 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
         {!authUser ? (
           <div className="bg-zinc-900/85 border border-zinc-800 rounded-2xl p-5 text-center space-y-3">
             <p className="text-sm font-bold text-zinc-200">
-              سجّل الدخول بحساب Google للحصول على معرّف لاعب دائم (JAF-XXXXXX) وكود QR واللعب الجماعي
+              تفعيل جلسة SHAASHBOON ID التلقائية (SHA-XXXXXX) وكود QR واللعب الجماعي بدون Google
             </p>
             <button
               type="button"
@@ -341,7 +347,7 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
               onClick={() => void onSignInGoogle()}
               className="px-6 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-sm cursor-pointer disabled:opacity-50"
             >
-              {authBusy ? 'جاري التحقق...' : 'تسجيل الدخول بحساب Google'}
+              {authBusy ? 'جاري التفعيل...' : 'تفعيل SHAASHBOON ID الآن'}
             </button>
             {authError && <p className="text-xs font-bold text-rose-400">{authError}</p>}
           </div>
@@ -554,7 +560,7 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="ابحث بالاسم أو المعرّف (مثال: JAF-A9X2K1)"
+                    placeholder="ابحث بالاسم أو المعرّف (مثال: SHA-A9X2K1)"
                     className="flex-1 bg-black border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white"
                   />
                   <button
@@ -607,7 +613,7 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
                           <button
                             type="button"
                             onClick={() =>
-                              void respondFriendRequest(r, true, onlineUsername, 'mc_flame_hood')
+                              void respondFriendRequest(r, true, onlineUsername, 'mc_flame_hood', playerId ?? undefined)
                             }
                             className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-black cursor-pointer"
                           >
@@ -616,7 +622,7 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
                           <button
                             type="button"
                             onClick={() =>
-                              void respondFriendRequest(r, false, onlineUsername, 'mc_flame_hood')
+                              void respondFriendRequest(r, false, onlineUsername, 'mc_flame_hood', playerId ?? undefined)
                             }
                             className="px-2.5 py-1 rounded-lg bg-zinc-800 text-zinc-300 font-black cursor-pointer"
                           >
@@ -753,7 +759,7 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
                       type="text"
                       value={scanInput}
                       onChange={(e) => setScanInput(e.target.value)}
-                      placeholder="أو ألصق كود / معرّف JAF-XXXXXX"
+                      placeholder="أو ألصق كود / معرّف SHA-XXXXXX"
                       className="flex-1 bg-black border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
                     />
                     <button

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getSharedProceduralPbrMaps } from '../systems/graphicsConfig';
 import {
   Checkpoint2DDef,
   Coin2DDef,
@@ -198,6 +199,8 @@ export function buildPlatform3D(
     return g;
   }
 
+  const pbrMaps = getSharedProceduralPbrMaps();
+
   if (plat.kind === 'brick' || plat.kind === 'moving') {
     const color =
       plat.accentColor ?? (plat.kind === 'moving' ? theme.accentNum : parseInt(theme.soilLight.replace('#', ''), 16));
@@ -205,7 +208,10 @@ export function buildPlatform3D(
       new THREE.MeshStandardMaterial({
         color,
         map: plat.kind === 'brick' ? brickTex : undefined,
-        roughness: 0.55,
+        bumpMap: pbrMaps.bumpMap,
+        bumpScale: 0.035,
+        roughnessMap: pbrMaps.roughnessMap,
+        roughness: 0.58,
         metalness: plat.kind === 'moving' ? 0.35 : 0.08,
       })
     );
@@ -233,13 +239,18 @@ export function buildPlatform3D(
   const soilMat = tracker.trackMat(
     new THREE.MeshStandardMaterial({
       color: theme.soilDark,
-      roughness: 0.85,
+      bumpMap: pbrMaps.bumpMap,
+      bumpScale: 0.045,
+      roughnessMap: pbrMaps.roughnessMap,
+      roughness: 0.86,
       metalness: 0.04,
     })
   );
   const capMat = tracker.trackMat(
     new THREE.MeshStandardMaterial({
       color: plat.accentColor ?? theme.grassTop,
+      bumpMap: pbrMaps.bumpMap,
+      bumpScale: 0.025,
       roughness: 0.52,
       metalness: 0.06,
     })

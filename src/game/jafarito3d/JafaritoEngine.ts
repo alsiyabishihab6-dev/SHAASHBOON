@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { gamepadManager } from '../input/gamepadManager';
+import { getGraphicsPreset } from '../systems/graphicsConfig';
 import {
   GameSettings,
   JafaritoAnimName,
@@ -271,12 +272,16 @@ export class JafaritoEngine {
     const w = Math.max(320, container.clientWidth || window.innerWidth);
     const h = Math.max(240, container.clientHeight || window.innerHeight);
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    const dpr = Math.min(window.devicePixelRatio || 1, this.settings.graphicsQuality === 'low' ? 1 : 2);
+    const preset = getGraphicsPreset(this.settings.graphicsQuality, false);
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: preset.antialias,
+      powerPreference: 'high-performance',
+    });
+    const dpr = Math.min(window.devicePixelRatio || 1, preset.dprCap);
     this.renderer.setPixelRatio(dpr * (this.settings.renderScale ?? 1));
     this.renderer.setSize(w, h);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.shadowMap.enabled = this.settings.graphicsQuality !== 'low';
+    this.renderer.shadowMap.enabled = preset.shadowEnabled;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = options.difficulty === 'impossible' ? 0.95 : 1.15;
@@ -382,8 +387,8 @@ export class JafaritoEngine {
     this.flashlightSpot = new THREE.SpotLight('#fff7db', 5.2, 28, Math.PI * 0.22, 0.45, 1.35);
     this.flashlightSpot.position.set(-0.24, -0.18, -0.42);
     this.flashlightSpot.target = this.flashlightTarget;
-    this.flashlightSpot.castShadow = this.settings.graphicsQuality !== 'low';
-    this.flashlightSpot.shadow.mapSize.set(1024, 1024);
+    this.flashlightSpot.castShadow = preset.shadowEnabled;
+    this.flashlightSpot.shadow.mapSize.set(preset.shadowMapSize, preset.shadowMapSize);
     this.flashlightSpot.shadow.bias = -0.0005;
     this.flashlightSpot.shadow.normalBias = 0.02;
     this.camera.add(this.flashlightSpot);
@@ -487,11 +492,13 @@ export class JafaritoEngine {
   public applySettings(settings: GameSettings): void {
     this.settings = settings;
     jafaritoAudio.applySettings(settings);
+    const preset = getGraphicsPreset(settings.graphicsQuality, false);
     this.camera.fov = settings.fov ?? 72;
     this.camera.updateProjectionMatrix();
-    const dpr = Math.min(window.devicePixelRatio || 1, settings.graphicsQuality === 'low' ? 1 : 1.75);
+    const dpr = Math.min(window.devicePixelRatio || 1, preset.dprCap);
     this.renderer.setPixelRatio(dpr * (settings.renderScale ?? 1));
-    this.renderer.shadowMap.enabled = settings.graphicsQuality !== 'low';
+    this.renderer.shadowMap.enabled = preset.shadowEnabled;
+    this.flashlightSpot.castShadow = preset.shadowEnabled;
   }
 
   public setPaused(p: boolean): void {

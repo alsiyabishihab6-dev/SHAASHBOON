@@ -22,6 +22,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { CHARACTERS, getCharacterById } from '../game/characters/characterRegistry';
+import { sharedMultiplayer } from '../game/multiplayer/sharedMultiplayer';
 import { getWsUrl } from '../game/network/serverUrl';
 import {
   FpsHudSnapshot,
@@ -55,6 +56,7 @@ interface HarbShaashboonViewProps {
   customDurationSec?: number;
   customNoBots?: boolean;
   preferredTeam?: 'blue' | 'red';
+  isNearbyPlay?: boolean;
   authUid: string | null;
   onlineUsername: string | null;
   settings: GameSettings;
@@ -135,6 +137,7 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
   customDurationSec,
   customNoBots,
   preferredTeam,
+  isNearbyPlay = false,
   authUid,
   onlineUsername,
   settings,
@@ -192,6 +195,10 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
     let reconnectTimer = 0;
     let attempt = 0;
 
+    const useNearby = isNearbyPlay || (roomCode.startsWith('NB_') && sharedMultiplayer.getSnapshot().nearbyActive);
+    const nearbyPeers = new Map<string, RemoteFpsPlayer>();
+    let unsubNearby: (() => void) | null = null;
+
     const engine = new HarbShaashboonEngine({
       mountEl: mount,
       characterId: selectedCharacterId,
@@ -217,12 +224,35 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
         setShowMatchSettings((s) => !s);
       },
       onEmitLocalState: (st) => {
+        if (useNearby) {
+          sharedMultiplayer.sendNearbyGamePacket('harb', 'player_state', {
+            player: {
+              uid: effectiveUid,
+              username: effectiveName,
+              characterId: selectedCharacterId,
+              team: preferredTeam ?? 'blue',
+              ...st,
+            },
+          });
+          return;
+        }
         const sock = wsRef.current;
         if (sock && sock.readyState === WebSocket.OPEN) {
           sock.send(JSON.stringify({ type: 'fps_state', payload: st }));
         }
       },
       onHitRemotePlayer: (targetUid, damage, headshot, weaponNameAr) => {
+        if (useNearby) {
+          sharedMultiplayer.sendNearbyGamePacket('harb', 'event', {
+            eventType: 'fps_hit',
+            targetUid,
+            damage,
+            headshot,
+            attackerName: effectiveName,
+            weaponNameAr,
+          });
+          return;
+        }
         const sock = wsRef.current;
         if (sock && sock.readyState === WebSocket.OPEN) {
           sock.send(
@@ -237,7 +267,7 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
     engineRef.current = engine;
 
     const connectWs = () => {
-      if (unmounted) return;
+      if (unmounted || useNearby) return;
       const ws = new WebSocket(getWsUrl('/ws/fps-arena'));
       wsRef.current = ws;
 
@@ -295,11 +325,33 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
       });
     };
 
-    connectWs();
+    if (useNearby) {
+      unsubNearby = sharedMultiplayer.subscribeNearbyPackets((pkt) => {
+        if (pkt.gameId !== 'harb' || pkt.fromUid === effectiveUid) return;
+        if (pkt.kind === 'player_state' && pkt.data.player) {
+          const pl = pkt.data.player as RemoteFpsPlayer;
+          nearbyPeers.set(pl.uid, pl);
+          engine.applyRemotePlayers(Array.from(nearbyPeers.values()));
+        } else if (
+          pkt.kind === 'event' &&
+          pkt.data.eventType === 'fps_hit' &&
+          pkt.data.targetUid === effectiveUid
+        ) {
+          engine.applyIncomingHit(
+            Number(pkt.data.damage ?? 20),
+            String(pkt.data.attackerName ?? 'لاعب قريب'),
+            String(pkt.data.weaponNameAr ?? 'سلاح')
+          );
+        }
+      });
+    } else {
+      connectWs();
+    }
 
     return () => {
       unmounted = true;
       window.clearTimeout(reconnectTimer);
+      unsubNearby?.();
       const sock = wsRef.current;
       if (sock) {
         if (sock.readyState === WebSocket.OPEN) {
