@@ -70,7 +70,13 @@ jobs:
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Typecheck and build web bundle
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || secrets.VITE_API_BASE_URL || '' }}
         run: |
+          if echo "$VITE_API_BASE_URL" | grep -qiE 'ais-(dev|pre)-'; then
+            echo "ERROR: VITE_API_BASE_URL must NOT use an AI Studio preview/dev URL ($VITE_API_BASE_URL)."
+            exit 1
+          fi
           npm run lint
           npm run build
 
@@ -108,6 +114,13 @@ jobs:
           cp android/app/build/outputs/apk/release/app-release.apk release-assets/shaashboon-android.apk
           cp android/app/build/outputs/apk/debug/app-debug.apk release-assets/shaashboon-debug.apk
           ls -lh release-assets
+
+      - name: Post-build APK & Multiplayer Verification
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || secrets.VITE_API_BASE_URL || '' }}
+        run: |
+          node scripts/verify-post-build.mjs --apk release-assets/shaashboon-android.apk
+          node scripts/verify-post-build.mjs --apk release-assets/shaashboon-debug.apk
 
       - name: Upload APK to GitHub Actions Artifacts
         uses: actions/upload-artifact@v4

@@ -45,6 +45,7 @@ import {
   serializeGuestAccount,
   SHA_PLAYER_ID_REGEX,
   signDeviceChallenge,
+  sqliteDb,
   syncGuestCloudSave,
   updateGuestAvatar,
   updateGuestDisplayName,
@@ -536,13 +537,22 @@ async function startServer() {
     return out;
   };
 
+  const ENV_CORS_ALLOWED = new Set(
+    (process.env.CORS_ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+
   const isOriginAllowed = (origin: string, forwardedHost: string): boolean => {
     if (!origin) return false;
-    if (ALLOWED_NATIVE_ORIGINS.has(origin)) return true;
+    if (ALLOWED_NATIVE_ORIGINS.has(origin) || ENV_CORS_ALLOWED.has(origin)) return true;
     try {
       const parsed = new URL(origin);
       return (
         ALLOWED_APP_HOSTS.has(parsed.host) ||
+        ENV_CORS_ALLOWED.has(parsed.origin) ||
+        ENV_CORS_ALLOWED.has(parsed.host) ||
         parsed.host.endsWith('.run.app') ||
         (Boolean(forwardedHost) && parsed.host === forwardedHost)
       );
@@ -667,7 +677,18 @@ async function startServer() {
   });
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, status: 'healthy', timestamp: Date.now() });
+    let dbOk = false;
+    try {
+      const row = sqliteDb.prepare('SELECT 1 AS ok').get() as { ok?: number } | undefined;
+      dbOk = row?.ok === 1;
+    } catch {
+      dbOk = false;
+    }
+    if (!dbOk) {
+      res.status(503).json({ ok: false, db: 'error', status: 'degraded', timestamp: Date.now() });
+      return;
+    }
+    res.json({ ok: true, db: 'sqlite', status: 'healthy', timestamp: Date.now() });
   });
 
   app.get('/api/guest/config', (_req, res) => {
@@ -3698,6 +3719,11 @@ async function startServer() {
         return;
       }
       const p = msg.payload ?? {};
+
+      if (msg.type === 'platform_ping') {
+        ws.send(JSON.stringify({ type: 'platform_pong', payload: { ts: Date.now() } }));
+        return;
+      }
 
       if (msg.type === 'platform_register') {
         const guest = ensureEcoAuthed(p.authToken);

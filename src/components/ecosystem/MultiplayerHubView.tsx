@@ -6,10 +6,13 @@ import {
   Crown,
   Globe,
   LogOut,
+  MapPin,
   Play,
   Radio,
+  RefreshCw,
   Search,
   Send,
+  Settings,
   ShieldAlert,
   Wifi,
   X,
@@ -17,6 +20,10 @@ import {
 import { getCharacterById } from '../../game/characters/characterRegistry';
 import { FriendWithAvatar } from '../../game/platform/guestClient';
 import { isNativeAndroidNearbySupported } from '../../game/multiplayer/nearbyBridge';
+import {
+  getCustomBackendOrigin,
+  getNativeBackendOrigin,
+} from '../../game/network/serverUrl';
 import {
   SharedMultiplayerSnapshot,
   sharedMultiplayer,
@@ -58,8 +65,27 @@ export const MultiplayerHubView: React.FC<MultiplayerHubViewProps> = ({
   const [copiedCode, setCopiedCode] = useState(false);
 
   const isAndroidNative = isNativeAndroidNearbySupported();
+  const activeBackendOrigin = getNativeBackendOrigin() ?? '';
+  const [serverUrlInput, setServerUrlInput] = useState<string>(
+    () => getCustomBackendOrigin() || activeBackendOrigin || ''
+  );
+  const [showServerUrlConfig, setShowServerUrlConfig] = useState(
+    () => isAndroidNative && !activeBackendOrigin
+  );
   const activeRoom = mpState.currentRoom;
   const isHost = activeRoom ? activeRoom.hostUid === myUid : false;
+
+  const missingPerms = mpState.nearbyCapabilities.missingPermissions ?? [];
+  const needsLocationToggle = mpState.nearbyCapabilities.locationEnabled === false;
+  const needsBluetoothToggle = mpState.nearbyCapabilities.bluetoothEnabled === false;
+  const permLabelAr: Record<string, string> = {
+    BLUETOOTH_SCAN: 'بحث البلوتوث',
+    BLUETOOTH_ADVERTISE: 'بث البلوتوث',
+    BLUETOOTH_CONNECT: 'اتصال البلوتوث',
+    NEARBY_WIFI_DEVICES: 'أجهزة Wi-Fi القريبة',
+    ACCESS_COARSE_LOCATION: 'الموقع التقريبي',
+    ACCESS_FINE_LOCATION: 'الموقع الدقيق',
+  };
 
   const handleSelectGame = (g: EcosystemGameId) => {
     setSelectedGame(g);
@@ -320,29 +346,93 @@ export const MultiplayerHubView: React.FC<MultiplayerHubViewProps> = ({
           {/* ONLINE TAB */}
           {tab === 'online' && (!activeRoom || activeRoom.transport !== 'online') && (
             <div className="space-y-4">
-              <div className="bg-slate-950/85 border border-slate-800 rounded-2xl p-4 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-bold">
-                  <Wifi
-                    className={`w-4 h-4 ${
-                      mpState.connectionStatus === 'connected' ? 'text-emerald-400' : 'text-amber-400'
-                    }`}
-                  />
-                  <span className="text-slate-200">
-                    حالة خادم الأونلاين:{' '}
-                    {mpState.connectionStatus === 'connected'
-                      ? 'متصل جاهز'
-                      : mpState.connectionStatus === 'reconnecting'
-                        ? 'جاري إعادة الاتصال...'
-                        : 'جاري الاتصال...'}
-                  </span>
+              <div className="bg-slate-950/85 border border-slate-800 rounded-2xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold">
+                    <Wifi
+                      className={`w-4 h-4 ${
+                        mpState.connectionStatus === 'connected'
+                          ? 'text-emerald-400'
+                          : mpState.connectionStatus === 'disconnected'
+                            ? 'text-rose-400'
+                            : 'text-amber-400'
+                      }`}
+                    />
+                    <span className="text-slate-200">
+                      حالة خادم الأونلاين:{' '}
+                      {mpState.connectionStatus === 'connected'
+                        ? 'متصل جاهز'
+                        : mpState.connectionStatus === 'reconnecting'
+                          ? 'جاري إعادة الاتصال...'
+                          : mpState.connectionStatus === 'connecting'
+                            ? 'جاري الاتصال...'
+                            : 'غير متصل'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {isAndroidNative && (
+                      <button
+                        onClick={() => setShowServerUrlConfig((v) => !v)}
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold cursor-pointer"
+                      >
+                        {showServerUrlConfig ? 'إخفاء العنوان' : 'عنوان الخادم'}
+                      </button>
+                    )}
+                    {mpState.connectionStatus !== 'connected' && (
+                      <button
+                        onClick={() => sharedMultiplayer.connectOnline()}
+                        className="px-3 py-1.5 rounded-xl bg-sky-500 text-slate-950 text-xs font-black cursor-pointer"
+                      >
+                        إعادة اتصال
+                      </button>
+                    )}
+                  </div>
                 </div>
-                {mpState.connectionStatus !== 'connected' && (
-                  <button
-                    onClick={() => sharedMultiplayer.connectOnline()}
-                    className="px-3 py-1.5 rounded-xl bg-sky-500 text-slate-950 text-xs font-black cursor-pointer"
-                  >
-                    إعادة اتصال
-                  </button>
+
+                {mpState.connectionStatus !== 'connected' && mpState.serverDiagnostic?.errorAr && (
+                  <div className="text-[11px] font-bold text-amber-200 bg-amber-950/50 border border-amber-500/40 rounded-xl p-2.5 leading-relaxed">
+                    <div>{mpState.serverDiagnostic.errorAr}</div>
+                    {mpState.serverDiagnostic.origin && (
+                      <div dir="ltr" className="text-[10px] font-mono text-amber-300/90 mt-1">
+                        {mpState.serverDiagnostic.origin}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {isAndroidNative && (showServerUrlConfig || !activeBackendOrigin) && (
+                  <div className="pt-2 border-t border-slate-800 space-y-2">
+                    <div className="text-[11px] font-bold text-slate-300">
+                      عنوان خادم SHAASHBOON العام (HTTPS) للاتصال من APK أندرويد:
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        type="url"
+                        dir="ltr"
+                        value={serverUrlInput}
+                        onChange={(e) => setServerUrlInput(e.target.value)}
+                        placeholder="https://your-shaashboon-server.example.com"
+                        className="flex-1 min-w-[200px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sky-200 font-mono text-xs focus:outline-none"
+                      />
+                      <button
+                        onClick={() => void sharedMultiplayer.configureCustomServerUrl(serverUrlInput)}
+                        className="px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs cursor-pointer"
+                      >
+                        حفظ والاتصال
+                      </button>
+                      {getCustomBackendOrigin() && (
+                        <button
+                          onClick={() => {
+                            setServerUrlInput('');
+                            void sharedMultiplayer.configureCustomServerUrl(null);
+                          }}
+                          className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs cursor-pointer"
+                        >
+                          مسح
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 )}
               </div>
 
@@ -426,18 +516,71 @@ export const MultiplayerHubView: React.FC<MultiplayerHubViewProps> = ({
                     <CheckCircle2 className="w-4 h-4" />
                     <span>
                       حالة أذونات البلوتوث والأجهزة القريبة:{' '}
-                      {mpState.nearbyCapabilities.permissionsGranted ? 'ممنوحة وجاهزة' : 'تحتاج موافقة'}
+                      {mpState.nearbyCapabilities.permissionsGranted &&
+                      !needsLocationToggle &&
+                      !needsBluetoothToggle
+                        ? 'ممنوحة وجاهزة'
+                        : 'تحتاج إعداد / موافقة'}
                     </span>
                   </div>
-                  {isAndroidNative && !mpState.nearbyCapabilities.permissionsGranted && (
-                    <button
-                      onClick={() => void sharedMultiplayer.requestNearbyPermissions()}
-                      className="px-3.5 py-1.5 rounded-xl bg-emerald-500 text-slate-950 font-black text-xs cursor-pointer"
-                    >
-                      منح الأذونات الآن
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isAndroidNative && (
+                      <button
+                        onClick={() => void sharedMultiplayer.refreshNearbyCapabilities()}
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>تحديث</span>
+                      </button>
+                    )}
+                    {isAndroidNative && !mpState.nearbyCapabilities.permissionsGranted && (
+                      <button
+                        onClick={() => void sharedMultiplayer.requestNearbyPermissions()}
+                        className="px-3.5 py-1.5 rounded-xl bg-emerald-500 text-slate-950 font-black text-xs cursor-pointer"
+                      >
+                        منح الأذونات الآن
+                      </button>
+                    )}
+                    {isAndroidNative &&
+                      (mpState.nearbyCapabilities.permanentlyDenied || missingPerms.length > 0) && (
+                        <button
+                          onClick={() => void sharedMultiplayer.openNearbyAppSettings()}
+                          className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 font-bold text-xs flex items-center gap-1 cursor-pointer"
+                        >
+                          <Settings className="w-3.5 h-3.5" />
+                          <span>إعدادات التطبيق</span>
+                        </button>
+                      )}
+                    {isAndroidNative && needsLocationToggle && (
+                      <button
+                        onClick={() => void sharedMultiplayer.openNearbyLocationSettings()}
+                        className="px-3 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/50 text-sky-200 font-bold text-xs flex items-center gap-1 cursor-pointer"
+                      >
+                        <MapPin className="w-3.5 h-3.5" />
+                        <span>تشغيل الموقع (GPS)</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {isAndroidNative &&
+                  (missingPerms.length > 0 || needsLocationToggle || needsBluetoothToggle) && (
+                    <div className="text-[11px] font-bold text-amber-200 bg-amber-950/45 border border-amber-500/40 rounded-xl p-2.5 space-y-1">
+                      {missingPerms.length > 0 && (
+                        <div>
+                          أذونات ناقصة: {missingPerms.map((p) => permLabelAr[p] ?? p).join('، ')}
+                        </div>
+                      )}
+                      {needsLocationToggle && (
+                        <div>
+                          خدمة الموقع (Location / GPS) مغلقة على الهاتف — خدمات Google Nearby تتطلب تفعيلها لاكتشاف الأجهزة القريبة.
+                        </div>
+                      )}
+                      {needsBluetoothToggle && (
+                        <div>البلوتوث مغلق على الهاتف — فعّل البلوتوث قبل بدء البث أو البحث.</div>
+                      )}
+                    </div>
+                  )}
 
                 {mpState.nearbyStatusMsg && (
                   <div className="text-xs font-bold text-sky-300">{mpState.nearbyStatusMsg}</div>

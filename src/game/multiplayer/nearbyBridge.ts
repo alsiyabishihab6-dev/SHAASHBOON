@@ -5,6 +5,11 @@ export interface NearbyCapabilitiesResult {
   available: boolean;
   gmsStatus: number;
   permissionsGranted: boolean;
+  missingPermissions?: string[];
+  permanentlyDenied?: boolean;
+  locationEnabled?: boolean;
+  bluetoothEnabled?: boolean;
+  wifiEnabled?: boolean;
   sdkInt: number;
   isAdvertising: boolean;
   isDiscovering: boolean;
@@ -38,6 +43,8 @@ export interface NearbyPayloadEvent {
 export interface NearbyPlayPluginInterface {
   getCapabilitiesAndPermissions(): Promise<NearbyCapabilitiesResult>;
   requestNearbyPermissions(): Promise<NearbyCapabilitiesResult>;
+  openAppSettings(): Promise<void>;
+  openLocationSettings(): Promise<void>;
   startAdvertising(options: { endpointName: string }): Promise<NearbyCapabilitiesResult>;
   startDiscovery(): Promise<NearbyCapabilitiesResult>;
   requestConnection(options: { endpointId: string; endpointName: string }): Promise<void>;
@@ -84,6 +91,11 @@ export async function getNearbyCapabilities(): Promise<NearbyCapabilitiesResult>
       available: false,
       gmsStatus: -1,
       permissionsGranted: false,
+      missingPermissions: [],
+      permanentlyDenied: false,
+      locationEnabled: true,
+      bluetoothEnabled: true,
+      wifiEnabled: true,
       sdkInt: 0,
       isAdvertising: false,
       isDiscovering: false,
@@ -98,6 +110,16 @@ export async function requestNativeNearbyPermissions(): Promise<NearbyCapabiliti
     throw new Error('اللعب القريب عبر البلوتوث متاح فقط على تطبيق Android المثبّت (APK).');
   }
   return NativeNearbyPlay.requestNearbyPermissions();
+}
+
+export async function openNativeAppSettings(): Promise<void> {
+  if (!isNativeAndroidNearbySupported()) return;
+  await NativeNearbyPlay.openAppSettings();
+}
+
+export async function openNativeLocationSettings(): Promise<void> {
+  if (!isNativeAndroidNearbySupported()) return;
+  await NativeNearbyPlay.openLocationSettings();
 }
 
 export function getNearbyPlugin(): NearbyPlayPluginInterface | null {
