@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
-import { User } from 'firebase/auth';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   Copy,
   Link2,
+  Pencil,
   RefreshCw,
   Search,
   Send,
@@ -16,11 +16,12 @@ import {
 import {
   cancelOutgoingFriendRequest,
   FriendWithAvatar,
+  GuestSessionUser,
   lookupPlayerByIdOrUsername,
   removeFriendRecord,
   respondFriendRequest,
   sendFriendRequest,
-} from '../../game/firebase/firebaseClient';
+} from '../../game/platform/guestClient';
 import { FpsFriendRequest } from '../../game/types';
 import { getCharacterById } from '../../game/characters/characterRegistry';
 import { CharacterAvatar } from '../CharacterAvatar';
@@ -34,7 +35,7 @@ export interface OnlineUserPresence {
 }
 
 interface ChainsFriendsModalProps {
-  authUser: User | null;
+  authUser: GuestSessionUser | null;
   username: string;
   playerId: string | null;
   selectedCharacterId: string;
@@ -47,7 +48,7 @@ interface ChainsFriendsModalProps {
   activeRoomCode: string | null;
   incomingInvite: IncomingChainsInvite | null;
   inviteFeedback: string | null;
-  onSignInGoogle: () => Promise<void>;
+  onBootstrapSession?: () => Promise<void>;
   onSaveUsername: (name: string) => Promise<void>;
   onRefreshOnline: () => void;
   onInviteFriendToMap: (friendUid: string, friendUsername: string) => void;
@@ -70,7 +71,7 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
   activeRoomCode,
   incomingInvite,
   inviteFeedback,
-  onSignInGoogle,
+  onBootstrapSession,
   onSaveUsername,
   onRefreshOnline,
   onInviteFriendToMap,
@@ -80,6 +81,7 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
 }) => {
   const [tab, setTab] = useState<'friends' | 'requests' | 'add'>('friends');
   const [nameInput, setNameInput] = useState(username || '');
+  const [editingName, setEditingName] = useState(false);
   const [searchInput, setSearchInput] = useState('');
   const [searchResult, setSearchResult] = useState<{
     uid: string;
@@ -90,6 +92,10 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState(false);
+
+  useEffect(() => {
+    setNameInput(username || '');
+  }, [username]);
 
   const onlineMap = new Map(onlineUsers.map((u) => [u.uid, u]));
   const onlineFriendsCount = friends.filter((f) => onlineMap.has(f.uid)).length;
@@ -109,7 +115,11 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
       if (!found) {
         setErrMsg('لم يتم العثور على لاعب مسجل بهذا الاسم أو المعرّف.');
       } else {
-        setSearchResult(found);
+        setSearchResult({
+          uid: found.uid,
+          username: found.displayName,
+          playerId: found.playerId,
+        });
       }
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : 'تعذر إتمام البحث.');
@@ -236,7 +246,7 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
             <button
               type="button"
               disabled={authBusy}
-              onClick={() => void onSignInGoogle()}
+              onClick={() => void onBootstrapSession?.()}
               className="bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-black text-sm px-6 py-3 rounded-2xl cursor-pointer"
             >
               {authBusy ? 'جاري التفعيل...' : 'إعادة تفعيل الحساب التلقائي'}
@@ -247,7 +257,7 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
             {/* Player ID & Active Room Quick Bar */}
             <div className="bg-slate-950/90 border border-slate-800 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2">
-                <span className="text-slate-400 font-bold">معرّفك لإرساله لأصدقائك:</span>
+                <span className="text-slate-400 font-bold">معرّفك الثابت لإرساله لأصدقائك:</span>
                 <span className="font-black text-amber-300 tabular-nums">
                   {playerId || username}
                 </span>
@@ -263,6 +273,14 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
                 )}
               </div>
               <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingName((v) => !v)}
+                  className="bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold px-2.5 py-1 rounded-lg flex items-center gap-1 cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>تعديل الاسم</span>
+                </button>
                 {activeRoomCode && (
                   <span className="bg-emerald-950 border border-emerald-500/50 text-emerald-300 font-black px-2.5 py-1 rounded-lg flex items-center gap-1 tabular-nums">
                     <Link2 className="w-3.5 h-3.5" />
@@ -280,8 +298,8 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
               </div>
             </div>
 
-            {/* Optional quick username registration if user has no saved cloud username */}
-            {!username && (
+            {/* Guest Display Name Editor */}
+            {(!username || editingName) && (
               <div className="bg-amber-950/60 border border-amber-500/50 rounded-2xl p-3 flex flex-wrap items-center gap-2">
                 <input
                   type="text"
@@ -294,7 +312,18 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
                 <button
                   type="button"
                   disabled={authBusy}
-                  onClick={() => void onSaveUsername(nameInput)}
+                  onClick={() => {
+                    setErrMsg(null);
+                    setStatusMsg(null);
+                    void onSaveUsername(nameInput)
+                      .then(() => {
+                        setEditingName(false);
+                        setStatusMsg('تم حفظ اسم اللاعب الجديد ومزامنته!');
+                      })
+                      .catch((e: unknown) => {
+                        setErrMsg(e instanceof Error ? e.message : 'تعذر حفظ الاسم.');
+                      });
+                  }}
                   className="bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs px-4 py-2 rounded-xl cursor-pointer"
                 >
                   حفظ الاسم

@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { getCharacterById } from '../../game/characters/characterRegistry';
-import { FriendWithAvatar } from '../../game/firebase/firebaseClient';
+import { FriendWithAvatar } from '../../game/platform/guestClient';
 import { isNativeAndroidNearbySupported } from '../../game/multiplayer/nearbyBridge';
 import {
   SharedMultiplayerSnapshot,

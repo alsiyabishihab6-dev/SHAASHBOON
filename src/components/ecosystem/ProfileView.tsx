@@ -5,7 +5,7 @@ import {
   Coins,
   Copy,
   KeyRound,
-  Link2,
+  Lock,
   Share2,
   ShieldCheck,
   Trophy,
@@ -14,10 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { CHARACTERS, getCharacterById } from '../../game/characters/characterRegistry';
-import {
-  checkPlayerIdAvailability,
-  signInWithGooglePopup,
-} from '../../game/firebase/firebaseClient';
+import { checkDisplayNameAvailability } from '../../game/platform/guestClient';
 import {
   ShaashboonAccountState,
   shareShaashboonIdText,
@@ -33,7 +30,6 @@ interface ProfileViewProps {
   onUpdateProfile: (displayName: string, playerId: string, avatarId: string) => Promise<void>;
   onCreateRecoveryVault: (pin: string) => Promise<{ recoveryKey: string }>;
   onRestoreRecoveryVault: (recoveryKey: string, pin: string) => Promise<void>;
-  onGoogleLinked?: () => Promise<void>;
   onClose: () => void;
 }
 
@@ -44,19 +40,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onUpdateProfile,
   onCreateRecoveryVault,
   onRestoreRecoveryVault,
-  onGoogleLinked,
   onClose,
 }) => {
-  const [displayName, setDisplayName] = useState(
-    account?.displayName || save.shaashboonAccount?.displayName || 'بطل شعشبون'
-  );
-  const [playerId, setPlayerId] = useState(
-    account?.playerId || save.shaashboonAccount?.playerId || 'SHA-NEW001'
-  );
+  const fixedPlayerId = account?.playerId || save.shaashboonAccount?.playerId || 'SHA-NEW001';
+  const currentDisplayName =
+    account?.displayName || save.shaashboonAccount?.displayName || 'لاعب شعشبون';
+  const [displayName, setDisplayName] = useState(currentDisplayName);
   const [avatarId, setAvatarId] = useState(
     account?.avatarId || save.accountAvatarId || save.selectedCharacterId || 'mc_flame_hood'
   );
-  const [pidStatus, setPidStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [nameStatus, setNameStatus] = useState<{ ok: boolean; msg: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -87,16 +80,20 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     }
   })();
 
-  const handleCheckPid = async () => {
+  const handleCheckName = async () => {
     setErrorMsg(null);
-    const res = await checkPlayerIdAvailability(playerId, account?.uid);
-    setPlayerId(res.normalized);
-    setPidStatus({
+    const clean = displayName.trim();
+    if (clean === currentDisplayName) {
+      setNameStatus({ ok: true, msg: 'هذا هو اسمك الحالي.' });
+      return;
+    }
+    const res = await checkDisplayNameAvailability(clean);
+    setNameStatus({
       ok: res.valid && res.available,
       msg:
         res.valid && res.available
-          ? `المعرّف ${res.normalized} متاح للتبديل الفوري بدون فقدان الأصدقاء أو التقدم.`
-          : res.reasonAr || 'المعرّف غير متاح.',
+          ? `الاسم «${res.sanitized}» متاح للاستخدام الفوري.`
+          : res.reasonAr || 'الاسم غير متاح.',
     });
   };
 
@@ -106,8 +103,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setFeedback(null);
     setErrorMsg(null);
     try {
-      await onUpdateProfile(displayName.trim(), playerId.trim().toUpperCase(), avatarId);
-      setFeedback('تم تحديث SHAASHBOON ID وملفك الشخصي وحفظ جميع إحصائياتك بنجاح.');
+      await onUpdateProfile(displayName.trim(), fixedPlayerId, avatarId);
+      setFeedback('تم تحديث اسم اللاعب والملف الشخصي ومزامنة جميع الغرف والأصدقاء مع ثبات معرّف اللاعب.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'تعذر تحديث الملف الشخصي.');
     } finally {
@@ -147,21 +144,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     }
   };
 
-  const handleOptionalGoogleLink = async () => {
-    setRecoveryBusy(true);
-    setErrorMsg(null);
-    setFeedback(null);
-    try {
-      await signInWithGooglePopup('profile');
-      if (onGoogleLinked) await onGoogleLinked();
-      setFeedback('تم ربط حساب Google الاختياري كنسخة أمان إضافية لحسابك.');
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'تعذر ربط Google الاختياري.');
-    } finally {
-      setRecoveryBusy(false);
-    }
-  };
-
   const copyText = async (txt: string) => {
     try {
       await navigator.clipboard.writeText(txt);
@@ -181,7 +163,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <div>
               <h2 className="text-lg sm:text-xl font-black text-amber-300">الملف الشخصي — SHAASHBOON ID</h2>
               <div className="text-xs text-slate-400 flex items-center gap-3 flex-wrap">
-                <span className="font-mono text-amber-200 font-black">{account?.playerId || playerId}</span>
+                <span className="font-mono text-amber-200 font-black">{fixedPlayerId}</span>
                 <span className="inline-flex items-center gap-1">
                   <Calendar className="w-3.5 h-3.5 text-sky-400" />
                   انضم: {createdDateStr}
@@ -245,17 +227,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </div>
           )}
 
-          {/* Edit Display Name, Avatar & Changeable Public Player ID */}
+          {/* Edit Display Name & Avatar (Immutable Player ID) */}
           <form onSubmit={handleSaveProfile} className="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-sm font-black text-white flex items-center gap-2">
                 <UserCheck className="w-4 h-4 text-amber-400" />
-                <span>تعديل الهوية والاسم ومعرّف اللاعب العام</span>
+                <span>تعديل اسم اللاعب والهوية</span>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => void copyText(account?.playerId || playerId)}
+                  onClick={() => void copyText(fixedPlayerId)}
                   className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold flex items-center gap-1 cursor-pointer"
                 >
                   {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
@@ -263,9 +245,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    void shareShaashboonIdText(displayName, account?.playerId || playerId)
-                  }
+                  onClick={() => void shareShaashboonIdText(displayName, fixedPlayerId)}
                   className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 text-xs font-bold flex items-center gap-1 cursor-pointer"
                 >
                   <Share2 className="w-3.5 h-3.5" />
@@ -276,47 +256,49 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-bold text-slate-300 mb-1">الاسم الظاهر</label>
-                <input
-                  type="text"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  minLength={2}
-                  maxLength={24}
-                  required
-                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-bold text-sm focus:outline-none focus:border-amber-400"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-300 mb-1">
-                  معرّف اللاعب العام (قابل للتغيير بأمان)
-                </label>
+                <label className="block text-xs font-bold text-slate-300 mb-1">اسم اللاعب الظاهر</label>
                 <div className="flex gap-2">
                   <input
                     type="text"
-                    dir="ltr"
-                    value={playerId}
+                    value={displayName}
                     onChange={(e) => {
-                      setPlayerId(e.target.value.toUpperCase());
-                      setPidStatus(null);
+                      setDisplayName(e.target.value);
+                      setNameStatus(null);
                     }}
-                    maxLength={10}
-                    className="flex-1 bg-slate-900 border border-amber-400/50 rounded-xl px-3 py-2 text-amber-300 font-mono font-black text-sm focus:outline-none"
+                    minLength={2}
+                    maxLength={24}
+                    required
+                    className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-bold text-sm focus:outline-none focus:border-amber-400"
                   />
                   <button
                     type="button"
-                    onClick={() => void handleCheckPid()}
+                    onClick={() => void handleCheckName()}
                     className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-black text-white cursor-pointer"
                   >
                     تحقق
                   </button>
                 </div>
-                {pidStatus && (
-                  <p className={`mt-1 text-[11px] font-bold ${pidStatus.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
-                    {pidStatus.msg}
+                {nameStatus && (
+                  <p className={`mt-1 text-[11px] font-bold ${nameStatus.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+                    {nameStatus.msg}
                   </p>
                 )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-300 mb-1 flex items-center gap-1">
+                  <Lock className="w-3.5 h-3.5 text-amber-400" />
+                  <span>معرّف اللاعب الثابت (Player ID)</span>
+                </label>
+                <div
+                  dir="ltr"
+                  className="w-full bg-slate-900/70 border border-amber-400/40 rounded-xl px-3 py-2 text-amber-300 font-mono font-black text-sm select-all"
+                >
+                  {fixedPlayerId}
+                </div>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  ثابت ومرتبط بحسابك — لا يتغير أبداً عند تعديل الاسم.
+                </p>
               </div>
             </div>
 
@@ -370,7 +352,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   إنشاء مفتاح استرداد مشفّر + PIN
                 </div>
                 <p className="text-[11px] text-slate-400 leading-relaxed">
-                  احمِ معرّفك {account?.playerId || playerId} وجميع ألعابك بمفتاح سري لاسترجاع الحساب عند حذف التطبيق أو تبديل الهاتف.
+                  احمِ معرّفك {fixedPlayerId} وجميع ألعابك بمفتاح سري لاسترجاع الحساب عند حذف التطبيق أو تبديل الهاتف.
                 </p>
                 <div className="flex gap-2">
                   <input
@@ -438,23 +420,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
-              <div className="text-xs text-slate-400">
-                {account?.googleLinked
-                  ? 'الحساب مرتبط اختيارياً بـ Google للنسخ الاحتياطي الإضافي.'
-                  : 'اختياري تماماً: يمكنك ربط حساب Google لحفظ نسخة سحابية إضافية دون التأثير على لعبك الحالي.'}
-              </div>
-              {!account?.googleLinked && (
-                <button
-                  type="button"
-                  disabled={recoveryBusy}
-                  onClick={() => void handleOptionalGoogleLink()}
-                  className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Link2 className="w-3.5 h-3.5 text-sky-400" />
-                  <span>ربط Google (اختياري)</span>
-                </button>
-              )}
+            <div className="text-xs text-slate-400 pt-2 border-t border-slate-800">
+              خزنة الاسترداد المشفرة تحفظ معرّفك الثابت <span className="font-mono text-amber-300">{fixedPlayerId}</span> وتقدم الألعاب الأربع بدون الحاجة لأي حساب Google أو بريد إلكتروني.
             </div>
           </div>
         </div>

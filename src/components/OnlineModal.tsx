@@ -3,7 +3,6 @@ import {
   CheckCircle2,
   Cloud,
   LogIn,
-  LogOut,
   PlusCircle,
   RefreshCw,
   Shield,
@@ -15,7 +14,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { CHARACTERS, getCharacterById } from '../game/characters/characterRegistry';
-import { getApiUrl } from '../game/network/serverUrl';
+import { apiFetch } from '../game/network/serverUrl';
 import { OnlineBossDef, OnlineGameMode } from '../game/types';
 import { CharacterAvatar } from './CharacterAvatar';
 
@@ -33,17 +32,14 @@ export interface OpenRoomInfo {
 
 interface OnlineModalProps {
   isSignedIn: boolean;
-  userEmail: string | null;
   playerId?: string | null;
   username: string | null;
   accountAvatarId?: string;
   authBusy: boolean;
   authError: string | null;
-  onSignInGoogle: () => Promise<void>;
   onBootstrapSession?: () => Promise<void>;
   onSaveUsername: (username: string) => Promise<void>;
   onSelectAccountAvatar?: (avatarId: string) => void;
-  onSignOut: () => Promise<void>;
   onStartOnlineBattle: (roomCode: string, mode: OnlineGameMode, boss: OnlineBossDef) => void;
   onClose: () => void;
 }
@@ -131,8 +127,8 @@ export const OnlineModal: React.FC<OnlineModalProps> = ({
     setLoadingRooms(true);
     try {
       const [bossRes, roomsRes] = await Promise.all([
-        fetch(getApiUrl('/api/bosses')),
-        fetch(getApiUrl('/api/rooms')),
+        apiFetch('/api/bosses'),
+        apiFetch('/api/rooms'),
       ]);
       if (bossRes.ok) {
         const bJson = (await bossRes.json()) as { bosses?: OnlineBossDef[] };
@@ -158,9 +154,8 @@ export const OnlineModal: React.FC<OnlineModalProps> = ({
   const handleQuickMatch = async () => {
     setMatchingBusy(true);
     try {
-      const res = await fetch(getApiUrl('/api/matchmake'), {
+      const res = await apiFetch('/api/matchmake', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode: selectedMode, bossId: selectedBoss.id }),
       });
       if (res.ok) {

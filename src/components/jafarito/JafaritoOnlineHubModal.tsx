@@ -13,18 +13,18 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { User } from 'firebase/auth';
 import QRCode from 'qrcode';
 import {
   cancelOutgoingFriendRequest,
   FriendWithAvatar,
+  GuestSessionUser,
   lookupPlayerByIdOrUsername,
   respondFriendRequest,
   sendFriendRequest,
   subscribeFriendsList,
   subscribeIncomingFriendRequests,
   subscribeOutgoingFriendRequests,
-} from '../../game/firebase/firebaseClient';
+} from '../../game/platform/guestClient';
 import { getWsUrl } from '../../game/network/serverUrl';
 import { FpsFriendRequest, JafaritoCoopRoomState, JafaritoDifficulty } from '../../game/types';
 
@@ -33,12 +33,12 @@ interface BarcodeDetectorLike {
 }
 
 interface JafaritoOnlineHubModalProps {
-  authUser: User | null;
+  authUser: GuestSessionUser | null;
   onlineUsername: string | null;
   playerId: string | null;
   authBusy: boolean;
   authError: string | null;
-  onSignInGoogle: () => Promise<void>;
+  onBootstrapSession?: () => Promise<void>;
   onSaveUsername: (name: string) => Promise<void>;
   onLaunchCoopMatch: (opts: {
     roomCode: string;
@@ -54,7 +54,7 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
   playerId,
   authBusy,
   authError,
-  onSignInGoogle,
+  onBootstrapSession,
   onSaveUsername,
   onLaunchCoopMatch,
   onClose,
@@ -195,7 +195,11 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
   const runLookupAndShow = async (q: string) => {
     setFriendFeedback(null);
     const res = await lookupPlayerByIdOrUsername(q);
-    setSearchResult(res);
+    setSearchResult(
+      res
+        ? { uid: res.uid, username: res.displayName, playerId: res.playerId }
+        : null
+    );
     if (!res) {
       setFriendFeedback('لم يتم العثور على لاعب بهذا المعرّف (SHA-XXXXXX) أو الاسم.');
     }
@@ -339,12 +343,12 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
         {!authUser ? (
           <div className="bg-zinc-900/85 border border-zinc-800 rounded-2xl p-5 text-center space-y-3">
             <p className="text-sm font-bold text-zinc-200">
-              تفعيل جلسة SHAASHBOON ID التلقائية (SHA-XXXXXX) وكود QR واللعب الجماعي بدون Google
+              تفعيل جلسة SHAASHBOON ID التلقائية (SHA-XXXXXX) وكود QR واللعب الجماعي بدون تسجيل دخول
             </p>
             <button
               type="button"
               disabled={authBusy}
-              onClick={() => void onSignInGoogle()}
+              onClick={() => void onBootstrapSession?.()}
               className="px-6 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-sm cursor-pointer disabled:opacity-50"
             >
               {authBusy ? 'جاري التفعيل...' : 'تفعيل SHAASHBOON ID الآن'}

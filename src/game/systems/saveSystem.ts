@@ -126,7 +126,7 @@ export function createInitialSave(): SaveData {
     settings: { ...DEFAULT_SETTINGS },
     googleProfile: {
       connected: false,
-      playerName: 'SHIHAB AL SIYABI',
+      playerName: 'لاعب شعشبون',
       lastSyncedAt: null,
     },
   };
@@ -279,8 +279,14 @@ export function loadSaveData(): SaveData {
           }
         : undefined,
       googleProfile: {
-        ...base.googleProfile,
-        ...(parsed.googleProfile ?? {}),
+        connected: Boolean(parsed.googleProfile?.connected ?? false),
+        playerName: String(
+          parsed.googleProfile?.playerName ??
+            parsed.shaashboonAccount?.displayName ??
+            base.googleProfile?.playerName ??
+            'لاعب شعشبون'
+        ),
+        lastSyncedAt: parsed.googleProfile?.lastSyncedAt ?? null,
       },
       completedLevels: parsed.completedLevels ?? {},
       unlockedCharacters: unlocked,

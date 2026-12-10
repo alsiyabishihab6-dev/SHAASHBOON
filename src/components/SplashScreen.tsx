@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Crosshair, Sparkles, Volume2 } from 'lucide-react';
 
 interface SplashScreenProps {
@@ -17,29 +17,74 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   const [progress, setProgress] = useState(0);
   const [fadeOut, setFadeOut] = useState(false);
 
+  const onFinishRef = useRef(onFinish);
+  onFinishRef.current = onFinish;
+
+  const finishedRef = useRef(false);
+  const finishTimerRef = useRef<number | null>(null);
+
+  const triggerFinish = useCallback((delayMs: number) => {
+    if (finishedRef.current) return;
+    finishedRef.current = true;
+    setProgress(100);
+    setFadeOut(true);
+    finishTimerRef.current = window.setTimeout(() => {
+      finishTimerRef.current = null;
+      onFinishRef.current();
+    }, delayMs);
+  }, []);
+
   useEffect(() => {
-    const start = performance.now();
+    finishedRef.current = false;
+    setFadeOut(false);
+    setProgress(0);
+
+    const wallStart = Date.now();
     const duration = variant === 'main' ? 1900 : 1400;
+    let rafStart: number | null = null;
     let raf = 0;
 
-    const tick = (now: number) => {
-      const ratio = Math.min(1, (now - start) / duration);
-      setProgress(Math.round(ratio * 100));
-      if (ratio < 1) {
-        raf = requestAnimationFrame(tick);
-      } else {
-        setFadeOut(true);
-        window.setTimeout(onFinish, 260);
+    const advance = (elapsedMs: number) => {
+      if (finishedRef.current) return;
+      const safeElapsed = Math.max(0, elapsedMs);
+      const ratio = Math.max(0, Math.min(1, safeElapsed / duration));
+      const nextPct = Math.max(0, Math.min(100, Math.round(ratio * 100)));
+      setProgress((prev) => (nextPct > prev ? nextPct : prev));
+      if (ratio >= 1) {
+        triggerFinish(260);
       }
     };
+
+    const tick = (now: number) => {
+      if (finishedRef.current) return;
+      if (rafStart === null) rafStart = now;
+      const rafElapsed = Math.max(0, now - rafStart);
+      const wallElapsed = Math.max(0, Date.now() - wallStart);
+      advance(Math.max(rafElapsed, wallElapsed));
+      if (!finishedRef.current) {
+        raf = requestAnimationFrame(tick);
+      }
+    };
+
     raf = requestAnimationFrame(tick);
 
-    return () => cancelAnimationFrame(raf);
-  }, [onFinish, variant]);
+    // Fallback interval/safety timer in case rAF is throttled on Android WebView or background tabs
+    const intervalId = window.setInterval(() => {
+      advance(Date.now() - wallStart);
+    }, 80);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearInterval(intervalId);
+      if (finishTimerRef.current !== null) {
+        window.clearTimeout(finishTimerRef.current);
+        finishTimerRef.current = null;
+      }
+    };
+  }, [triggerFinish, variant]);
 
   const handleSkip = () => {
-    setFadeOut(true);
-    window.setTimeout(onFinish, 140);
+    triggerFinish(140);
   };
 
   const isHarb = variant === 'harb';

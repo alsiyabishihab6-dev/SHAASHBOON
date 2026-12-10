@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import type { User } from 'firebase/auth';
-import { ensurePlayerIdClaim } from '../../game/firebase/firebaseClient';
+import {
+  GuestSessionUser,
+  recordMatchResultOnline,
+} from '../../game/platform/guestClient';
 import { jafaritoAudio } from '../../game/jafarito3d/jafaritoAudio';
 import { loadJafaritoSave, persistJafaritoSave } from '../../game/systems/saveSystem';
 import {
@@ -19,7 +21,7 @@ interface JafaritoAppProps {
   settings: GameSettings;
   psConnected: boolean;
   isCoarsePointer: boolean;
-  authUser: User | null;
+  authUser: GuestSessionUser | null;
   onlineUsername: string | null;
   playerIdOverride?: string | null;
   autoLaunchCoop?: {
@@ -30,7 +32,7 @@ interface JafaritoAppProps {
   } | null;
   authBusy: boolean;
   authError: string | null;
-  onSignInGoogle: () => Promise<void>;
+  onBootstrapSession?: () => Promise<void>;
   onSaveUsername: (name: string) => Promise<void>;
   onUpdateSettings: (next: GameSettings) => void;
   onExitToHub: () => void;
@@ -50,7 +52,7 @@ export const JafaritoApp: React.FC<JafaritoAppProps> = ({
   autoLaunchCoop = null,
   authBusy,
   authError,
-  onSignInGoogle,
+  onBootstrapSession,
   onSaveUsername,
   onUpdateSettings,
   onExitToHub,
@@ -88,26 +90,10 @@ export const JafaritoApp: React.FC<JafaritoAppProps> = ({
     jafaritoAudio.applySettings(settings);
   }, [settings]);
 
-  // Claim / fetch SHA-XXXXXX Player ID once signed in with username
+  // Derive immutable SHA-XXXXXX Player ID from active guest account
   useEffect(() => {
-    if (playerIdOverride) {
-      setPlayerId(playerIdOverride);
-      return;
-    }
-    if (!authUser || !onlineUsername) {
-      setPlayerId(null);
-      return;
-    }
-    let cancelled = false;
-    void ensurePlayerIdClaim(authUser, onlineUsername)
-      .then((pid) => {
-        if (!cancelled) setPlayerId(pid);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [authUser, onlineUsername, playerIdOverride]);
+    setPlayerId(playerIdOverride || authUser?.playerId || null);
+  }, [authUser?.playerId, playerIdOverride]);
 
   const commitJafSave = (updater: (prev: JafaritoSaveData) => JafaritoSaveData) => {
     setJafaritoSave((prev) => {
@@ -180,6 +166,18 @@ export const JafaritoApp: React.FC<JafaritoAppProps> = ({
               },
             };
           });
+          if (!coopSession || coopSession.transport === 'nearby') {
+            void recordMatchResultOnline({
+              gameId: 'jafarito',
+              roomCode: coopSession?.roomCode || `SOLO_${activeDifficulty.toUpperCase()}`,
+              mode: activeDifficulty,
+              won: true,
+              participants: authUser
+                ? [{ uid: authUser.uid, displayName: onlineUsername || authUser.displayName, playerId: playerId ?? undefined }]
+                : [],
+              summary: { elapsedSec: Math.max(0, Math.floor(elapsedSec)) },
+            }).catch(() => {});
+          }
         }}
         onExitToMenu={() => {
           setCoopSession(null);
@@ -228,7 +226,7 @@ export const JafaritoApp: React.FC<JafaritoAppProps> = ({
           playerId={playerId}
           authBusy={authBusy}
           authError={authError}
-          onSignInGoogle={onSignInGoogle}
+          onBootstrapSession={onBootstrapSession}
           onSaveUsername={onSaveUsername}
           onLaunchCoopMatch={({ roomCode, difficulty, isHost }) => {
             if (!authUser || !onlineUsername) return;

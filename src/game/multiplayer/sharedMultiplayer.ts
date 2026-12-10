@@ -1,4 +1,4 @@
-import { getApiUrl, getWsUrl } from '../network/serverUrl';
+import { apiFetch, getCurrentSessionToken, getWsUrl } from '../network/serverUrl';
 import {
   EcosystemGameId,
   JafaritoDifficulty,
@@ -160,13 +160,18 @@ class SharedMultiplayerController {
     displayName: string;
     avatarId: string;
   }): void {
-    const changed = !this.identity || this.identity.uid !== identity.uid;
+    const uidChanged = !this.identity || this.identity.uid !== identity.uid;
+    const profileChanged =
+      !this.identity ||
+      this.identity.displayName !== identity.displayName ||
+      this.identity.avatarId !== identity.avatarId;
     this.identity = identity;
-    if (changed || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (uidChanged || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
       this.connectOnline();
-    } else {
+    } else if (profileChanged) {
       this.sendOnline('platform_register', {
         ...this.identity,
+        authToken: getCurrentSessionToken(),
         currentGame: this.currentGame,
         statusText: this.statusText,
       });
@@ -241,6 +246,7 @@ class SharedMultiplayerController {
         if (this.identity) {
           this.sendOnline('platform_register', {
             ...this.identity,
+            authToken: getCurrentSessionToken(),
             currentGame: this.currentGame,
             statusText: this.statusText,
             reconnectRoomCode:
@@ -302,14 +308,9 @@ class SharedMultiplayerController {
   private async postPresenceHttp(): Promise<void> {
     if (!this.identity) return;
     try {
-      await fetch(getApiUrl('/api/platform/presence'), {
+      await apiFetch('/api/platform/presence', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          uid: this.identity.uid,
-          playerId: this.identity.playerId,
-          displayName: this.identity.displayName,
-          avatarId: this.identity.avatarId,
           currentGame: this.currentGame,
           status: this.statusText,
           roomCode: this.state.currentRoom?.roomCode ?? '',
@@ -324,8 +325,8 @@ class SharedMultiplayerController {
     if (!this.identity) return;
     try {
       const [usersRes, invRes] = await Promise.all([
-        fetch(getApiUrl('/api/platform/online-users')),
-        fetch(getApiUrl(`/api/platform/invites/${encodeURIComponent(this.identity.uid)}`)),
+        apiFetch('/api/platform/online-users'),
+        apiFetch(`/api/platform/invites/${encodeURIComponent(this.identity.uid)}`),
       ]);
       if (usersRes.ok) {
         const uJson = (await usersRes.json()) as { users?: OnlineUserPresence[] };
@@ -351,7 +352,15 @@ class SharedMultiplayerController {
 
   private sendOnline(type: string, payload: Record<string, unknown>): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ type, payload }));
+      this.ws.send(
+        JSON.stringify({
+          type,
+          payload: {
+            ...payload,
+            authToken: payload.authToken ?? getCurrentSessionToken(),
+          },
+        })
+      );
     }
   }
 
@@ -390,6 +399,28 @@ class SharedMultiplayerController {
       if (!this.state.invites.some((x) => x.inviteId === inv.inviteId)) {
         this.state.invites = [inv, ...this.state.invites].slice(0, 12);
         this.emit();
+      }
+      return;
+    }
+
+    if (type === 'platform_friends_sync') {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('shaashboon:friends-sync'));
+      }
+      void this.refreshPresenceAndInvites();
+      return;
+    }
+
+    if (type === 'platform_profile_updated') {
+      if (this.identity && typeof p.displayName === 'string') {
+        this.identity = {
+          ...this.identity,
+          displayName: p.displayName,
+          avatarId: typeof p.avatarId === 'string' ? p.avatarId : this.identity.avatarId,
+        };
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('shaashboon:profile-updated', { detail: p }));
       }
       return;
     }

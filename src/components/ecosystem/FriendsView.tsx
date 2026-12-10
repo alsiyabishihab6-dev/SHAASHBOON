@@ -14,7 +14,7 @@ import { getCharacterById } from '../../game/characters/characterRegistry';
 import {
   FriendWithAvatar,
   lookupPublicPlayerPreview,
-} from '../../game/firebase/firebaseClient';
+} from '../../game/platform/guestClient';
 import { OnlineUserPresence } from '../../game/multiplayer/sharedMultiplayer';
 import { FpsFriendRequest, PublicPlayerPreview } from '../../game/types';
 import { CharacterAvatar } from '../CharacterAvatar';

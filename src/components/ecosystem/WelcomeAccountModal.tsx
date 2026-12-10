@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { Check, Copy, KeyRound, Share2, ShieldCheck, Sparkles, X } from 'lucide-react';
+import { Check, Copy, KeyRound, Lock, Share2, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { CHARACTERS } from '../../game/characters/characterRegistry';
-import { checkPlayerIdAvailability } from '../../game/firebase/firebaseClient';
+import { checkDisplayNameAvailability } from '../../game/platform/guestClient';
 import { ShaashboonAccountState, shareShaashboonIdText } from '../../game/platform/accountService';
 import { CharacterAvatar } from '../CharacterAvatar';
 
@@ -19,12 +19,11 @@ export const WelcomeAccountModal: React.FC<WelcomeAccountModalProps> = ({
   onDismiss,
 }) => {
   const [tab, setTab] = useState<'new' | 'restore'>('new');
-  const [displayName, setDisplayName] = useState(account?.displayName || 'بطل شعشبون');
-  const [customPid, setCustomPid] = useState(account?.playerId || '');
+  const [displayName, setDisplayName] = useState(account?.displayName || 'لاعب شعشبون');
   const [avatarId, setAvatarId] = useState(account?.avatarId || 'mc_flame_hood');
-  const [pidCheckMsg, setPidCheckMsg] = useState<string | null>(null);
-  const [pidAvailable, setPidAvailable] = useState<boolean | null>(null);
-  const [checkingPid, setCheckingPid] = useState(false);
+  const [nameCheckMsg, setNameCheckMsg] = useState<string | null>(null);
+  const [nameAvailable, setNameAvailable] = useState<boolean | null>(null);
+  const [checkingName, setCheckingName] = useState(false);
 
   const [recoveryKeyInput, setRecoveryKeyInput] = useState('');
   const [pinInput, setPinInput] = useState('');
@@ -33,19 +32,18 @@ export const WelcomeAccountModal: React.FC<WelcomeAccountModalProps> = ({
   const [errMsg, setErrMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const activePid = customPid.trim().toUpperCase() || account?.playerId || 'SHA-XXXXXX';
+  const activePid = account?.playerId || 'SHA-XXXXXX';
   const featuredAvatars = CHARACTERS.slice(0, 8);
 
-  const handleCheckPid = async () => {
-    setCheckingPid(true);
+  const handleCheckName = async () => {
+    setCheckingName(true);
     setErrMsg(null);
-    const res = await checkPlayerIdAvailability(activePid, account?.uid);
-    setCustomPid(res.normalized);
-    setPidAvailable(res.available && res.valid);
-    setPidCheckMsg(
-      res.valid && res.available ? `المعرّف ${res.normalized} متاح ويمكن اعتماده!` : res.reasonAr || 'غير متاح.'
+    const res = await checkDisplayNameAvailability(displayName);
+    setNameAvailable(res.available && res.valid);
+    setNameCheckMsg(
+      res.valid && res.available ? `الاسم «${res.sanitized}» متاح ويمكن اعتماده!` : res.reasonAr || 'غير متاح.'
     );
-    setCheckingPid(false);
+    setCheckingName(false);
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -53,7 +51,7 @@ export const WelcomeAccountModal: React.FC<WelcomeAccountModalProps> = ({
     setBusy(true);
     setErrMsg(null);
     try {
-      await onCompleteSetup(displayName.trim() || 'بطل شعشبون', activePid, avatarId);
+      await onCompleteSetup(displayName.trim() || account?.displayName || 'لاعب شعشبون', activePid, avatarId);
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'تعذر حفظ الحساب.');
     } finally {
@@ -75,7 +73,7 @@ export const WelcomeAccountModal: React.FC<WelcomeAccountModalProps> = ({
   };
 
   const handleCopy = async () => {
-    if (!account?.playerId && !customPid) return;
+    if (!account?.playerId) return;
     try {
       await navigator.clipboard.writeText(activePid);
       setCopied(true);
@@ -96,7 +94,7 @@ export const WelcomeAccountModal: React.FC<WelcomeAccountModalProps> = ({
             <div>
               <h2 className="text-lg sm:text-xl font-black text-amber-300">مرحباً بك في SHAASHBOON ID</h2>
               <p className="text-xs text-slate-400">
-                حساب موحّد تلقائي لجميع الألعاب — بدون إجبار على Google أو بريد إلكتروني
+                حساب ضيف تلقائي لجميع الألعاب — بدون تسجيل دخول أو بريد إلكتروني
               </p>
             </div>
           </div>
@@ -119,7 +117,7 @@ export const WelcomeAccountModal: React.FC<WelcomeAccountModalProps> = ({
               tab === 'new' ? 'bg-amber-400 text-slate-950' : 'text-slate-300'
             }`}
           >
-            تخصيص حسابي الجديد
+            تخصيص حساب الضيف
           </button>
           <button
             onClick={() => {
@@ -139,7 +137,10 @@ export const WelcomeAccountModal: React.FC<WelcomeAccountModalProps> = ({
           <form onSubmit={handleSave} className="space-y-4">
             <div className="bg-slate-950/90 border border-slate-800 rounded-2xl p-3.5">
               <div className="flex items-center justify-between gap-2 mb-2">
-                <span className="text-xs font-bold text-slate-400">معرّف اللاعب العام (قابل للتعديل)</span>
+                <span className="text-xs font-bold text-slate-400 flex items-center gap-1">
+                  <Lock className="w-3.5 h-3.5 text-amber-400" />
+                  <span>معرّف اللاعب الثابت (لا يتغير عند تعديل الاسم)</span>
+                </span>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
@@ -160,51 +161,48 @@ export const WelcomeAccountModal: React.FC<WelcomeAccountModalProps> = ({
                 </div>
               </div>
 
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  dir="ltr"
-                  value={customPid}
-                  onChange={(e) => {
-                    setCustomPid(e.target.value.toUpperCase());
-                    setPidCheckMsg(null);
-                    setPidAvailable(null);
-                  }}
-                  placeholder="SHA-XXXXXX"
-                  maxLength={10}
-                  className="flex-1 bg-slate-900 border border-amber-400/50 rounded-xl px-3 py-2 text-amber-300 font-mono font-black text-base tracking-wider focus:outline-none"
-                />
-                <button
-                  type="button"
-                  disabled={checkingPid}
-                  onClick={() => void handleCheckPid()}
-                  className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-black cursor-pointer shrink-0"
-                >
-                  {checkingPid ? 'فحص...' : 'فحص التوفر'}
-                </button>
+              <div
+                dir="ltr"
+                className="bg-slate-900/70 border border-amber-400/40 rounded-xl px-3 py-2 text-amber-300 font-mono font-black text-base tracking-wider select-all"
+              >
+                {activePid}
               </div>
-              {pidCheckMsg && (
-                <div
-                  className={`mt-1.5 text-xs font-bold ${
-                    pidAvailable ? 'text-emerald-400' : 'text-rose-400'
-                  }`}
-                >
-                  {pidCheckMsg}
-                </div>
-              )}
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-300 mb-1.5">الاسم الظاهر للاعبين</label>
-              <input
-                type="text"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                minLength={2}
-                maxLength={24}
-                required
-                className="w-full bg-slate-950 border border-slate-700 focus:border-amber-400 rounded-xl px-3.5 py-2.5 text-white font-bold text-sm focus:outline-none"
-              />
+              <label className="block text-xs font-bold text-slate-300 mb-1.5">الاسم الظاهر للاعبين (قابل للتغيير دائماً)</label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={displayName}
+                  onChange={(e) => {
+                    setDisplayName(e.target.value);
+                    setNameCheckMsg(null);
+                    setNameAvailable(null);
+                  }}
+                  minLength={2}
+                  maxLength={24}
+                  required
+                  className="flex-1 bg-slate-950 border border-slate-700 focus:border-amber-400 rounded-xl px-3.5 py-2.5 text-white font-bold text-sm focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={checkingName}
+                  onClick={() => void handleCheckName()}
+                  className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-black cursor-pointer shrink-0"
+                >
+                  {checkingName ? 'فحص...' : 'فحص الاسم'}
+                </button>
+              </div>
+              {nameCheckMsg && (
+                <div
+                  className={`mt-1.5 text-xs font-bold ${
+                    nameAvailable ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {nameCheckMsg}
+                </div>
+              )}
             </div>
 
             <div>

@@ -1,5 +1,4 @@
 import crypto from 'crypto';
-import fs from 'fs';
 import express from 'express';
 import http from 'http';
 import path from 'path';
@@ -26,6 +25,33 @@ import type {
   UnifiedRoomState,
   WorldBiome,
 } from './src/game/types';
+import {
+  cancelFriendRequestTx,
+  checkDisplayNameAvailability,
+  createGuestAccount,
+  findGuestByDeviceKey,
+  getFriendsStateForUid,
+  getGuestByUid,
+  getPublicPlayerPreviewByQuery,
+  getRecentMatches,
+  getRecoveryVaultById,
+  GuestRow,
+  isUniqueDisplayNamesEnabled,
+  recordMatchResult,
+  removeFriendTx,
+  respondFriendRequestTx,
+  rotateGuestSessionToken,
+  sendFriendRequestTx,
+  serializeGuestAccount,
+  SHA_PLAYER_ID_REGEX,
+  signDeviceChallenge,
+  syncGuestCloudSave,
+  updateGuestAvatar,
+  updateGuestDisplayName,
+  upsertRecoveryVault,
+  verifyDeviceChallenge,
+  verifySessionToken,
+} from './src/server/db';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -343,6 +369,19 @@ function tickRooms(): void {
               room.status = 'victory';
               room.winnerTeam = 'coop';
               room.bossProjectiles = [];
+              recordMatchResult({
+                gameId: 'shaashboon',
+                roomCode: room.roomCode,
+                mode: room.mode,
+                winnerUid: owner?.id ?? null,
+                participants: Array.from(room.players.values()).map((pl) => ({
+                  uid: pl.id,
+                  username: pl.username,
+                  team: pl.team,
+                  damageDealt: Math.round(pl.damageDealt),
+                })),
+                summary: { outcome: 'victory', bossId: room.boss.id },
+              });
             }
             hit = true;
           }
@@ -361,7 +400,24 @@ function tickRooms(): void {
               break;
             }
           }
-          checkPvpWinner(room);
+          if (checkPvpWinner(room)) {
+            const winnerPlayer = Array.from(room.players.values()).find(
+              (pl) => pl.team === room.winnerTeam
+            );
+            recordMatchResult({
+              gameId: 'shaashboon',
+              roomCode: room.roomCode,
+              mode: room.mode,
+              winnerUid: winnerPlayer?.id ?? null,
+              participants: Array.from(room.players.values()).map((pl) => ({
+                uid: pl.id,
+                username: pl.username,
+                team: pl.team,
+                damageDealt: Math.round(pl.damageDealt),
+              })),
+              summary: { outcome: 'victory', winnerTeam: room.winnerTeam },
+            });
+          }
         }
 
         if (!hit) {
@@ -374,6 +430,19 @@ function tickRooms(): void {
         const aliveCount = Array.from(room.players.values()).filter((p) => p.hp > 0).length;
         if (aliveCount === 0) {
           room.status = 'defeat';
+          recordMatchResult({
+            gameId: 'shaashboon',
+            roomCode: room.roomCode,
+            mode: room.mode,
+            winnerUid: null,
+            participants: Array.from(room.players.values()).map((pl) => ({
+              uid: pl.id,
+              username: pl.username,
+              team: pl.team,
+              damageDealt: Math.round(pl.damageDealt),
+            })),
+            summary: { outcome: 'defeat', bossId: room.boss.id },
+          });
           broadcastRoom(room);
           continue;
         }
@@ -429,16 +498,8 @@ function tickRooms(): void {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '64kb' }));
-
-  const firebaseClientCfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
-  let firebaseOAuthClientId = '';
-  try {
-    const rawCfg = JSON.parse(fs.readFileSync(firebaseClientCfgPath, 'utf8')) as { oAuthClientId?: string };
-    firebaseOAuthClientId = typeof rawCfg.oAuthClientId === 'string' ? rawCfg.oAuthClientId.trim() : '';
-  } catch {
-    firebaseOAuthClientId = '';
-  }
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '256kb' }));
 
   const ALLOWED_NATIVE_ORIGINS = new Set([
     'https://localhost',
@@ -448,43 +509,155 @@ async function startServer() {
     'capacitor://localhost',
     'ionic://localhost',
   ]);
-  const ALLOWED_OAUTH_REDIRECT_HOSTS = new Set([
+  const ALLOWED_APP_HOSTS = new Set([
     'ais-dev-fo6hlmvnpcairpqapgqqpv-1006837147331.europe-west2.run.app',
     'ais-pre-fo6hlmvnpcairpqapgqqpv-1006837147331.europe-west2.run.app',
     'ais-mob-fo6hlmvnpcairpqapgqqpv-1006837147331.europe-west2.run.app',
   ]);
 
-  app.use('/api', (req, res, next) => {
-    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
-    const forwardedHost = typeof req.headers['x-forwarded-host'] === 'string'
-      ? req.headers['x-forwarded-host'].split(',')[0].trim()
-      : typeof req.headers.host === 'string'
-      ? req.headers.host
-      : '';
-    let originAllowed = false;
-    if (origin) {
-      if (ALLOWED_NATIVE_ORIGINS.has(origin)) {
-        originAllowed = true;
-      } else {
+  const GUEST_COOKIE_NAME = 'sha_guest_sid';
+
+  const parseCookies = (cookieHeader: unknown): Record<string, string> => {
+    const out: Record<string, string> = {};
+    if (typeof cookieHeader !== 'string' || !cookieHeader) return out;
+    for (const part of cookieHeader.split(';')) {
+      const eq = part.indexOf('=');
+      if (eq <= 0) continue;
+      const k = part.slice(0, eq).trim();
+      const v = part.slice(eq + 1).trim();
+      if (k) {
         try {
-          const parsed = new URL(origin);
-          if (
-            ALLOWED_OAUTH_REDIRECT_HOSTS.has(parsed.host) ||
-            parsed.host.endsWith('.run.app') ||
-            (forwardedHost && parsed.host === forwardedHost)
-          ) {
-            originAllowed = true;
-          }
+          out[k] = decodeURIComponent(v);
         } catch {
-          originAllowed = false;
+          out[k] = v;
         }
       }
     }
-    if (originAllowed && origin) {
+    return out;
+  };
+
+  const isOriginAllowed = (origin: string, forwardedHost: string): boolean => {
+    if (!origin) return false;
+    if (ALLOWED_NATIVE_ORIGINS.has(origin)) return true;
+    try {
+      const parsed = new URL(origin);
+      return (
+        ALLOWED_APP_HOSTS.has(parsed.host) ||
+        parsed.host.endsWith('.run.app') ||
+        (Boolean(forwardedHost) && parsed.host === forwardedHost)
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  const extractSessionTokenFromHeaders = (
+    headers: http.IncomingHttpHeaders,
+    urlStr?: string
+  ): string | null => {
+    const authHdr = typeof headers.authorization === 'string' ? headers.authorization.trim() : '';
+    if (authHdr.toLowerCase().startsWith('bearer ')) {
+      const bearer = authHdr.slice(7).trim();
+      if (bearer) return bearer;
+    }
+    if (urlStr) {
+      const qIdx = urlStr.indexOf('?');
+      if (qIdx >= 0) {
+        const params = new URLSearchParams(urlStr.slice(qIdx + 1));
+        const t = params.get('token');
+        if (t && t.trim()) return t.trim();
+      }
+    }
+    const cookies = parseCookies(headers.cookie);
+    return cookies[GUEST_COOKIE_NAME] || null;
+  };
+
+  const authenticateGuestRequest = (req: express.Request): GuestRow | null => {
+    const tok = extractSessionTokenFromHeaders(req.headers, req.originalUrl);
+    return verifySessionToken(tok);
+  };
+
+  const isHttpsRequest = (req: express.Request): boolean => {
+    if (req.secure) return true;
+    const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+    return proto.includes('https');
+  };
+
+  const setGuestSessionCookie = (req: express.Request, res: express.Response, token: string): void => {
+    const encoded = encodeURIComponent(token);
+    if (isHttpsRequest(req)) {
+      res.setHeader(
+        'Set-Cookie',
+        `${GUEST_COOKIE_NAME}=${encoded}; HttpOnly; Path=/; Max-Age=31536000; SameSite=None; Secure; Partitioned`
+      );
+    } else {
+      res.setHeader(
+        'Set-Cookie',
+        `${GUEST_COOKIE_NAME}=${encoded}; HttpOnly; Path=/; Max-Age=31536000; SameSite=Lax`
+      );
+    }
+  };
+
+  const verifyMutationOriginOrHeader = (req: express.Request): boolean => {
+    const authHdr = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+    if (authHdr.toLowerCase().startsWith('bearer ')) return true;
+    if (req.headers['x-requested-with'] === 'ShaashboonClient') return true;
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    const forwardedHost =
+      (typeof req.headers['x-forwarded-host'] === 'string'
+        ? req.headers['x-forwarded-host'].split(',')[0].trim()
+        : '') ||
+      (typeof req.headers.host === 'string' ? req.headers.host.trim() : '');
+    if (origin && isOriginAllowed(origin, forwardedHost)) return true;
+    return !origin;
+  };
+
+  const normalizeDevicePublicJwk = (
+    raw: unknown
+  ): { canonicalJson: string; publicKey: crypto.KeyObject } | null => {
+    if (!raw || typeof raw !== 'object') return null;
+    const obj = raw as Record<string, unknown>;
+    if (
+      obj.kty !== 'EC' ||
+      obj.crv !== 'P-256' ||
+      typeof obj.x !== 'string' ||
+      typeof obj.y !== 'string' ||
+      obj.x.length < 30 ||
+      obj.x.length > 90 ||
+      obj.y.length < 30 ||
+      obj.y.length > 90
+    ) {
+      return null;
+    }
+    const cleanJwk: crypto.JsonWebKey = {
+      kty: 'EC',
+      crv: 'P-256',
+      x: obj.x,
+      y: obj.y,
+    };
+    try {
+      const publicKey = crypto.createPublicKey({ key: cleanJwk, format: 'jwk' });
+      const canonicalJson = JSON.stringify(cleanJwk);
+      return { canonicalJson, publicKey };
+    } catch {
+      return null;
+    }
+  };
+
+  app.use('/api', (req, res, next) => {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    const forwardedHost =
+      (typeof req.headers['x-forwarded-host'] === 'string'
+        ? req.headers['x-forwarded-host'].split(',')[0].trim()
+        : '') ||
+      (typeof req.headers.host === 'string' ? req.headers.host.trim() : '');
+
+    if (origin && isOriginAllowed(origin, forwardedHost)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
     }
     if (req.method === 'OPTIONS') {
       res.sendStatus(204);
@@ -497,273 +670,449 @@ async function startServer() {
     res.json({ ok: true, status: 'healthy', timestamp: Date.now() });
   });
 
-  // Google JWKS cache & cryptographic ID token verifier for native/web OAuth handoff
-  let cachedGoogleJwkKeys: Array<Record<string, unknown>> = [];
-  let cachedGoogleJwksAt = 0;
-
-  async function fetchGoogleJwks(forceRefresh = false): Promise<Array<Record<string, unknown>>> {
-    if (!forceRefresh && cachedGoogleJwkKeys.length > 0 && Date.now() - cachedGoogleJwksAt < 3600_000) {
-      return cachedGoogleJwkKeys;
-    }
-    const resp = await fetch('https://www.googleapis.com/oauth2/v3/certs');
-    if (!resp.ok) {
-      throw new Error(`Failed to fetch Google JWKS: ${resp.status}`);
-    }
-    const json = (await resp.json()) as { keys?: Array<Record<string, unknown>> };
-    cachedGoogleJwkKeys = Array.isArray(json.keys) ? json.keys : [];
-    cachedGoogleJwksAt = Date.now();
-    return cachedGoogleJwkKeys;
-  }
-
-  function decodeBase64UrlJson<T = Record<string, unknown>>(seg: string): T | null {
-    try {
-      const padded = seg.replace(/-/g, '+').replace(/_/g, '/');
-      const padLen = (4 - (padded.length % 4)) % 4;
-      const buf = Buffer.from(padded + '='.repeat(padLen), 'base64');
-      return JSON.parse(buf.toString('utf8')) as T;
-    } catch {
-      return null;
-    }
-  }
-
-  async function verifyGoogleIdToken(
-    idToken: string,
-    expectedNonce: string
-  ): Promise<{ sub: string; email: string }> {
-    const parts = idToken.split('.');
-    if (parts.length !== 3) {
-      throw new Error('Malformed Google ID token.');
-    }
-    const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(parts[0]);
-    const payload = decodeBase64UrlJson<{
-      iss?: string;
-      aud?: string;
-      sub?: string;
-      email?: string;
-      email_verified?: boolean;
-      nonce?: string;
-      exp?: number;
-    }>(parts[1]);
-
-    if (!header || !payload || header.alg !== 'RS256' || !header.kid) {
-      throw new Error('Unsupported Google ID token header.');
-    }
-    if (!firebaseOAuthClientId || payload.aud !== firebaseOAuthClientId) {
-      throw new Error('Google ID token audience mismatch.');
-    }
-    if (payload.iss !== 'https://accounts.google.com' && payload.iss !== 'accounts.google.com') {
-      throw new Error('Google ID token issuer mismatch.');
-    }
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (typeof payload.exp !== 'number' || payload.exp <= nowSec - 30) {
-      throw new Error('Google ID token expired.');
-    }
-    if (expectedNonce && payload.nonce !== expectedNonce) {
-      throw new Error('Google ID token nonce mismatch.');
-    }
-    if (!payload.sub) {
-      throw new Error('Google ID token missing subject.');
-    }
-
-    let keys = await fetchGoogleJwks(false);
-    let jwk = keys.find((k) => k.kid === header.kid);
-    if (!jwk) {
-      keys = await fetchGoogleJwks(true);
-      jwk = keys.find((k) => k.kid === header.kid);
-    }
-    if (!jwk) {
-      throw new Error('Matching Google JWK not found.');
-    }
-
-    const publicKey = crypto.createPublicKey({ key: jwk as crypto.JsonWebKey, format: 'jwk' });
-    const signedData = Buffer.from(`${parts[0]}.${parts[1]}`, 'utf8');
-    const sigPadded = parts[2].replace(/-/g, '+').replace(/_/g, '/');
-    const sigPadLen = (4 - (sigPadded.length % 4)) % 4;
-    const signature = Buffer.from(sigPadded + '='.repeat(sigPadLen), 'base64');
-    const ok = crypto.verify('RSA-SHA256', signedData, publicKey, signature);
-    if (!ok) {
-      throw new Error('Google ID token signature verification failed.');
-    }
-    return {
-      sub: payload.sub,
-      email: typeof payload.email === 'string' ? payload.email : '',
-    };
-  }
-
-  interface NativeAuthSession {
-    sessionId: string;
-    claimSecretHash: Buffer;
-    nonce: string;
-    returnTarget: string;
-    expiresAtMs: number;
-    idToken: string | null;
-    error: string | null;
-  }
-  const nativeAuthSessions = new Map<string, NativeAuthSession>();
-
-  const cleanupExpiredNativeAuth = () => {
-    const now = Date.now();
-    for (const [id, sess] of nativeAuthSessions.entries()) {
-      if (sess.expiresAtMs <= now) {
-        nativeAuthSessions.delete(id);
-      }
-    }
-  };
-
-  const resolveAuthorizedOAuthBase = (req: express.Request): string => {
-    const fwdHost =
-      (typeof req.headers['x-forwarded-host'] === 'string'
-        ? req.headers['x-forwarded-host'].split(',')[0].trim()
-        : '') ||
-      (typeof req.headers.host === 'string' ? req.headers.host.trim() : '');
-    if (ALLOWED_OAUTH_REDIRECT_HOSTS.has(fwdHost)) {
-      return `https://${fwdHost}`;
-    }
-    const envUrl = typeof process.env.APP_URL === 'string' ? process.env.APP_URL.trim().replace(/\/+$/, '') : '';
-    if (envUrl) {
-      try {
-        const u = new URL(envUrl);
-        if (ALLOWED_OAUTH_REDIRECT_HOSTS.has(u.host)) {
-          return u.origin;
-        }
-      } catch {
-        // Fallback below
-      }
-    }
-    return 'https://ais-pre-fo6hlmvnpcairpqapgqqpv-1006837147331.europe-west2.run.app';
-  };
-
-  app.post('/api/auth/native/start', (req, res) => {
-    cleanupExpiredNativeAuth();
-    if (!firebaseOAuthClientId) {
-      res.status(500).json({ error: 'OAuth client ID is not configured.' });
-      return;
-    }
-    const rawTarget = typeof req.body?.returnTarget === 'string' ? req.body.returnTarget : 'online';
-    const returnTarget =
-      rawTarget === 'harb' || rawTarget === 'chains_friends' || rawTarget === 'menu'
-        ? rawTarget
-        : 'online';
-
-    const sessionId = crypto.randomBytes(18).toString('hex');
-    const claimSecret = crypto.randomBytes(24).toString('hex');
-    const nonce = crypto.randomBytes(18).toString('hex');
-    const claimSecretHash = crypto.createHash('sha256').update(claimSecret, 'utf8').digest();
-
-    nativeAuthSessions.set(sessionId, {
-      sessionId,
-      claimSecretHash,
-      nonce,
-      returnTarget,
-      expiresAtMs: Date.now() + 180_000,
-      idToken: null,
-      error: null,
-    });
-
-    const base = resolveAuthorizedOAuthBase(req);
-    const redirectUri = `${base}/__/auth/handler`;
-    const state = `native_${sessionId}`;
-    const authUrl =
-      `https://accounts.google.com/o/oauth2/auth` +
-      `?response_type=id_token` +
-      `&client_id=${encodeURIComponent(firebaseOAuthClientId)}` +
-      `&redirect_uri=${encodeURIComponent(redirectUri)}` +
-      `&scope=${encodeURIComponent('openid email profile')}` +
-      `&nonce=${encodeURIComponent(nonce)}` +
-      `&state=${encodeURIComponent(state)}` +
-      `&prompt=select_account`;
-
-    res.json({ sessionId, claimSecret, authUrl, redirectUri });
+  app.get('/api/guest/config', (_req, res) => {
+    res.json({ uniqueDisplayNames: isUniqueDisplayNamesEnabled() });
   });
 
-  app.post('/api/auth/native/complete', async (req, res) => {
-    cleanupExpiredNativeAuth();
-    const state = typeof req.body?.state === 'string' ? req.body.state.trim() : '';
-    const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
-    const oauthErr = typeof req.body?.error === 'string' ? sanitizeText(req.body.error, 64, '') : '';
-
-    if (!/^native_[a-f0-9]{16,64}$/.test(state)) {
-      res.status(400).json({ ok: false, error: 'Invalid auth state.' });
+  app.post('/api/guest/bootstrap', (req, res) => {
+    if (!verifyMutationOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, messageAr: 'طلب غير مصرح به.' });
       return;
     }
-    const sessionId = state.slice('native_'.length);
-    const sess = nativeAuthSessions.get(sessionId);
-    if (!sess || sess.expiresAtMs <= Date.now()) {
-      nativeAuthSessions.delete(sessionId);
-      res.status(410).json({ ok: false, error: 'Auth session expired.' });
-      return;
-    }
-
-    if (oauthErr) {
-      sess.error = oauthErr;
-      res.json({
-        ok: false,
-        deepLink: `com.shaashboon.game://auth-callback?session=${encodeURIComponent(sessionId)}&status=cancelled`,
-      });
-      return;
-    }
-
-    if (!idToken || idToken.length > 8192) {
-      res.status(400).json({ ok: false, error: 'Missing Google ID token.' });
-      return;
-    }
-
-    try {
-      await verifyGoogleIdToken(idToken, sess.nonce);
-      sess.idToken = idToken;
+    const parsedKey = normalizeDevicePublicJwk(req.body?.devicePubJwk);
+    const authed = authenticateGuestRequest(req);
+    if (authed) {
+      const { guest, token } = rotateGuestSessionToken(
+        authed.uid,
+        !authed.device_pub_jwk && parsedKey ? parsedKey.canonicalJson : undefined
+      );
+      setGuestSessionCookie(req, res, token);
       res.json({
         ok: true,
-        deepLink: `com.shaashboon.game://auth-callback?session=${encodeURIComponent(sessionId)}&status=ok`,
+        guest: serializeGuestAccount(guest),
+        sessionToken: token,
+        isNew: false,
       });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Token verification failed.';
-      sess.error = msg;
-      res.status(400).json({ ok: false, error: msg });
+      return;
     }
+
+    if (parsedKey) {
+      const existingByKey = findGuestByDeviceKey(parsedKey.canonicalJson);
+      if (existingByKey) {
+        res.json({ ok: true, requiresDeviceChallenge: true });
+        return;
+      }
+    }
+
+    const preferredName = typeof req.body?.preferredName === 'string' ? req.body.preferredName : null;
+    const avatarId = typeof req.body?.avatarId === 'string' ? req.body.avatarId : null;
+    const { guest, token } = createGuestAccount({
+      devicePubJwk: parsedKey?.canonicalJson ?? null,
+      preferredName,
+      avatarId,
+    });
+    setGuestSessionCookie(req, res, token);
+    res.json({
+      ok: true,
+      guest: serializeGuestAccount(guest),
+      sessionToken: token,
+      isNew: true,
+    });
   });
 
-  app.post('/api/auth/native/claim', (req, res) => {
-    cleanupExpiredNativeAuth();
-    const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
-    const claimSecret = typeof req.body?.claimSecret === 'string' ? req.body.claimSecret.trim() : '';
+  app.post('/api/guest/challenge', (req, res) => {
+    const parsedKey = normalizeDevicePublicJwk(req.body?.devicePubJwk);
+    if (!parsedKey) {
+      res.status(400).json({ ok: false, messageAr: 'مفتاح الجهاز غير صالح.' });
+      return;
+    }
+    const existing = findGuestByDeviceKey(parsedKey.canonicalJson);
+    if (!existing) {
+      res.status(404).json({ ok: false, messageAr: 'الجهاز غير مسجل بعد.' });
+      return;
+    }
+    const challenge = signDeviceChallenge(parsedKey.canonicalJson);
+    res.json({ ok: true, ...challenge });
+  });
 
-    if (!/^[a-f0-9]{16,64}$/.test(sessionId) || !claimSecret) {
-      res.status(400).json({ status: 'expired' });
+  app.post('/api/guest/verify-device', (req, res) => {
+    if (!verifyMutationOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, messageAr: 'طلب غير مصرح به.' });
+      return;
+    }
+    const parsedKey = normalizeDevicePublicJwk(req.body?.devicePubJwk);
+    const nonce = typeof req.body?.nonce === 'string' ? req.body.nonce.trim() : '';
+    const expiresAt = typeof req.body?.expiresAt === 'number' ? req.body.expiresAt : 0;
+    const sig = typeof req.body?.sig === 'string' ? req.body.sig.trim() : '';
+    const signatureB64 = typeof req.body?.signatureB64 === 'string' ? req.body.signatureB64.trim() : '';
+
+    if (!parsedKey || !nonce || !sig || !signatureB64) {
+      res.status(400).json({ ok: false, messageAr: 'بيانات التحقق من الجهاز غير مكتملة.' });
+      return;
+    }
+    if (!verifyDeviceChallenge(nonce, expiresAt, sig, parsedKey.canonicalJson)) {
+      res.status(401).json({ ok: false, messageAr: 'انتهت صلاحية تحدي الجهاز أو التوقيع غير صالح.' });
+      return;
+    }
+    const existing = findGuestByDeviceKey(parsedKey.canonicalJson);
+    if (!existing) {
+      res.status(404).json({ ok: false, messageAr: 'لا يوجد حساب مرتبط بهذا الجهاز.' });
+      return;
+    }
+    let verified = false;
+    try {
+      const challengeMsg = Buffer.from(`shaashboon_challenge:${nonce}:${expiresAt}`, 'utf8');
+      const sigBytes = Buffer.from(signatureB64, 'base64');
+      verified = crypto.verify(
+        'sha256',
+        challengeMsg,
+        { key: parsedKey.publicKey, dsaEncoding: 'ieee-p1363' },
+        sigBytes
+      );
+    } catch {
+      verified = false;
+    }
+    if (!verified) {
+      res.status(401).json({ ok: false, messageAr: 'فشل التحقق التشفيري من هوية الجهاز.' });
       return;
     }
 
-    const sess = nativeAuthSessions.get(sessionId);
-    if (!sess || sess.expiresAtMs <= Date.now()) {
-      nativeAuthSessions.delete(sessionId);
-      res.json({ status: 'expired' });
+    const { guest, token } = rotateGuestSessionToken(existing.uid);
+    setGuestSessionCookie(req, res, token);
+    res.json({
+      ok: true,
+      guest: serializeGuestAccount(guest),
+      sessionToken: token,
+    });
+  });
+
+  app.get('/api/guest/me', (req, res) => {
+    const authed = authenticateGuestRequest(req);
+    if (!authed) {
+      res.status(401).json({ ok: false, messageAr: 'جلسة الضيف غير نشطة.' });
       return;
     }
+    res.json({ ok: true, guest: serializeGuestAccount(authed) });
+  });
 
-    const candidateHash = crypto.createHash('sha256').update(claimSecret, 'utf8').digest();
+  app.get('/api/guest/check-name', (req, res) => {
+    const authed = authenticateGuestRequest(req);
+    const rawName = typeof req.query.name === 'string' ? req.query.name : '';
+    const check = checkDisplayNameAvailability(rawName, authed?.uid ?? null);
+    res.json({ ok: true, ...check, uniqueEnabled: isUniqueDisplayNamesEnabled() });
+  });
+
+  app.get('/api/players/lookup', (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const player = getPublicPlayerPreviewByQuery(q);
+    res.json({ ok: true, player });
+  });
+
+  app.get('/api/matches/recent', (req, res) => {
+    const limitNum = typeof req.query.limit === 'string' ? Number(req.query.limit) : 20;
+    res.json({ ok: true, matches: getRecentMatches(Number.isFinite(limitNum) ? limitNum : 20) });
+  });
+
+  let onGuestProfileUpdated: (guest: GuestRow) => void = () => {};
+  let notifyFriendsSync: (uids: string[]) => void = () => {};
+
+  app.patch('/api/guest/name', (req, res) => {
+    if (!verifyMutationOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, messageAr: 'طلب غير مصرح به.' });
+      return;
+    }
+    const authed = authenticateGuestRequest(req);
+    if (!authed) {
+      res.status(401).json({ ok: false, messageAr: 'جلسة الضيف غير نشطة.' });
+      return;
+    }
+    const rawName = typeof req.body?.displayName === 'string' ? req.body.displayName : '';
+    const result = updateGuestDisplayName(authed.uid, rawName);
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, messageAr: result.messageAr });
+      return;
+    }
+    onGuestProfileUpdated(result.guest);
+    res.json({ ok: true, guest: serializeGuestAccount(result.guest) });
+  });
+
+  app.patch('/api/guest/avatar', (req, res) => {
+    if (!verifyMutationOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, messageAr: 'طلب غير مصرح به.' });
+      return;
+    }
+    const authed = authenticateGuestRequest(req);
+    if (!authed) {
+      res.status(401).json({ ok: false, messageAr: 'جلسة الضيف غير نشطة.' });
+      return;
+    }
+    const rawAvatar = typeof req.body?.avatarId === 'string' ? req.body.avatarId : 'mc_flame_hood';
+    const updated = updateGuestAvatar(authed.uid, rawAvatar);
+    if (!updated) {
+      res.status(404).json({ ok: false, messageAr: 'الحساب غير موجود.' });
+      return;
+    }
+    onGuestProfileUpdated(updated);
+    res.json({ ok: true, guest: serializeGuestAccount(updated) });
+  });
+
+  app.post('/api/guest/sync', (req, res) => {
+    if (!verifyMutationOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, messageAr: 'طلب غير مصرح به.' });
+      return;
+    }
+    const authed = authenticateGuestRequest(req);
+    if (!authed) {
+      res.status(401).json({ ok: false, messageAr: 'جلسة الضيف غير نشطة.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const updated = syncGuestCloudSave(authed.uid, {
+      coins: typeof body.coins === 'number' ? body.coins : undefined,
+      highestUnlockedLevel:
+        typeof body.highestUnlockedLevel === 'number' ? body.highestUnlockedLevel : undefined,
+      selectedCharacterId:
+        typeof body.selectedCharacterId === 'string' ? body.selectedCharacterId : undefined,
+      avatarId: typeof body.avatarId === 'string' ? body.avatarId : undefined,
+      purchasedCharacters: Array.isArray(body.purchasedCharacters)
+        ? body.purchasedCharacters.map(String)
+        : undefined,
+      totalEnemiesDefeated:
+        typeof body.totalEnemiesDefeated === 'number' ? body.totalEnemiesDefeated : undefined,
+      totalBossesDefeated:
+        typeof body.totalBossesDefeated === 'number' ? body.totalBossesDefeated : undefined,
+      totalSecretsFound:
+        typeof body.totalSecretsFound === 'number' ? body.totalSecretsFound : undefined,
+      saveBlob:
+        body.saveBlob && typeof body.saveBlob === 'object' && !Array.isArray(body.saveBlob)
+          ? (body.saveBlob as Record<string, unknown>)
+          : undefined,
+    });
+    if (!updated) {
+      res.status(404).json({ ok: false, messageAr: 'الحساب غير موجود.' });
+      return;
+    }
+    if (updated.avatar_id !== authed.avatar_id) {
+      onGuestProfileUpdated(updated);
+    }
+    res.json({ ok: true, guest: serializeGuestAccount(updated) });
+  });
+
+  app.get('/api/friends/state', (req, res) => {
+    const authed = authenticateGuestRequest(req);
+    if (!authed) {
+      res.status(401).json({ ok: false, messageAr: 'جلسة الضيف غير نشطة.' });
+      return;
+    }
+    res.json({ ok: true, ...getFriendsStateForUid(authed.uid) });
+  });
+
+  app.post('/api/friends/request', (req, res) => {
+    if (!verifyMutationOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, messageAr: 'طلب غير مصرح به.' });
+      return;
+    }
+    const authed = authenticateGuestRequest(req);
+    if (!authed) {
+      res.status(401).json({ ok: false, messageAr: 'جلسة الضيف غير نشطة.' });
+      return;
+    }
+    const target = typeof req.body?.target === 'string' ? req.body.target : '';
+    const result = sendFriendRequestTx(authed.uid, target);
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, messageAr: result.messageAr });
+      return;
+    }
+    notifyFriendsSync([authed.uid, result.toUid]);
+    res.json({
+      ok: true,
+      requestId: result.requestId,
+      toUid: result.toUid,
+      toUsername: result.toUsername,
+      toPlayerId: result.toPlayerId,
+    });
+  });
+
+  app.post('/api/friends/respond', (req, res) => {
+    if (!verifyMutationOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, messageAr: 'طلب غير مصرح به.' });
+      return;
+    }
+    const authed = authenticateGuestRequest(req);
+    if (!authed) {
+      res.status(401).json({ ok: false, messageAr: 'جلسة الضيف غير نشطة.' });
+      return;
+    }
+    const requestId = typeof req.body?.requestId === 'string' ? req.body.requestId.trim() : '';
+    const accept = Boolean(req.body?.accept);
+    if (!requestId) {
+      res.status(400).json({ ok: false, messageAr: 'معرّف الطلب غير صالح.' });
+      return;
+    }
+    const result = respondFriendRequestTx(authed.uid, requestId, accept);
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, messageAr: result.messageAr });
+      return;
+    }
+    notifyFriendsSync([result.fromUid, result.toUid]);
+    res.json({ ok: true, accepted: result.accepted });
+  });
+
+  app.delete('/api/friends/request/:id', (req, res) => {
+    if (!verifyMutationOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, messageAr: 'طلب غير مصرح به.' });
+      return;
+    }
+    const authed = authenticateGuestRequest(req);
+    if (!authed) {
+      res.status(401).json({ ok: false, messageAr: 'جلسة الضيف غير نشطة.' });
+      return;
+    }
+    const canceled = cancelFriendRequestTx(authed.uid, req.params.id);
+    if (!canceled.ok) {
+      res.status(404).json({ ok: false, messageAr: 'الطلب غير موجود أو لا يخصك.' });
+      return;
+    }
+    notifyFriendsSync(canceled.toUid ? [authed.uid, canceled.toUid] : [authed.uid]);
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/friends/:friendUid', (req, res) => {
+    if (!verifyMutationOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, messageAr: 'طلب غير مصرح به.' });
+      return;
+    }
+    const authed = authenticateGuestRequest(req);
+    if (!authed) {
+      res.status(401).json({ ok: false, messageAr: 'جلسة الضيف غير نشطة.' });
+      return;
+    }
+    const friendUid = sanitizeText(req.params.friendUid, 64, '');
+    if (!friendUid) {
+      res.status(400).json({ ok: false, messageAr: 'معرّف الصديق غير صالح.' });
+      return;
+    }
+    removeFriendTx(authed.uid, friendUid);
+    notifyFriendsSync([authed.uid, friendUid]);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/recovery/vault', (req, res) => {
+    if (!verifyMutationOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, messageAr: 'طلب غير مصرح به.' });
+      return;
+    }
+    const authed = authenticateGuestRequest(req);
+    if (!authed) {
+      res.status(401).json({ ok: false, messageAr: 'جلسة الضيف غير نشطة.' });
+      return;
+    }
+    const vaultId = typeof req.body?.vaultId === 'string' ? req.body.vaultId.trim() : '';
+    const verifierHash =
+      typeof req.body?.verifierHash === 'string' ? req.body.verifierHash.trim() : '';
+    const salt = typeof req.body?.salt === 'string' ? req.body.salt.trim() : '';
+    const iv = typeof req.body?.iv === 'string' ? req.body.iv.trim() : '';
+    const ciphertext = typeof req.body?.ciphertext === 'string' ? req.body.ciphertext.trim() : '';
     if (
-      candidateHash.length !== sess.claimSecretHash.length ||
-      !crypto.timingSafeEqual(candidateHash, sess.claimSecretHash)
+      !/^[a-f0-9]{64}$/i.test(vaultId) ||
+      !/^[a-f0-9]{64}$/i.test(verifierHash) ||
+      !salt ||
+      !iv ||
+      !ciphertext ||
+      ciphertext.length > 100_000
     ) {
-      res.status(403).json({ status: 'expired' });
+      res.status(400).json({ ok: false, messageAr: 'بيانات خزنة الاسترداد غير صالحة.' });
       return;
     }
+    upsertRecoveryVault({
+      vaultId,
+      ownerUid: authed.uid,
+      playerId: authed.player_id,
+      verifierHash,
+      salt,
+      iv,
+      ciphertext,
+    });
+    const refreshed = getGuestByUid(authed.uid) ?? authed;
+    res.json({ ok: true, guest: serializeGuestAccount(refreshed) });
+  });
 
-    if (sess.error) {
-      const errMsg = sess.error;
-      nativeAuthSessions.delete(sessionId);
-      res.json({ status: 'error', error: errMsg });
+  app.post('/api/recovery/restore', (req, res) => {
+    if (!verifyMutationOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, messageAr: 'طلب غير مصرح به.' });
       return;
     }
-
-    if (sess.idToken) {
-      const token = sess.idToken;
-      const returnTarget = sess.returnTarget;
-      nativeAuthSessions.delete(sessionId);
-      res.json({ status: 'ready', idToken: token, returnTarget });
+    const vaultId = typeof req.body?.vaultId === 'string' ? req.body.vaultId.trim() : '';
+    const verifierHash =
+      typeof req.body?.verifierHash === 'string' ? req.body.verifierHash.trim() : '';
+    if (!/^[a-f0-9]{64}$/i.test(vaultId) || !/^[a-f0-9]{64}$/i.test(verifierHash)) {
+      res.status(400).json({ ok: false, messageAr: 'مفتاح الاسترداد أو الرمز السري غير صالح.' });
       return;
     }
+    const vault = getRecoveryVaultById(vaultId);
+    if (!vault) {
+      res.status(404).json({ ok: false, messageAr: 'مفتاح الاسترداد غير موجود أو غير صحيح.' });
+      return;
+    }
+    const a = Buffer.from(verifierHash.toLowerCase(), 'utf8');
+    const b = Buffer.from(vault.verifier_hash.toLowerCase(), 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      res.status(403).json({ ok: false, messageAr: 'الرمز السري (PIN) غير صحيح لهذا المفتاح.' });
+      return;
+    }
+    const owner = getGuestByUid(vault.owner_uid);
+    if (!owner) {
+      res.status(404).json({ ok: false, messageAr: 'لم يتم العثور على سجل الحساب الأصلي.' });
+      return;
+    }
+    const parsedNewDeviceKey = normalizeDevicePublicJwk(req.body?.devicePubJwk);
+    const { guest: rotatedGuest, token } = rotateGuestSessionToken(
+      owner.uid,
+      parsedNewDeviceKey?.canonicalJson
+    );
+    setGuestSessionCookie(req, res, token);
+    res.json({
+      ok: true,
+      vault: {
+        playerId: vault.player_id,
+        salt: vault.salt,
+        iv: vault.iv,
+        ciphertext: vault.ciphertext,
+      },
+      guest: serializeGuestAccount(rotatedGuest),
+      sessionToken: token,
+    });
+  });
 
-    res.json({ status: 'pending' });
+  app.post('/api/matches/record', (req, res) => {
+    if (!verifyMutationOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, messageAr: 'طلب غير مصرح به.' });
+      return;
+    }
+    const authed = authenticateGuestRequest(req);
+    if (!authed) {
+      res.status(401).json({ ok: false, messageAr: 'جلسة الضيف غير نشطة.' });
+      return;
+    }
+    const gameId = sanitizeEcoGameId(req.body?.gameId);
+    const roomCode = sanitizeRoomCode(req.body?.roomCode) || 'SOLO';
+    const mode = sanitizeText(req.body?.mode, 32, 'match');
+    const participants = Array.isArray(req.body?.participants)
+      ? req.body.participants.slice(0, 24)
+      : [{ uid: authed.uid, playerId: authed.player_id, displayName: authed.display_name }];
+    const summary =
+      req.body?.summary && typeof req.body.summary === 'object' && !Array.isArray(req.body.summary)
+        ? (req.body.summary as Record<string, unknown>)
+        : {};
+    recordMatchResult({
+      gameId,
+      roomCode,
+      mode,
+      winnerUid: typeof req.body?.won === 'boolean' && req.body.won ? authed.uid : null,
+      participants,
+      summary,
+    });
+    res.json({ ok: true });
   });
 
   app.get('/api/bosses', (_req, res) => {
@@ -1018,10 +1367,11 @@ async function startServer() {
   };
 
   app.post('/api/fps/heartbeat', (req, res) => {
-    const uid = sanitizeText(req.body?.uid, 64, '');
-    const username = sanitizeText(req.body?.username, 24, '');
-    const playerId = sanitizeText(req.body?.playerId, 16, '');
-    const avatarId = sanitizeText(req.body?.avatarId, 40, '');
+    const authed = authenticateGuestRequest(req);
+    if (!authed) {
+      res.status(401).json({ ok: false });
+      return;
+    }
     const currentGameRaw = req.body?.currentGame;
     const currentGame: EcosystemGameId | 'hub' =
       currentGameRaw === 'shaashboon' ||
@@ -1032,27 +1382,25 @@ async function startServer() {
         : 'hub';
     const status = sanitizeText(req.body?.status, 40, 'في اللوبي');
     const roomCode = sanitizeRoomCode(req.body?.roomCode);
-    if (uid && username) {
-      const prev = onlinePresence.get(uid);
-      onlinePresence.set(uid, {
-        uid,
-        playerId: playerId || prev?.playerId,
-        username,
-        avatarId: avatarId || prev?.avatarId,
-        currentGame,
-        status,
-        roomCode,
-        lastSeen: Date.now(),
-      });
-    }
+    onlinePresence.set(authed.uid, {
+      uid: authed.uid,
+      playerId: authed.player_id,
+      username: authed.display_name,
+      avatarId: authed.avatar_id,
+      currentGame,
+      status,
+      roomCode,
+      lastSeen: Date.now(),
+    });
     res.json({ ok: true });
   });
 
   app.post('/api/platform/presence', (req, res) => {
-    const uid = sanitizeText(req.body?.uid, 64, '');
-    const username = sanitizeText(req.body?.displayName ?? req.body?.username, 24, '');
-    const playerId = sanitizeText(req.body?.playerId, 16, '');
-    const avatarId = sanitizeText(req.body?.avatarId, 40, '');
+    const authed = authenticateGuestRequest(req);
+    if (!authed) {
+      res.status(401).json({ ok: false });
+      return;
+    }
     const currentGameRaw = req.body?.currentGame;
     const currentGame: EcosystemGameId | 'hub' =
       currentGameRaw === 'shaashboon' ||
@@ -1063,18 +1411,16 @@ async function startServer() {
         : 'hub';
     const status = sanitizeText(req.body?.status, 40, 'متصل الآن');
     const roomCode = sanitizeRoomCode(req.body?.roomCode);
-    if (uid && username) {
-      onlinePresence.set(uid, {
-        uid,
-        playerId: playerId || undefined,
-        username,
-        avatarId: avatarId || undefined,
-        currentGame,
-        status,
-        roomCode,
-        lastSeen: Date.now(),
-      });
-    }
+    onlinePresence.set(authed.uid, {
+      uid: authed.uid,
+      playerId: authed.player_id,
+      username: authed.display_name,
+      avatarId: authed.avatar_id,
+      currentGame,
+      status,
+      roomCode,
+      lastSeen: Date.now(),
+    });
     res.json({ ok: true });
   });
 
@@ -1135,17 +1481,18 @@ async function startServer() {
   });
 
   app.get('/api/platform/invites/:uid', (req, res) => {
-    const uid = sanitizeText(req.params.uid, 64, '');
-    if (!uid) {
-      res.json({ invites: [] });
+    const authed = authenticateGuestRequest(req);
+    const paramUid = sanitizeText(req.params.uid, 64, '');
+    if (!authed || authed.uid !== paramUid) {
+      res.status(403).json({ invites: [] });
       return;
     }
     const cutoff = Date.now() - 180_000;
-    const list = (pendingEcosystemInvites.get(uid) ?? []).filter((inv) => inv.createdAtMs >= cutoff);
+    const list = (pendingEcosystemInvites.get(authed.uid) ?? []).filter((inv) => inv.createdAtMs >= cutoff);
     if (list.length === 0) {
-      pendingEcosystemInvites.delete(uid);
+      pendingEcosystemInvites.delete(authed.uid);
     } else {
-      pendingEcosystemInvites.set(uid, list);
+      pendingEcosystemInvites.set(authed.uid, list);
     }
     res.json({ invites: list });
   });
@@ -1187,124 +1534,6 @@ async function startServer() {
       code = `CHN${Math.floor(1000 + Math.random() * 8999)}`;
     }
     res.json({ roomCode: code, isNew: true });
-  });
-
-  // Same-origin & native OAuth callback handler matching registered Google Redirect URI (/__/auth/handler)
-  app.get('/__/auth/handler', (_req, res) => {
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-store');
-    res.send(`<!doctype html>
-<html lang="ar" dir="rtl">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>تأكيد تسجيل الدخول بحساب Google — شعشبون</title>
-  <style>
-    body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#020617;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;padding:20px}
-    .card{max-width:420px;width:100%;background:#0f172a;border:2px solid #38bdf8;border-radius:24px;padding:24px;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.5)}
-    h1{font-size:20px;margin:0 0 10px;color:#fcd34d}
-    p{font-size:14px;line-height:1.6;color:#cbd5e1;margin:0 0 18px}
-    .btn{display:inline-block;padding:12px 24px;border-radius:14px;background:#38bdf8;color:#020617;font-weight:800;text-decoration:none;font-size:14px}
-    .err{color:#fda4af}
-  </style>
-</head>
-<body>
-  <div class="card">
-    <h1 id="title">جاري إتمام تسجيل الدخول...</h1>
-    <p id="msg">يرجى الانتظار لحظة لإعادتك إلى ساحة الأونلاين داخل اللعبة.</p>
-    <a id="btn" class="btn" href="/" style="display:none">العودة إلى اللعبة</a>
-  </div>
-  <script>
-    (function(){
-      var titleEl = document.getElementById('title');
-      var msgEl = document.getElementById('msg');
-      var btnEl = document.getElementById('btn');
-      var hashParams = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
-      var queryParams = new URLSearchParams(window.location.search || '');
-      var state = hashParams.get('state') || queryParams.get('state') || '';
-      var idToken = hashParams.get('id_token') || '';
-      var oauthError = hashParams.get('error') || queryParams.get('error') || '';
-
-      function showBack(title, message, href, isError) {
-        titleEl.textContent = title;
-        msgEl.textContent = message;
-        if (isError) msgEl.className = 'err';
-        if (href) {
-          btnEl.setAttribute('href', href);
-          btnEl.style.display = 'inline-block';
-        }
-      }
-
-      if (state.indexOf('native_') === 0) {
-        fetch('/api/auth/native/complete', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ state: state, idToken: idToken, error: oauthError })
-        })
-          .then(function(r){ return r.json(); })
-          .then(function(data){
-            var deepLink = (data && typeof data.deepLink === 'string' && data.deepLink.indexOf('com.shaashboon.game://') === 0)
-              ? data.deepLink
-              : 'com.shaashboon.game://auth-callback';
-            if (data && data.ok) {
-              showBack('تم تسجيل الدخول بنجاح!', 'جاري إعادتك تلقائياً إلى ساحة الأونلاين داخل اللعبة...', deepLink, false);
-              window.location.replace(deepLink);
-            } else {
-              showBack('تعذر إكمال تسجيل الدخول', 'تم إلغاء العملية أو تعذر التحقق. اضغط للعودة إلى اللعبة.', deepLink, true);
-              setTimeout(function(){ window.location.replace(deepLink); }, 600);
-            }
-          })
-          .catch(function(){
-            showBack('تعذر الاتصال بالخادم', 'اضغط على الزر أدناه للعودة إلى اللعبة والمحاولة مجدداً.', 'com.shaashboon.game://auth-callback', true);
-          });
-        return;
-      }
-
-      if (state.indexOf('web_popup_') === 0) {
-        var payload = { type: 'shaashboon_google_oauth', state: state, idToken: idToken, error: oauthError };
-        try {
-          if (window.opener && !window.opener.closed) {
-            window.opener.postMessage(payload, window.location.origin);
-          }
-        } catch (e) {}
-        try {
-          if (typeof BroadcastChannel !== 'undefined') {
-            var bc = new BroadcastChannel('shaashboon_google_oauth');
-            bc.postMessage(payload);
-            bc.close();
-          }
-        } catch (e) {}
-        try {
-          localStorage.setItem('shaashboon_oauth_popup_msg', JSON.stringify(payload));
-        } catch (e) {}
-
-        if (idToken && !oauthError) {
-          showBack('تم تسجيل الدخول بنجاح!', 'يمكنك الآن إغلاق هذه النافذة والعودة لساحة الأونلاين.', '/', false);
-          setTimeout(function(){ try { window.close(); } catch (e) {} }, 250);
-        } else {
-          showBack('تم إلغاء تسجيل الدخول', 'اضغط للعودة إلى اللعبة والمحاولة مجدداً.', '/', true);
-        }
-        return;
-      }
-
-      if (state.indexOf('web_redir_') === 0) {
-        try {
-          sessionStorage.setItem('shaashboon_web_redirect_result', JSON.stringify({
-            state: state,
-            idToken: idToken,
-            error: oauthError,
-            at: Date.now()
-          }));
-        } catch (e) {}
-        window.location.replace('/?auth_return=1');
-        return;
-      }
-
-      showBack('تمت معالجة الجلسة', 'اضغط على الزر للعودة إلى ساحة الأونلاين في اللعبة.', '/', Boolean(oauthError));
-    })();
-  </script>
-</body>
-</html>`);
   });
 
   if (process.env.NODE_ENV !== 'production') {
@@ -1486,12 +1715,42 @@ async function startServer() {
     broadcastCustomRoom(room);
   };
 
-  fpsWss.on('connection', (ws) => {
+  const resolveWsGuest = (
+    request: http.IncomingMessage,
+    payloadToken?: unknown
+  ): GuestRow | null => {
+    if (typeof payloadToken === 'string' && payloadToken.trim()) {
+      const fromPayload = verifySessionToken(payloadToken.trim());
+      if (fromPayload) return fromPayload;
+    }
+    const hdrToken = extractSessionTokenFromHeaders(request.headers, request.url);
+    return verifySessionToken(hdrToken);
+  };
+
+  fpsWss.on('connection', (ws, request) => {
     let joinedRoom: string | null = null;
     let joinedUid: string | null = null;
     let lobbyUid: string | null = null;
     let joinedSquadCode: string | null = null;
     let joinedCustomRoomCode: string | null = null;
+    let authedGuest: GuestRow | null = resolveWsGuest(request);
+
+    const ensureAuthed = (tokenCandidate?: unknown, errType = 'fps_custom_room_error'): GuestRow | null => {
+      const resolved =
+        resolveWsGuest(request, tokenCandidate) ??
+        (authedGuest ? getGuestByUid(authedGuest.uid) : null);
+      if (resolved) {
+        authedGuest = resolved;
+        return resolved;
+      }
+      ws.send(
+        JSON.stringify({
+          type: errType,
+          payload: { messageAr: 'يجب تفعيل جلسة الضيف أولاً.' },
+        })
+      );
+      return null;
+    };
 
     const registerLobbySocket = (uid: string) => {
       if (lobbyUid && lobbyUid !== uid) {
@@ -1589,27 +1848,27 @@ async function startServer() {
 
       // --- Lobby Presence & Squad Management ---
       if (msg.type === 'squad_register') {
-        const uid = sanitizeText(p.uid, 64, '');
-        const username = sanitizeText(p.username, 24, 'مقاتل');
-        if (uid) {
-          registerLobbySocket(uid);
-          onlinePresence.set(uid, {
-            uid,
-            username,
-            status: 'في اللوبي',
-            roomCode: joinedSquadCode ?? '',
-            lastSeen: Date.now(),
-          });
-        }
+        const guest = ensureAuthed(p.authToken, 'fps_squad_error');
+        if (!guest) return;
+        registerLobbySocket(guest.uid);
+        onlinePresence.set(guest.uid, {
+          uid: guest.uid,
+          playerId: guest.player_id,
+          username: guest.display_name,
+          avatarId: guest.avatar_id,
+          currentGame: 'harb',
+          status: 'في اللوبي',
+          roomCode: joinedSquadCode ?? '',
+          lastSeen: Date.now(),
+        });
         return;
       }
 
       if (msg.type === 'squad_join') {
-        const uid = sanitizeText(p.uid, 64, '');
-        if (!uid) return;
-        registerLobbySocket(uid);
-        const username = sanitizeText(p.username, 24, 'مقاتل');
-        const characterId = sanitizeText(p.characterId, 40, 'mc_flame_hood');
+        const guest = ensureAuthed(p.authToken, 'fps_squad_error');
+        if (!guest) return;
+        registerLobbySocket(guest.uid);
+        const characterId = sanitizeText(p.characterId, 40, guest.avatar_id || 'mc_flame_hood');
         const weaponId = sanitizeText(p.weaponId, 36, 'm416');
         const skinHex = sanitizeText(p.skinHex, 16, '#facc15');
         const dance = sanitizeText(p.dance, 20, 'none');
@@ -1617,7 +1876,7 @@ async function startServer() {
         const mapId = sanitizeText(p.mapId, 32, 'auto');
         joinOrUpdateSquad(
           p.squadCode,
-          { uid, username, characterId, weaponId, skinHex, dance },
+          { uid: guest.uid, username: guest.display_name, characterId, weaponId, skinHex, dance },
           mode,
           mapId
         );
@@ -1645,15 +1904,16 @@ async function startServer() {
       }
 
       if (msg.type === 'squad_invite' && lobbyUid) {
+        const guest = ensureAuthed(p.authToken, 'fps_squad_error');
+        if (!guest) return;
         const toUid = sanitizeText(p.toUid, 64, '');
-        const fromUsername = sanitizeText(p.fromUsername, 24, 'صديق');
         const code = sanitizeRoomCode(p.squadCode) || joinedSquadCode || '';
         const squad = code ? fpsSquads.get(code) : undefined;
         if (!toUid || !code) return;
         const invitePayload = {
           squadCode: code,
-          fromUid: lobbyUid,
-          fromUsername,
+          fromUid: guest.uid,
+          fromUsername: guest.display_name,
           mode: sanitizeText(p.mode, 24, squad?.mode ?? 'quad_team'),
           mapId: sanitizeText(p.mapId, 32, squad?.mapId ?? 'auto'),
           createdAtMs: Date.now(),
@@ -1672,12 +1932,11 @@ async function startServer() {
       }
 
       if (msg.type === 'squad_invite_reply') {
-        const uid = sanitizeText(p.uid, 64, lobbyUid ?? '');
-        if (!uid) return;
-        registerLobbySocket(uid);
+        const guest = ensureAuthed(p.authToken, 'fps_squad_error');
+        if (!guest) return;
+        registerLobbySocket(guest.uid);
         if (!p.accept) return;
-        const username = sanitizeText(p.username, 24, 'مقاتل');
-        const characterId = sanitizeText(p.characterId, 40, 'mc_flame_hood');
+        const characterId = sanitizeText(p.characterId, 40, guest.avatar_id || 'mc_flame_hood');
         const weaponId = sanitizeText(p.weaponId, 36, 'm416');
         const skinHex = sanitizeText(p.skinHex, 16, '#facc15');
         const dance = sanitizeText(p.dance, 20, 'none');
@@ -1685,7 +1944,7 @@ async function startServer() {
         const existingSquad = targetCode ? fpsSquads.get(targetCode) : undefined;
         joinOrUpdateSquad(
           targetCode,
-          { uid, username, characterId, weaponId, skinHex, dance },
+          { uid: guest.uid, username: guest.display_name, characterId, weaponId, skinHex, dance },
           existingSquad?.mode ?? sanitizeText(p.mode, 24, 'quad_team'),
           existingSquad?.mapId ?? sanitizeText(p.mapId, 32, 'auto')
         );
@@ -1745,8 +2004,9 @@ async function startServer() {
       }
 
       if (msg.type === 'custom_room_create') {
-        const uid = sanitizeText(p.uid, 64, lobbyUid ?? '');
-        if (!uid) return;
+        const guest = ensureAuthed(p.authToken, 'fps_custom_room_error');
+        if (!guest) return;
+        const uid = guest.uid;
         registerLobbySocket(uid);
         if (joinedCustomRoomCode) {
           leaveCustomRoomMember(joinedCustomRoomCode, uid);
@@ -1781,8 +2041,8 @@ async function startServer() {
           members: [
             {
               uid,
-              username: sanitizeText(p.username, 24, 'قائد الغرفة'),
-              characterId: sanitizeText(p.characterId, 40, 'mc_flame_hood'),
+              username: guest.display_name,
+              characterId: sanitizeText(p.characterId, 40, guest.avatar_id || 'mc_flame_hood'),
               weaponId: sanitizeText(p.weaponId, 36, 'm416') as FpsWeaponId,
               skinHex: sanitizeText(p.skinHex, 16, '#facc15'),
               team: 'blue',
@@ -1799,9 +2059,11 @@ async function startServer() {
       }
 
       if (msg.type === 'custom_room_join') {
-        const uid = sanitizeText(p.uid, 64, lobbyUid ?? '');
+        const guest = ensureAuthed(p.authToken, 'fps_custom_room_error');
+        if (!guest) return;
+        const uid = guest.uid;
         const code = sanitizeRoomCode(p.roomCode);
-        if (!uid || !code) return;
+        if (!code) return;
         registerLobbySocket(uid);
         const room = fpsCustomRooms.get(code);
         if (!room) {
@@ -1846,8 +2108,8 @@ async function startServer() {
 
           room.members.push({
             uid,
-            username: sanitizeText(p.username, 24, 'مقاتل'),
-            characterId: sanitizeText(p.characterId, 40, 'mc_flame_hood'),
+            username: guest.display_name,
+            characterId: sanitizeText(p.characterId, 40, guest.avatar_id || 'mc_flame_hood'),
             weaponId: sanitizeText(p.weaponId, 36, 'm416') as FpsWeaponId,
             skinHex: sanitizeText(p.skinHex, 16, '#facc15'),
             team: assignedTeam,
@@ -1856,7 +2118,7 @@ async function startServer() {
             joinedAtMs: Date.now(),
           });
         } else {
-          already.username = sanitizeText(p.username, 24, already.username);
+          already.username = guest.display_name;
           already.characterId = sanitizeText(p.characterId, 40, already.characterId);
           already.weaponId = sanitizeText(p.weaponId, 36, already.weaponId) as FpsWeaponId;
           already.skinHex = sanitizeText(p.skinHex, 16, already.skinHex);
@@ -1949,6 +2211,8 @@ async function startServer() {
       }
 
       if (msg.type === 'custom_room_invite' && lobbyUid) {
+        const guest = ensureAuthed(p.authToken, 'fps_custom_room_error');
+        if (!guest) return;
         const toUid = sanitizeText(p.toUid, 64, '');
         const code = sanitizeRoomCode(p.roomCode) || joinedCustomRoomCode || '';
         const room = code ? fpsCustomRooms.get(code) : undefined;
@@ -1960,8 +2224,8 @@ async function startServer() {
             payload: {
               roomCode: room.roomCode,
               roomName: room.roomName,
-              fromUid: lobbyUid,
-              fromUsername: sanitizeText(p.fromUsername, 24, 'قائد الغرفة'),
+              fromUid: guest.uid,
+              fromUsername: guest.display_name,
               mode: room.mode,
               mapId: room.mapId,
               hasPassword: Boolean(room.passwordHash),
@@ -1979,8 +2243,9 @@ async function startServer() {
       }
 
       if (msg.type === 'custom_room_invite_reply') {
-        const uid = sanitizeText(p.uid, 64, lobbyUid ?? '');
-        if (!uid) return;
+        const guest = ensureAuthed(p.authToken, 'fps_custom_room_error');
+        if (!guest) return;
+        const uid = guest.uid;
         registerLobbySocket(uid);
         if (!p.accept) return;
         const code = sanitizeRoomCode(p.roomCode);
@@ -2011,8 +2276,8 @@ async function startServer() {
           const reds = room.members.filter((m) => m.team === 'red').length;
           room.members.push({
             uid,
-            username: sanitizeText(p.username, 24, 'مقاتل'),
-            characterId: sanitizeText(p.characterId, 40, 'mc_flame_hood'),
+            username: guest.display_name,
+            characterId: sanitizeText(p.characterId, 40, guest.avatar_id || 'mc_flame_hood'),
             weaponId: sanitizeText(p.weaponId, 36, 'm416') as FpsWeaponId,
             skinHex: sanitizeText(p.skinHex, 16, '#facc15'),
             team: blues <= reds ? 'blue' : 'red',
@@ -2070,11 +2335,13 @@ async function startServer() {
 
       // --- In-Match Combat Arena Sync ---
       if (msg.type === 'join_fps_room') {
+        const guest = ensureAuthed(p.authToken, 'fps_custom_room_error');
+        if (!guest) return;
         const roomCode = sanitizeRoomCode(p.roomCode) || 'FPS_BR';
         const mode = sanitizeText(p.mode, 24, 'battle_royale');
-        const uid = sanitizeText(p.uid, 64, `u_${Math.random().toString(36).slice(2, 8)}`);
-        const username = sanitizeText(p.username, 24, 'مقاتل');
-        const characterId = sanitizeText(p.characterId, 40, 'mc_flame_hood');
+        const uid = guest.uid;
+        const username = guest.display_name;
+        const characterId = sanitizeText(p.characterId, 40, guest.avatar_id || 'mc_flame_hood');
         const weaponId = sanitizeText(p.weaponId, 36, 'm416');
         const skinHex = sanitizeText(p.skinHex, 16, '#facc15');
         const preferredTeam = sanitizeText(p.preferredTeam, 10, '');
@@ -2135,7 +2402,10 @@ async function startServer() {
         joinedUid = uid;
         onlinePresence.set(uid, {
           uid,
+          playerId: guest.player_id,
           username,
+          avatarId: guest.avatar_id,
+          currentGame: 'harb',
           status: `في قتال (${mode})`,
           roomCode,
           lastSeen: Date.now(),
@@ -2242,9 +2512,27 @@ async function startServer() {
     }
   };
 
-  jafaritoWss.on('connection', (ws) => {
+  jafaritoWss.on('connection', (ws, request) => {
     let joinedJafCode: string | null = null;
     let joinedJafUid: string | null = null;
+    let authedGuest: GuestRow | null = resolveWsGuest(request);
+
+    const ensureJafAuthed = (tokenCandidate?: unknown): GuestRow | null => {
+      const resolved =
+        resolveWsGuest(request, tokenCandidate) ??
+        (authedGuest ? getGuestByUid(authedGuest.uid) : null);
+      if (resolved) {
+        authedGuest = resolved;
+        return resolved;
+      }
+      ws.send(
+        JSON.stringify({
+          type: 'jafarito_room_error',
+          payload: { messageAr: 'يجب تفعيل جلسة الضيف أولاً.' },
+        })
+      );
+      return null;
+    };
 
     ws.on('message', (raw) => {
       let msg: { type?: string; payload?: Record<string, unknown> };
@@ -2256,8 +2544,9 @@ async function startServer() {
       const p = msg.payload ?? {};
 
       if (msg.type === 'jafarito_room_create') {
-        const uid = sanitizeText(p.uid, 64, '');
-        if (!uid) return;
+        const guest = ensureJafAuthed(p.authToken);
+        if (!guest) return;
+        const uid = guest.uid;
         let code = sanitizeRoomCode(p.roomCode);
         if (!code || jafaritoRooms.has(code)) {
           code = `JAF${Math.floor(1000 + Math.random() * 8999)}`;
@@ -2273,7 +2562,7 @@ async function startServer() {
         };
         room.members.set(uid, {
           uid,
-          username: sanitizeText(p.username, 24, 'الناجي'),
+          username: guest.display_name,
           ready: true,
           isHost: true,
           alive: true,
@@ -2294,9 +2583,11 @@ async function startServer() {
       }
 
       if (msg.type === 'jafarito_room_join') {
-        const uid = sanitizeText(p.uid, 64, '');
+        const guest = ensureJafAuthed(p.authToken);
+        if (!guest) return;
+        const uid = guest.uid;
         const code = sanitizeRoomCode(p.roomCode);
-        if (!uid || !code) return;
+        if (!code) return;
         const room = jafaritoRooms.get(code);
         if (!room) {
           ws.send(
@@ -2318,7 +2609,7 @@ async function startServer() {
         }
         room.members.set(uid, {
           uid,
-          username: sanitizeText(p.username, 24, 'ناجٍ'),
+          username: guest.display_name,
           ready: false,
           isHost: room.hostUid === uid,
           alive: true,
@@ -2338,6 +2629,8 @@ async function startServer() {
       }
 
       if (msg.type === 'jafarito_room_invite') {
+        const guest = ensureJafAuthed(p.authToken);
+        if (!guest) return;
         const toUid = sanitizeText(p.toUid, 64, '');
         const code = sanitizeRoomCode(p.roomCode) || joinedJafCode || '';
         const room = code ? jafaritoRooms.get(code) : undefined;
@@ -2348,7 +2641,7 @@ async function startServer() {
             type: 'jafarito_room_invite',
             payload: {
               roomCode: room.roomCode,
-              fromUsername: sanitizeText(p.fromUsername, 24, 'صديق'),
+              fromUsername: guest.display_name,
               difficulty: room.difficulty,
               createdAtMs: Date.now(),
             },
@@ -2423,6 +2716,21 @@ async function startServer() {
       } else if (msg.type === 'jafarito_end') {
         if (p.outcome === 'victory') room.status = 'victory';
         else if (p.outcome === 'gameover') room.status = 'gameover';
+        if (p.outcome === 'victory' || p.outcome === 'gameover') {
+          recordMatchResult({
+            gameId: 'jafarito',
+            roomCode: room.roomCode,
+            mode: room.difficulty,
+            winnerUid: p.outcome === 'victory' ? joinedJafUid : null,
+            participants: Array.from(room.members.values()).map((m) => ({
+              uid: m.uid,
+              username: m.username,
+              escaped: m.escaped,
+              alive: m.alive,
+            })),
+            summary: { outcome: p.outcome, difficulty: room.difficulty },
+          });
+        }
         broadcastJafaritoRoom(room);
       } else if (msg.type === 'jafarito_leave') {
         room.members.delete(joinedJafUid);
@@ -2469,9 +2777,10 @@ async function startServer() {
     });
   });
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, request) => {
     let joinedRoomCode: string | null = null;
     let joinedPlayerId: string | null = null;
+    let authedGuest: GuestRow | null = resolveWsGuest(request);
 
     ws.on('message', (raw) => {
       let msg: { type?: string; payload?: Record<string, unknown> };
@@ -2485,12 +2794,25 @@ async function startServer() {
       const p = msg.payload ?? {};
 
       if (type === 'join_room') {
+        const guest =
+          resolveWsGuest(request, p.authToken) ??
+          (authedGuest ? getGuestByUid(authedGuest.uid) : null);
+        if (!guest) {
+          ws.send(
+            JSON.stringify({
+              type: 'room_error',
+              payload: { messageAr: 'يجب تفعيل جلسة الضيف أولاً.' },
+            })
+          );
+          return;
+        }
+        authedGuest = guest;
         const roomCode = sanitizeRoomCode(p.roomCode) || 'RAID101';
         const requestedMode = sanitizeMode(p.mode);
         const bossDef = getBossDef(p.bossId);
-        const uid = sanitizeText(p.uid, 64, `p_${Math.random().toString(36).slice(2, 8)}`);
-        const username = sanitizeText(p.username, 24, 'بطل شعشبون');
-        const characterId = sanitizeText(p.characterId, 40, 'mc_flame_hood');
+        const uid = guest.uid;
+        const username = guest.display_name;
+        const characterId = sanitizeText(p.characterId, 40, guest.avatar_id || 'mc_flame_hood');
 
         if (joinedRoomCode && joinedPlayerId) {
           const oldRoom = rooms.get(joinedRoomCode);
@@ -2650,7 +2972,24 @@ async function startServer() {
         const dmg = clampNum(p.damage, 8, 28, 18);
         target.hp = Math.max(0, target.hp - dmg);
         player.damageDealt += dmg;
-        checkPvpWinner(room);
+        if (checkPvpWinner(room)) {
+          const winnerPlayer = Array.from(room.players.values()).find(
+            (pl) => pl.team === room.winnerTeam
+          );
+          recordMatchResult({
+            gameId: 'shaashboon',
+            roomCode: room.roomCode,
+            mode: room.mode,
+            winnerUid: winnerPlayer?.id ?? null,
+            participants: Array.from(room.players.values()).map((pl) => ({
+              uid: pl.id,
+              username: pl.username,
+              team: pl.team,
+              damageDealt: Math.round(pl.damageDealt),
+            })),
+            summary: { outcome: 'victory', winnerTeam: room.winnerTeam },
+          });
+        }
         broadcastRoom(room);
       } else if (type === 'attack_boss') {
         if (room.mode !== 'coop_boss' || room.status !== 'fighting' || player.hp <= 0) return;
@@ -2665,6 +3004,19 @@ async function startServer() {
           room.status = 'victory';
           room.winnerTeam = 'coop';
           room.bossProjectiles = [];
+          recordMatchResult({
+            gameId: 'shaashboon',
+            roomCode: room.roomCode,
+            mode: room.mode,
+            winnerUid: player.id,
+            participants: Array.from(room.players.values()).map((pl) => ({
+              uid: pl.id,
+              username: pl.username,
+              team: pl.team,
+              damageDealt: Math.round(pl.damageDealt),
+            })),
+            summary: { outcome: 'victory', bossId: room.boss.id },
+          });
         }
         broadcastRoom(room);
       } else if (type === 'player_hurt') {
@@ -2801,10 +3153,28 @@ async function startServer() {
     return sent;
   };
 
-  chainsWss.on('connection', (ws) => {
+  chainsWss.on('connection', (ws, request) => {
     let registeredUid: string | null = null;
     let joinedCode: string | null = null;
     let joinedUid: string | null = null;
+    let authedGuest: GuestRow | null = resolveWsGuest(request);
+
+    const ensureChainsAuthed = (tokenCandidate?: unknown): GuestRow | null => {
+      const resolved =
+        resolveWsGuest(request, tokenCandidate) ??
+        (authedGuest ? getGuestByUid(authedGuest.uid) : null);
+      if (resolved) {
+        authedGuest = resolved;
+        return resolved;
+      }
+      ws.send(
+        JSON.stringify({
+          type: 'chains_room_error',
+          payload: { messageAr: 'يجب تفعيل جلسة الضيف أولاً.' },
+        })
+      );
+      return null;
+    };
 
     const registerUserSock = (uid: string) => {
       if (registeredUid && registeredUid !== uid) {
@@ -2831,14 +3201,16 @@ async function startServer() {
       const p = msg.payload ?? {};
 
       if (msg.type === 'chains_register') {
-        const uid = sanitizeText(p.uid, 64, '');
-        if (uid) registerUserSock(uid);
+        const guest = ensureChainsAuthed(p.authToken);
+        if (!guest) return;
+        registerUserSock(guest.uid);
         return;
       }
 
       if (msg.type === 'chains_room_create') {
-        const uid = sanitizeText(p.uid, 64, '');
-        if (!uid) return;
+        const guest = ensureChainsAuthed(p.authToken);
+        if (!guest) return;
+        const uid = guest.uid;
         registerUserSock(uid);
         if (joinedCode && joinedUid) {
           removeChainsPlayerImmediate(joinedCode, joinedUid);
@@ -2868,8 +3240,8 @@ async function startServer() {
         };
         room.players.set(uid, {
           uid,
-          username: sanitizeText(p.username, 24, 'بطل شعشبون'),
-          characterId: sanitizeText(p.characterId, 40, 'mc_flame_hood'),
+          username: guest.display_name,
+          characterId: sanitizeText(p.characterId, 40, guest.avatar_id || 'mc_flame_hood'),
           slotIndex: 0,
           x,
           y,
@@ -2896,9 +3268,11 @@ async function startServer() {
       }
 
       if (msg.type === 'chains_room_join') {
-        const uid = sanitizeText(p.uid, 64, '');
+        const guest = ensureChainsAuthed(p.authToken);
+        if (!guest) return;
+        const uid = guest.uid;
         const code = sanitizeRoomCode(p.roomCode);
-        if (!uid || !code) return;
+        if (!code) return;
         registerUserSock(uid);
 
         if (joinedCode && joinedCode !== code && joinedUid) {
@@ -2950,7 +3324,7 @@ async function startServer() {
             existing.disconnectTimer = null;
           }
           existing.connected = true;
-          existing.username = sanitizeText(p.username, 24, existing.username);
+          existing.username = guest.display_name;
           existing.characterId = sanitizeText(p.characterId, 40, existing.characterId);
           existing.lastSeenMs = Date.now();
         } else {
@@ -2962,8 +3336,8 @@ async function startServer() {
           const sz = host ? host.z + 1.2 : clampNum(p.z, -650, 650, 2.5);
           room.players.set(uid, {
             uid,
-            username: sanitizeText(p.username, 24, 'لاعب متعاون'),
-            characterId: sanitizeText(p.characterId, 40, 'mc_flame_hood'),
+            username: guest.display_name,
+            characterId: sanitizeText(p.characterId, 40, guest.avatar_id || 'mc_flame_hood'),
             slotIndex: slotIdx,
             x: sx,
             y: sy,
@@ -2990,6 +3364,8 @@ async function startServer() {
       }
 
       if (msg.type === 'chains_room_invite') {
+        const guest = ensureChainsAuthed(p.authToken);
+        if (!guest) return;
         const toUid = sanitizeText(p.toUid, 64, '');
         const code = sanitizeRoomCode(p.roomCode) || joinedCode || '';
         const room = code ? chainsRooms.get(code) : undefined;
@@ -3000,7 +3376,7 @@ async function startServer() {
             type: 'chains_room_invite',
             payload: {
               roomCode: room.roomCode,
-              fromUsername: sanitizeText(p.fromUsername, 24, 'صديق'),
+              fromUsername: guest.display_name,
               checkpointIndex: room.checkpointIndex,
               playerCount: room.players.size,
               maxPlayers: room.maxPlayers,
@@ -3047,6 +3423,17 @@ async function startServer() {
           if (idx >= 14 && room.status !== 'victory') {
             room.status = 'victory';
             room.victoryAtMs = Date.now();
+            recordMatchResult({
+              gameId: 'chains',
+              roomCode: room.roomCode,
+              mode: 'coop_climb',
+              winnerUid: joinedUid,
+              participants: Array.from(room.players.values()).map((member) => ({
+                uid: member.uid,
+                username: member.username,
+              })),
+              summary: { outcome: 'victory', checkpointIndex: idx },
+            });
           }
           broadcastChainsRoom(room);
         }
@@ -3176,9 +3563,117 @@ async function startServer() {
     broadcastEcosystemRoom(room);
   };
 
-  ecosystemWss.on('connection', (ws) => {
+  notifyFriendsSync = (uids: string[]) => {
+    const packet = JSON.stringify({ type: 'platform_friends_sync', payload: { at: Date.now() } });
+    for (const u of uids) {
+      if (u) sendToEcosystemUser(u, packet);
+    }
+  };
+
+  onGuestProfileUpdated = (updatedGuest: GuestRow) => {
+    const uid = updatedGuest.uid;
+    const newName = updatedGuest.display_name;
+    const newAvatar = updatedGuest.avatar_id;
+
+    const pres = onlinePresence.get(uid);
+    if (pres) {
+      pres.username = newName;
+      pres.avatarId = newAvatar;
+      pres.playerId = updatedGuest.player_id;
+    }
+
+    for (const room of ecosystemRooms.values()) {
+      const m = room.participants.find((part) => part.uid === uid);
+      if (m) {
+        m.displayName = newName;
+        m.avatarId = newAvatar;
+        m.playerId = updatedGuest.player_id;
+        broadcastEcosystemRoom(room);
+      }
+    }
+
+    for (const room of rooms.values()) {
+      const pl = room.players.get(uid);
+      if (pl) {
+        pl.username = newName;
+        broadcastRoom(room);
+      }
+    }
+
+    for (const squad of fpsSquads.values()) {
+      const m = squad.members.find((mem) => mem.uid === uid);
+      if (m) {
+        m.username = newName;
+        broadcastSquadState(squad);
+      }
+    }
+
+    for (const custom of fpsCustomRooms.values()) {
+      const m = custom.members.find((mem) => mem.uid === uid);
+      if (m) {
+        m.username = newName;
+        broadcastCustomRoom(custom);
+      }
+    }
+
+    for (const room of fpsRooms.values()) {
+      const peer = room.players.get(uid);
+      if (peer) {
+        peer.username = newName;
+        broadcastFpsRoom(room);
+      }
+    }
+
+    for (const room of jafaritoRooms.values()) {
+      const m = room.members.get(uid);
+      if (m) {
+        m.username = newName;
+        broadcastJafaritoRoom(room);
+      }
+    }
+
+    for (const room of chainsRooms.values()) {
+      const pl = room.players.get(uid);
+      if (pl) {
+        pl.username = newName;
+        broadcastChainsRoom(room);
+      }
+    }
+
+    sendToEcosystemUser(
+      uid,
+      JSON.stringify({
+        type: 'platform_profile_updated',
+        payload: serializeGuestAccount(updatedGuest),
+      })
+    );
+
+    const friendsState = getFriendsStateForUid(uid);
+    const notifyList = [uid, ...friendsState.friends.map((f) => f.uid)];
+    notifyFriendsSync(notifyList);
+  };
+
+  ecosystemWss.on('connection', (ws, request) => {
     let myUid: string | null = null;
     let joinedRoomCode: string | null = null;
+    let authedGuest: GuestRow | null = resolveWsGuest(request);
+
+    const ensureEcoAuthed = (tokenCandidate?: unknown): GuestRow | null => {
+      const resolved =
+        resolveWsGuest(request, tokenCandidate) ??
+        (authedGuest ? getGuestByUid(authedGuest.uid) : null);
+      if (resolved) {
+        authedGuest = resolved;
+        return resolved;
+      }
+      ws.send(
+        JSON.stringify({
+          type: 'platform_room_error',
+          payload: { messageAr: 'يجب تفعيل جلسة الضيف أولاً.' },
+        })
+      );
+      return null;
+    };
 
     const registerEcoSocket = (uid: string) => {
       if (myUid && myUid !== uid) {
@@ -3205,12 +3700,10 @@ async function startServer() {
       const p = msg.payload ?? {};
 
       if (msg.type === 'platform_register') {
-        const uid = sanitizeText(p.uid, 64, '');
-        if (!uid) return;
+        const guest = ensureEcoAuthed(p.authToken);
+        if (!guest) return;
+        const uid = guest.uid;
         registerEcoSocket(uid);
-        const displayName = sanitizeText(p.displayName, 24, 'لاعب شعشبون');
-        const playerId = sanitizeText(p.playerId, 16, 'SHA-NEW001');
-        const avatarId = sanitizeText(p.avatarId, 40, 'mc_flame_hood');
         const currentGame =
           p.currentGame === 'shaashboon' ||
           p.currentGame === 'harb' ||
@@ -3220,9 +3713,9 @@ async function startServer() {
             : 'hub';
         onlinePresence.set(uid, {
           uid,
-          playerId,
-          username: displayName,
-          avatarId,
+          playerId: guest.player_id,
+          username: guest.display_name,
+          avatarId: guest.avatar_id,
           currentGame,
           status: sanitizeText(p.statusText, 40, 'متصل الآن'),
           roomCode: joinedRoomCode ?? '',
@@ -3248,6 +3741,9 @@ async function startServer() {
               clearTimeout(timer);
               existingRoom.disconnectTimers.delete(uid);
             }
+            participant.displayName = guest.display_name;
+            participant.playerId = guest.player_id;
+            participant.avatarId = guest.avatar_id;
             participant.connectionState = 'connected';
             joinedRoomCode = reconnectCode;
             broadcastEcosystemRoom(existingRoom);
@@ -3257,8 +3753,9 @@ async function startServer() {
       }
 
       if (msg.type === 'platform_create_room') {
-        const uid = sanitizeText(p.uid, 64, myUid ?? '');
-        if (!uid) return;
+        const guest = ensureEcoAuthed(p.authToken);
+        if (!guest) return;
+        const uid = guest.uid;
         registerEcoSocket(uid);
         if (joinedRoomCode) {
           removeEcosystemMemberImmediate(joinedRoomCode, uid);
@@ -3273,9 +3770,9 @@ async function startServer() {
         const isPrivate = p.isPrivate !== undefined ? Boolean(p.isPrivate) : true;
         const hostParticipant: UnifiedRoomParticipant = {
           uid,
-          playerId: sanitizeText(p.playerId, 16, 'SHA-HOST01'),
-          displayName: sanitizeText(p.displayName, 24, 'المضيف'),
-          avatarId: sanitizeText(p.avatarId, 40, 'mc_flame_hood'),
+          playerId: guest.player_id,
+          displayName: guest.display_name,
+          avatarId: guest.avatar_id,
           isHost: true,
           ready: true,
           connectionState: 'connected',
@@ -3301,9 +3798,11 @@ async function startServer() {
       }
 
       if (msg.type === 'platform_join_room') {
-        const uid = sanitizeText(p.uid, 64, myUid ?? '');
+        const guest = ensureEcoAuthed(p.authToken);
+        if (!guest) return;
+        const uid = guest.uid;
         const code = sanitizeRoomCode(p.roomCode);
-        if (!uid || !code) return;
+        if (!code) return;
         registerEcoSocket(uid);
         const room = ecosystemRooms.get(code);
         if (!room) {
@@ -3334,16 +3833,16 @@ async function startServer() {
             clearTimeout(timer);
             room.disconnectTimers.delete(uid);
           }
-          existing.displayName = sanitizeText(p.displayName, 24, existing.displayName);
-          existing.playerId = sanitizeText(p.playerId, 16, existing.playerId);
-          existing.avatarId = sanitizeText(p.avatarId, 40, existing.avatarId);
+          existing.displayName = guest.display_name;
+          existing.playerId = guest.player_id;
+          existing.avatarId = guest.avatar_id;
           existing.connectionState = 'connected';
         } else {
           room.participants.push({
             uid,
-            playerId: sanitizeText(p.playerId, 16, 'SHA-GUEST1'),
-            displayName: sanitizeText(p.displayName, 24, 'لاعب'),
-            avatarId: sanitizeText(p.avatarId, 40, 'mc_flame_hood'),
+            playerId: guest.player_id,
+            displayName: guest.display_name,
+            avatarId: guest.avatar_id,
             isHost: false,
             ready: true,
             connectionState: 'connected',
@@ -3378,16 +3877,18 @@ async function startServer() {
       }
 
       if (msg.type === 'platform_invite' && myUid) {
+        const guest = ensureEcoAuthed(p.authToken);
+        if (!guest) return;
         const toUid = sanitizeText(p.toUid, 64, '');
         const code = sanitizeRoomCode(p.roomCode) || joinedRoomCode || '';
         const room = code ? ecosystemRooms.get(code) : undefined;
         if (!toUid || !code) return;
         const invite: UnifiedGameInvite = {
           inviteId: `inv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-          fromUid: myUid,
-          fromPlayerId: sanitizeText(p.fromPlayerId, 16, 'SHA-FRIEND'),
-          fromDisplayName: sanitizeText(p.fromDisplayName, 24, 'صديق'),
-          fromAvatarId: sanitizeText(p.fromAvatarId, 40, 'mc_flame_hood'),
+          fromUid: guest.uid,
+          fromPlayerId: guest.player_id,
+          fromDisplayName: guest.display_name,
+          fromAvatarId: guest.avatar_id,
           toUid,
           gameId: room ? room.gameId : sanitizeEcoGameId(p.gameId),
           roomCode: code,

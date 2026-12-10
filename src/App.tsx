@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Award, Crown, LogOut, RotateCcw, Skull, Swords, Users } from 'lucide-react';
-import type { User } from 'firebase/auth';
 import { Shaashboon25DHost } from './game/platformer25d/Shaashboon25DHost';
 import { CHARACTERS, getCharacterById, registerNewCharacter } from './game/characters/characterRegistry';
 import { soundEngine } from './game/audio/soundEngine';
@@ -8,26 +7,22 @@ import { jafaritoAudio } from './game/jafarito3d/jafaritoAudio';
 import { gamepadManager } from './game/input/gamepadManager';
 import { getWsUrl } from './game/network/serverUrl';
 import {
-  AuthReturnTarget,
   cancelOutgoingFriendRequest,
-  changePublicPlayerId,
-  consumeAuthRedirectResult,
-  consumeAuthReturnTarget,
   fetchCloudAccount,
   FriendWithAvatar,
-  registerOrUpdateUsernameAndSave,
+  GuestSessionUser,
+  recordMatchResultOnline,
   removeFriendRecord,
   respondFriendRequest,
   sendFriendRequest,
-  signInWithGooglePopup,
-  signOutAccount,
-  subscribeAuth,
   subscribeFriendsList,
+  subscribeGuestAuth,
   subscribeIncomingFriendRequests,
   subscribeOutgoingFriendRequests,
   syncCloudProgress,
-  syncOwnFriendsCount,
-} from './game/firebase/firebaseClient';
+  updateGuestAvatar,
+  updateGuestDisplayName,
+} from './game/platform/guestClient';
 import {
   bootstrapShaashboonAccount,
   buildAccountStateFromCloudAndLocal,
@@ -187,12 +182,12 @@ export default function App() {
   const [psControllerName, setPsControllerName] = useState<string | null>(null);
 
   // Unified SHAASHBOON ID, Ecosystem Friends & Shared Multiplayer State
-  const [authUser, setAuthUser] = useState<User | null>(null);
-  const authUserRef = useRef<User | null>(null);
+  const [authUser, setAuthUser] = useState<GuestSessionUser | null>(null);
+  const authUserRef = useRef<GuestSessionUser | null>(null);
   authUserRef.current = authUser;
 
   const [onlineUsername, setOnlineUsername] = useState<string | null>(
-    () => saveRef.current.shaashboonAccount?.displayName || saveRef.current.googleProfile.playerName || null
+    () => saveRef.current.shaashboonAccount?.displayName || saveRef.current.googleProfile?.playerName || null
   );
   const onlineUsernameRef = useRef<string | null>(null);
   onlineUsernameRef.current = onlineUsername;
@@ -268,7 +263,7 @@ export default function App() {
   }, []);
 
   const applyBootstrappedAccount = useCallback(
-    (user: User, nextAcc: ShaashboonAccountState, markOnboarded?: boolean) => {
+    (user: GuestSessionUser, nextAcc: ShaashboonAccountState, markOnboarded?: boolean) => {
       setAuthUser(user);
       setOnlineUsername(nextAcc.displayName);
       setAccount(nextAcc);
@@ -287,28 +282,19 @@ export default function App() {
           recoveryLinked: nextAcc.recoveryLinked,
           friendsCount: nextAcc.friendsCount,
         },
-        googleProfile: {
-          connected: nextAcc.googleLinked,
-          playerName: nextAcc.displayName,
-          lastSyncedAt: new Date().toISOString(),
-        },
       }));
     },
     [commitSave]
   );
 
   const runBootstrapSession = useCallback(
-    async (desiredName?: string, desiredPid?: string, markOnboarded?: boolean) => {
+    async (desiredName?: string, markOnboarded?: boolean) => {
       if (bootstrapInFlightRef.current) return;
       bootstrapInFlightRef.current = true;
       setAuthBusy(true);
       setAuthError(null);
       try {
-        const res = await bootstrapShaashboonAccount(
-          saveRef.current,
-          desiredName,
-          desiredPid
-        );
+        const res = await bootstrapShaashboonAccount(saveRef.current, desiredName);
         applyBootstrappedAccount(res.user, res.account, markOnboarded);
       } catch (err) {
         setAuthError(
@@ -322,45 +308,13 @@ export default function App() {
     [applyBootstrappedAccount]
   );
 
-  // Subscribe to Firebase Auth & automatically bootstrap SHAASHBOON ID (Anonymous Auth)
+  // Automatically create/restore Guest Account + immutable Player ID on app launch (zero forced login)
   useEffect(() => {
-    const pendingTarget = consumeAuthReturnTarget();
-    if (pendingTarget) {
-      setShowSplash(false);
-      if (pendingTarget === 'harb') {
-        setScreen('fps_lobby');
-      } else if (pendingTarget === 'chains_friends') {
-        setScreen('chains_3d');
-      } else if (pendingTarget === 'profile') {
-        setScreen('menu');
-        setDrawer('profile');
-      } else if (pendingTarget === 'online') {
-        setScreen('menu');
-        setDrawer('online');
-      }
-    }
-    void consumeAuthRedirectResult().catch((err) => {
-      setAuthError(err instanceof Error ? err.message : 'تعذر إتمام الربط عبر Google.');
-    });
+    void runBootstrapSession();
 
-    let fallbackTimer: number | null = window.setTimeout(() => {
-      if (!authUserRef.current && !bootstrapInFlightRef.current) {
-        void runBootstrapSession();
-      }
-    }, 350);
-
-    const unsub = subscribeAuth(async (user) => {
+    const unsub = subscribeGuestAuth(async (user) => {
       setAuthUser(user);
-      if (!user) {
-        if (fallbackTimer === null && !bootstrapInFlightRef.current) {
-          void runBootstrapSession();
-        }
-        return;
-      }
-      if (fallbackTimer !== null) {
-        window.clearTimeout(fallbackTimer);
-        fallbackTimer = null;
-      }
+      if (!user) return;
       setAuthError(null);
       try {
         const cloud = await fetchCloudAccount(user.uid);
@@ -414,24 +368,35 @@ export default function App() {
               recoveryLinked: built.recoveryLinked,
               friendsCount: built.friendsCount,
             },
-            googleProfile: {
-              connected: built.googleLinked,
-              playerName: built.displayName,
-              lastSyncedAt: new Date().toISOString(),
-            },
           }));
-        } else {
-          await runBootstrapSession();
         }
       } catch {
-        if (!bootstrapInFlightRef.current) {
-          await runBootstrapSession();
-        }
+        // Ignore transient fetch failures; session already cached in memory
       }
     });
+
+    const onProfileSynced = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ uid?: string; displayName?: string; avatarId?: string }>).detail;
+      const myUid = authUserRef.current?.uid || saveRef.current.shaashboonAccount?.uid;
+      if (!detail || !myUid || detail.uid !== myUid) return;
+      if (detail.displayName) {
+        setOnlineUsername(detail.displayName);
+        setAccount((prev) =>
+          prev
+            ? {
+                ...prev,
+                displayName: detail.displayName || prev.displayName,
+                avatarId: detail.avatarId || prev.avatarId,
+              }
+            : prev
+        );
+      }
+    };
+    window.addEventListener('shaashboon:profile-updated', onProfileSynced);
+
     return () => {
-      if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
       unsub();
+      window.removeEventListener('shaashboon:profile-updated', onProfileSynced);
     };
   }, [commitSave, runBootstrapSession]);
 
@@ -446,7 +411,6 @@ export default function App() {
     }
     const u1 = subscribeFriendsList(uid, (list) => {
       setFriends(list);
-      void syncOwnFriendsCount(uid, list.length);
       setAccount((prev) => (prev ? { ...prev, friendsCount: list.length } : prev));
     });
     const u2 = subscribeIncomingFriendRequests(uid, setIncomingFriendReqs);
@@ -676,6 +640,19 @@ export default function App() {
     },
     []
   );
+
+  const handleSplashFinish = useCallback(() => {
+    soundEngine.unlock();
+    setShowSplash(false);
+    if (splashVariant === 'harb') {
+      runWithLoading('جاري تجهيز لوبي حرب شعشبون...', 'تحميل الأسلحة والمقاتلين', () => {
+        setScreen('fps_lobby');
+        soundEngine.startMusic('menu');
+      });
+    } else if (!saveRef.current.shaashboonAccount?.onboardingCompleted) {
+      setShowWelcomeModal(true);
+    }
+  }, [runWithLoading, splashVariant]);
 
   const closeOnlineSocket = useCallback(() => {
     if (nearbyArenaUnsubRef.current) {
@@ -1198,53 +1175,61 @@ export default function App() {
     engineRef.current?.setSelectedCharacter(ch.id);
   };
 
-  const handleSignInGoogle = async (returnTarget: AuthReturnTarget = 'online') => {
-    setAuthBusy(true);
-    setAuthError(null);
-    try {
-      await signInWithGooglePopup(returnTarget);
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'تعذر تسجيل الدخول عبر Google.');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
   const handleSaveUsername = async (name: string) => {
-    if (!authUser) return;
     setAuthBusy(true);
     setAuthError(null);
     try {
-      const account = await registerOrUpdateUsernameAndSave(authUser, name, saveRef.current);
-      setOnlineUsername(account.username);
+      if (!authUserRef.current) {
+        await runBootstrapSession(name);
+      }
+      const updatedGuest = await updateGuestDisplayName(name);
+      setAuthUser(updatedGuest);
+      setOnlineUsername(updatedGuest.displayName);
+      setAccount((prev) =>
+        prev
+          ? { ...prev, displayName: updatedGuest.displayName }
+          : buildAccountStateFromCloudAndLocal(
+              updatedGuest,
+              {
+                uid: updatedGuest.uid,
+                username: updatedGuest.displayName,
+                displayName: updatedGuest.displayName,
+                playerId: updatedGuest.playerId,
+                coins: updatedGuest.coins,
+                highestUnlockedLevel: updatedGuest.highestUnlockedLevel,
+                selectedCharacterId: updatedGuest.selectedCharacterId,
+                accountAvatarId: updatedGuest.avatarId,
+                purchasedCharacters: updatedGuest.purchasedCharacters,
+                totalEnemiesDefeated: updatedGuest.totalEnemiesDefeated,
+                totalBossesDefeated: updatedGuest.totalBossesDefeated,
+                totalSecretsFound: updatedGuest.totalSecretsFound,
+                friendsCount: updatedGuest.friendsCount,
+                recoveryLinked: updatedGuest.recoveryLinked,
+                createdAtIso: updatedGuest.createdAtIso,
+                updatedAtIso: updatedGuest.updatedAtIso,
+              },
+              saveRef.current
+            )
+      );
       commitSave((prev) => ({
         ...prev,
-        googleProfile: {
-          connected: true,
-          playerName: account.username,
-          lastSyncedAt: new Date().toISOString(),
-        },
+        shaashboonAccount: prev.shaashboonAccount
+          ? { ...prev.shaashboonAccount, displayName: updatedGuest.displayName }
+          : {
+              uid: updatedGuest.uid,
+              playerId: updatedGuest.playerId,
+              displayName: updatedGuest.displayName,
+              avatarId: updatedGuest.avatarId,
+              createdAtIso: updatedGuest.createdAtIso,
+              onboardingCompleted: true,
+              recoveryLinked: updatedGuest.recoveryLinked,
+              friendsCount: updatedGuest.friendsCount,
+            },
       }));
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'تعذر حفظ اسم المستخدم.');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleSignOut = async () => {
-    setAuthBusy(true);
-    setAuthError(null);
-    try {
-      await signOutAccount();
-      setOnlineUsername(null);
-      commitSave((prev) => ({
-        ...prev,
-        googleProfile: {
-          ...prev.googleProfile,
-          connected: false,
-        },
-      }));
+      const msg = err instanceof Error ? err.message : 'تعذر حفظ اسم اللاعب.';
+      setAuthError(msg);
+      throw err;
     } finally {
       setAuthBusy(false);
     }
@@ -1340,44 +1325,56 @@ export default function App() {
 
   const handleUpdateUnifiedProfile = async (
     displayName: string,
-    candidatePlayerId: string,
+    _ignoredPlayerId: string,
     avatarId: string,
     markOnboarded = false
   ) => {
     setAuthBusy(true);
     setAuthError(null);
     try {
-      const cleanName = displayName.trim().slice(0, 24) || 'بطل شعشبون';
+      const cleanName = displayName.trim().slice(0, 24) || 'لاعب شعشبون';
       let currentUser = authUserRef.current;
       if (!currentUser) {
-        await runBootstrapSession(cleanName, candidatePlayerId, markOnboarded);
+        await runBootstrapSession(cleanName, markOnboarded);
         currentUser = authUserRef.current;
       }
       if (currentUser) {
-        const updatedCloud = await registerOrUpdateUsernameAndSave(
-          currentUser,
-          cleanName,
-          { ...saveRef.current, accountAvatarId: avatarId },
-          candidatePlayerId
-        );
-        const finalPid =
-          candidatePlayerId && candidatePlayerId !== updatedCloud.playerId
-            ? await changePublicPlayerId(currentUser, candidatePlayerId, cleanName)
-            : updatedCloud.playerId || candidatePlayerId;
+        if (cleanName !== currentUser.displayName) {
+          currentUser = await updateGuestDisplayName(cleanName);
+        }
+        if (avatarId && avatarId !== currentUser.avatarId) {
+          currentUser = await updateGuestAvatar(avatarId);
+        }
         const nextAcc = buildAccountStateFromCloudAndLocal(
           currentUser,
-          { ...updatedCloud, playerId: finalPid, accountAvatarId: avatarId },
+          {
+            uid: currentUser.uid,
+            username: currentUser.displayName,
+            displayName: currentUser.displayName,
+            playerId: currentUser.playerId,
+            coins: currentUser.coins,
+            highestUnlockedLevel: currentUser.highestUnlockedLevel,
+            selectedCharacterId: saveRef.current.selectedCharacterId,
+            accountAvatarId: currentUser.avatarId,
+            purchasedCharacters: currentUser.purchasedCharacters,
+            totalEnemiesDefeated: currentUser.totalEnemiesDefeated,
+            totalBossesDefeated: currentUser.totalBossesDefeated,
+            totalSecretsFound: currentUser.totalSecretsFound,
+            friendsCount: currentUser.friendsCount,
+            recoveryLinked: currentUser.recoveryLinked,
+            createdAtIso: currentUser.createdAtIso,
+            updatedAtIso: currentUser.updatedAtIso,
+          },
           { ...saveRef.current, accountAvatarId: avatarId }
         );
         applyBootstrappedAccount(currentUser, nextAcc, markOnboarded || undefined);
       } else {
-        // Offline local fallback if anonymous auth is unavailable
         commitSave((prev) => ({
           ...prev,
           accountAvatarId: avatarId,
           shaashboonAccount: {
             uid: prev.shaashboonAccount?.uid || `local_${Date.now()}`,
-            playerId: candidatePlayerId || prev.shaashboonAccount?.playerId || 'SHA-NEW001',
+            playerId: prev.shaashboonAccount?.playerId || 'SHA-NEW001',
             displayName: cleanName,
             avatarId,
             createdAtIso: prev.shaashboonAccount?.createdAtIso || new Date().toISOString(),
@@ -1440,7 +1437,12 @@ export default function App() {
     commitSave((prev) => ({
       ...prev,
       accountAvatarId: avatarId,
+      shaashboonAccount: prev.shaashboonAccount
+        ? { ...prev.shaashboonAccount, avatarId }
+        : prev.shaashboonAccount,
     }));
+    setAccount((prev) => (prev ? { ...prev, avatarId } : prev));
+    void updateGuestAvatar(avatarId).catch(() => {});
   };
 
   const handleDeductRp = (amount: number) => {
@@ -1468,6 +1470,27 @@ export default function App() {
         },
       };
     });
+    const myUser = authUserRef.current;
+    if (myUser) {
+      void recordMatchResultOnline({
+        gameId: 'harb',
+        roomCode: harbSession.roomCode || 'HARB_MATCH',
+        mode: harbSession.mode,
+        won: res.won,
+        participants: [
+          {
+            uid: myUser.uid,
+            displayName: myUser.displayName,
+            playerId: myUser.playerId,
+          },
+        ],
+        summary: {
+          kills: res.kills,
+          coinsEarned: res.coinsEarned,
+          rpDelta: res.rpDelta,
+        },
+      }).catch(() => {});
+    }
   };
 
   const selectedChar = getCharacterById(save.selectedCharacterId);
@@ -1505,21 +1528,7 @@ export default function App() {
     >
       {/* Pure Black Entry Splash Screen («شعشبون» or «حرب شعشبون») */}
       {showSplash && (
-        <SplashScreen
-          variant={splashVariant}
-          onFinish={() => {
-            soundEngine.unlock();
-            setShowSplash(false);
-            if (splashVariant === 'harb') {
-              runWithLoading('جاري تجهيز لوبي حرب شعشبون...', 'تحميل الأسلحة والمقاتلين', () => {
-                setScreen('fps_lobby');
-                soundEngine.startMusic('menu');
-              });
-            } else if (!saveRef.current.shaashboonAccount?.onboardingCompleted) {
-              setShowWelcomeModal(true);
-            }
-          }}
-        />
+        <SplashScreen variant={splashVariant} onFinish={handleSplashFinish} />
       )}
 
       {/* Isolated Three.js Canvas Mount Container */}
@@ -1845,7 +1854,7 @@ export default function App() {
           authUid={authUser?.uid ?? null}
           authBusy={authBusy}
           authError={authError}
-          onSignInGoogle={() => runBootstrapSession()}
+          onBootstrapSession={() => runBootstrapSession()}
           onOpenProfile={() => {
             soundEngine.playUiClick();
             setScreen('menu');
@@ -1933,7 +1942,7 @@ export default function App() {
             autoLaunchCoop={jafaritoAutoLaunch}
             authBusy={authBusy}
             authError={authError}
-            onSignInGoogle={() => runBootstrapSession()}
+            onBootstrapSession={() => runBootstrapSession()}
             onSaveUsername={handleSaveUsername}
             onUpdateSettings={handleUpdateSettings}
             onExitToHub={() => {
@@ -1950,12 +1959,11 @@ export default function App() {
             uid={
               authUser?.uid ||
               save.shaashboonAccount?.uid ||
-              `local_${save.googleProfile.playerName || 'hero'}`
+              `local_${save.shaashboonAccount?.playerId || 'hero'}`
             }
             username={
               onlineUsername ||
               save.shaashboonAccount?.displayName ||
-              save.googleProfile.playerName ||
               'بطل شعشبون'
             }
             playerIdOverride={account?.playerId || save.shaashboonAccount?.playerId || null}
@@ -1968,7 +1976,7 @@ export default function App() {
             unlockedCharacters={save.unlockedCharacters}
             settings={save.settings}
             isCoarsePointer={isCoarsePointer}
-            onSignInGoogle={() => runBootstrapSession()}
+            onBootstrapSession={() => runBootstrapSession()}
             onSaveUsername={handleSaveUsername}
             onUpdateSettings={handleUpdateSettings}
             onSelectCharacter={handleSelectCharacter}
@@ -1983,17 +1991,14 @@ export default function App() {
       {drawer === 'online' && (
         <OnlineModal
           isSignedIn={Boolean(authUser)}
-          userEmail={authUser?.email ?? null}
           playerId={account?.playerId || save.shaashboonAccount?.playerId || null}
           username={onlineUsername}
           accountAvatarId={save.accountAvatarId ?? save.selectedCharacterId}
           authBusy={authBusy}
           authError={authError}
-          onSignInGoogle={() => handleSignInGoogle('online')}
           onBootstrapSession={() => runBootstrapSession()}
           onSaveUsername={handleSaveUsername}
           onSelectAccountAvatar={handleSelectAccountAvatar}
-          onSignOut={handleSignOut}
           onStartOnlineBattle={startOnlineBattle}
           onClose={() => {
             soundEngine.playUiClick();
@@ -2098,9 +2103,6 @@ export default function App() {
           onUpdateProfile={(name, pid, av) => handleUpdateUnifiedProfile(name, pid, av, true)}
           onCreateRecoveryVault={handleCreateRecoveryVault}
           onRestoreRecoveryVault={handleRestoreRecoveryVault}
-          onGoogleLinked={async () => {
-            await runBootstrapSession();
-          }}
           onClose={() => {
             soundEngine.playUiClick();
             setDrawer('none');
@@ -2150,6 +2152,9 @@ export default function App() {
       {drawer === 'settings' && (
         <SettingsModal
           save={save}
+          playerId={account?.playerId || save.shaashboonAccount?.playerId || null}
+          displayName={account?.displayName || onlineUsername || null}
+          onSaveDisplayName={handleSaveUsername}
           onUpdateSettings={handleUpdateSettings}
           onResetProgress={handleResetProgress}
           onClose={() => {

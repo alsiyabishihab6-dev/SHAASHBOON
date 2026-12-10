@@ -1,10 +1,14 @@
-import React, { useState } from 'react';
-import { Cloud, Gamepad2, RotateCcw, Sliders, Volume2, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Check, Cloud, Copy, Gamepad2, RotateCcw, Sliders, UserCheck, Volume2, X } from 'lucide-react';
+import { checkDisplayNameAvailability } from '../game/platform/guestClient';
 import { GameSettings, GraphicsQuality, SaveData } from '../game/types';
 import { PsControllerMapperModal } from './PsControllerMapperModal';
 
 interface SettingsModalProps {
   save: SaveData;
+  playerId?: string | null;
+  displayName?: string | null;
+  onSaveDisplayName?: (nextName: string) => Promise<void>;
   onUpdateSettings: (next: GameSettings) => void;
   onResetProgress: () => void;
   onClose: () => void;
@@ -12,13 +16,80 @@ interface SettingsModalProps {
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   save,
+  playerId,
+  displayName,
+  onSaveDisplayName,
   onUpdateSettings,
   onResetProgress,
   onClose,
 }) => {
   const s = save.settings;
+  const activePlayerId = playerId || save.shaashboonAccount?.playerId || 'SHA-NEW001';
+  const activeDisplayName =
+    displayName || save.shaashboonAccount?.displayName || 'لاعب شعشبون';
+
   const [confirmReset, setConfirmReset] = useState(false);
   const [showPsMapper, setShowPsMapper] = useState(false);
+  const [draftName, setDraftName] = useState(activeDisplayName);
+  const [savingName, setSavingName] = useState(false);
+  const [nameFeedback, setNameFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [copiedPid, setCopiedPid] = useState(false);
+
+  useEffect(() => {
+    setDraftName(activeDisplayName);
+  }, [activeDisplayName]);
+
+  const handleCheckName = async () => {
+    const clean = draftName.trim();
+    if (clean === activeDisplayName) {
+      setNameFeedback({ ok: true, msg: 'هذا هو اسمك الحالي.' });
+      return;
+    }
+    const res = await checkDisplayNameAvailability(clean);
+    setNameFeedback({
+      ok: res.valid && res.available,
+      msg:
+        res.valid && res.available
+          ? `الاسم «${res.sanitized}» متاح ويمكن حفظه الآن.`
+          : res.reasonAr || 'هذا الاسم غير متاح حالياً.',
+    });
+  };
+
+  const handleSaveName = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveDisplayName) return;
+    const clean = draftName.trim();
+    if (clean.length < 2) {
+      setNameFeedback({ ok: false, msg: 'يجب أن يتكون اسم اللاعب من حرفين على الأقل.' });
+      return;
+    }
+    setSavingName(true);
+    setNameFeedback(null);
+    try {
+      await onSaveDisplayName(clean);
+      setNameFeedback({
+        ok: true,
+        msg: 'تم حفظ الاسم الجديد ومزامنته في الأصدقاء والغرف والمباريات مع ثبات معرّف اللاعب.',
+      });
+    } catch (err) {
+      setNameFeedback({
+        ok: false,
+        msg: err instanceof Error ? err.message : 'تعذر حفظ الاسم الجديد.',
+      });
+    } finally {
+      setSavingName(false);
+    }
+  };
+
+  const handleCopyPlayerId = async () => {
+    try {
+      await navigator.clipboard.writeText(activePlayerId);
+      setCopiedPid(true);
+      window.setTimeout(() => setCopiedPid(false), 1600);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
 
   const patch = (partial: Partial<GameSettings>) => {
     onUpdateSettings({ ...s, ...partial });
@@ -41,6 +112,77 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div className="p-5 overflow-y-auto space-y-4 game-scroll">
+          {/* Guest Player Name Editor & Immutable Player ID */}
+          <form
+            onSubmit={handleSaveName}
+            className="bg-slate-950/85 border border-amber-400/40 rounded-2xl p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-black text-sm text-amber-300 flex items-center gap-2">
+                <UserCheck className="w-4 h-4 text-emerald-400" />
+                <span>اسم اللاعب الضيف وهوية الحساب</span>
+              </span>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-mono font-black text-amber-200 bg-slate-900 border border-slate-700 px-2.5 py-1 rounded-lg">
+                  {activePlayerId}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyPlayerId()}
+                  className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                  title="نسخ معرّف اللاعب الثابت"
+                >
+                  {copiedPid ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedPid ? 'نُسخ' : 'نسخ'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="text-[11px] text-slate-400">
+              يمكنك تغيير اسمك الظاهر بحرية في أي وقت بدون تسجيل دخول. معرّف اللاعب{' '}
+              <span className="font-mono text-amber-300">{activePlayerId}</span> ثابت ولا يتغير أبداً للحفاظ على أصدقائك وسجلاتك.
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                minLength={2}
+                maxLength={24}
+                value={draftName}
+                onChange={(e) => {
+                  setDraftName(e.target.value);
+                  setNameFeedback(null);
+                }}
+                placeholder="أدخل اسم اللاعب..."
+                className="flex-1 min-w-[160px] bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl px-3 py-2 text-sm font-bold text-white focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => void handleCheckName()}
+                className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer"
+              >
+                فحص التوفر
+              </button>
+              <button
+                type="submit"
+                disabled={savingName || !onSaveDisplayName || draftName.trim().length < 2}
+                className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black cursor-pointer disabled:opacity-50"
+              >
+                {savingName ? 'جاري الحفظ...' : 'حفظ الاسم'}
+              </button>
+            </div>
+
+            {nameFeedback && (
+              <div
+                className={`text-xs font-bold ${
+                  nameFeedback.ok ? 'text-emerald-400' : 'text-rose-400'
+                }`}
+              >
+                {nameFeedback.msg}
+              </div>
+            )}
+          </form>
+
           {/* Audio */}
           <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 space-y-3">
             <div className="flex items-center justify-between">
@@ -330,25 +472,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* Save & Cloud Status */}
           <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between flex-wrap gap-2">
               <div className="flex items-center gap-2">
                 <Cloud className="w-4 h-4 text-sky-400" />
-                <span className="text-sm font-bold text-white">الحفظ المحلي والمزامنة السحابية</span>
+                <span className="text-sm font-bold text-white">حساب الضيف والمزامنة السحابية</span>
               </div>
-              <span
-                className={`px-3 py-1 rounded-xl text-xs font-black ${
-                  save.googleProfile.connected
-                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                    : 'bg-slate-800 text-slate-300'
-                }`}
-              >
-                {save.googleProfile.connected
-                  ? `متصل (${save.googleProfile.playerName})`
-                  : 'وضع أوفلاين'}
+              <span className="px-3 py-1 rounded-xl text-xs font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                متصل ({activeDisplayName} · {activePlayerId})
               </span>
             </div>
             <p className="text-[11px] text-slate-400">
-              يتم حفظ تقدمك دائماً على جهازك تلقائياً دون تسجيل. وعند تسجيل الدخول من قائمة «قتال الزعماء أونلاين»، تتم مزامنة عملاتك ومراحلك وأبطالك سحابياً تلقائياً.
+              حساب الضيف يعمل تلقائياً من أول تشغيل دون الحاجة لتسجيل الدخول، مع حفظ محلي وسحابي فوري لعملاتك ومراحلك وأبطالك في جميع الألعاب.
             </p>
           </div>
 

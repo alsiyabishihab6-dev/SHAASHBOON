@@ -16,15 +16,30 @@ export const LoadingOverlay: React.FC<LoadingOverlayProps> = ({
   const [pct, setPct] = useState(18);
 
   useEffect(() => {
-    const start = performance.now();
+    setPct(18);
+    const wallStart = Date.now();
+    let rafStart: number | null = null;
     let raf = 0;
+    let done = false;
+
     const tick = (now: number) => {
-      const t = Math.min(1, (now - start) / 700);
-      setPct(Math.round(18 + t * 80));
-      if (t < 1) raf = requestAnimationFrame(tick);
+      if (done) return;
+      if (rafStart === null) rafStart = now;
+      const elapsed = Math.max(0, now - rafStart, Date.now() - wallStart);
+      const t = Math.max(0, Math.min(1, elapsed / 700));
+      const nextPct = Math.max(18, Math.min(100, Math.round(18 + t * 80)));
+      setPct((prev) => (nextPct > prev ? nextPct : prev));
+      if (t < 1) {
+        raf = requestAnimationFrame(tick);
+      } else {
+        done = true;
+      }
     };
     raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      done = true;
+      cancelAnimationFrame(raf);
+    };
   }, [message]);
 
   return (

@@ -1,18 +1,18 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { User } from 'firebase/auth';
 import { Crown, Home, RotateCcw, Users } from 'lucide-react';
 import { ChainsEngine } from '../../game/chains3d/ChainsEngine';
 import { CHAINS_BIOMES } from '../../game/chains3d/chainsWorldData';
 import {
-  ensurePlayerIdClaim,
   FriendWithAvatar,
+  GuestSessionUser,
+  recordMatchResultOnline,
   subscribeFriendsList,
   subscribeIncomingFriendRequests,
   subscribeOutgoingFriendRequests,
-} from '../../game/firebase/firebaseClient';
+} from '../../game/platform/guestClient';
 import { gamepadManager } from '../../game/input/gamepadManager';
 import { sharedMultiplayer } from '../../game/multiplayer/sharedMultiplayer';
-import { getApiUrl, getWsUrl } from '../../game/network/serverUrl';
+import { apiFetch, getWsUrl } from '../../game/network/serverUrl';
 import { loadChainsSave, persistChainsSave } from '../../game/systems/saveSystem';
 import {
   ChainsHudSnapshot,
@@ -35,14 +35,14 @@ interface ChainsGameViewProps {
   playerIdOverride?: string | null;
   autoJoinRoomCode?: string | null;
   isNearbyPlay?: boolean;
-  authUser: User | null;
+  authUser: GuestSessionUser | null;
   authBusy: boolean;
   authError: string | null;
   selectedCharacterId: string;
   unlockedCharacters: string[];
   settings: GameSettings;
   isCoarsePointer: boolean;
-  onSignInGoogle: () => Promise<void>;
+  onBootstrapSession?: () => Promise<void>;
   onSaveUsername: (name: string) => Promise<void>;
   onUpdateSettings: (next: GameSettings) => void;
   onSelectCharacter: (charId: string) => void;
@@ -90,7 +90,7 @@ export const ChainsGameView: React.FC<ChainsGameViewProps> = ({
   unlockedCharacters,
   settings,
   isCoarsePointer,
-  onSignInGoogle,
+  onBootstrapSession,
   onSaveUsername,
   onUpdateSettings,
   onSelectCharacter,
@@ -158,7 +158,7 @@ export const ChainsGameView: React.FC<ChainsGameViewProps> = ({
 
   const refreshOnlineUsers = useCallback(async () => {
     try {
-      const res = await fetch(getApiUrl('/api/fps/online-users'));
+      const res = await apiFetch('/api/fps/online-users');
       if (res.ok) {
         const data = (await res.json()) as { users?: OnlineUserPresence[] };
         setOnlineUsers(Array.isArray(data.users) ? data.users : []);
@@ -168,7 +168,7 @@ export const ChainsGameView: React.FC<ChainsGameViewProps> = ({
     }
   }, []);
 
-  // Firestore real-time friends & requests + Player ID
+  // Guest real-time friends & requests + immutable Player ID
   useEffect(() => {
     if (!authUser?.uid) {
       setFriends([]);
@@ -180,25 +180,19 @@ export const ChainsGameView: React.FC<ChainsGameViewProps> = ({
     const unsubFriends = subscribeFriendsList(authUser.uid, setFriends);
     const unsubIn = subscribeIncomingFriendRequests(authUser.uid, setIncomingRequests);
     const unsubOut = subscribeOutgoingFriendRequests(authUser.uid, setOutgoingRequests);
-    if (playerIdOverride) {
-      setPlayerId(playerIdOverride);
-    } else {
-      void ensurePlayerIdClaim(authUser, username)
-        .then((pid) => setPlayerId(pid))
-        .catch(() => {});
-    }
+    setPlayerId(playerIdOverride || authUser.playerId || null);
     return () => {
       unsubFriends();
       unsubIn();
       unsubOut();
     };
-  }, [authUser, username, playerIdOverride]);
+  }, [authUser, playerIdOverride]);
 
   // Real Online Presence Heartbeat + Polling
   useEffect(() => {
     const pushHeartbeat = () => {
       if (!authUser?.uid) return;
-      void fetch(getApiUrl('/api/fps/heartbeat'), {
+      void apiFetch('/api/fps/heartbeat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -525,6 +519,16 @@ export const ChainsGameView: React.FC<ChainsGameViewProps> = ({
           };
           persistChainsSave(nextSave);
           setChainsSave(nextSave);
+          void recordMatchResultOnline({
+            gameId: 'chains',
+            roomCode: activeRoomCodeRef.current || 'SOLO_CHAINS',
+            mode: activeRoomCodeRef.current ? 'coop' : 'solo',
+            won: true,
+            participants: [
+              { uid, displayName: username, playerId: playerId ?? undefined },
+            ],
+            summary: { elapsedSec: Math.max(0, Math.floor(elapsedSec)) },
+          }).catch(() => {});
         },
         onPauseRequest: () => setShowPause(true),
         onSendPlayerState: (st) => {
@@ -633,7 +637,7 @@ export const ChainsGameView: React.FC<ChainsGameViewProps> = ({
   const handleAutoMatchmake = async () => {
     setOnlineError(null);
     try {
-      const res = await fetch(getApiUrl('/api/chains/matchmake'), { method: 'POST' });
+      const res = await apiFetch('/api/chains/matchmake', { method: 'POST' });
       const data = (await res.json()) as { roomCode?: string };
       if (data.roomCode) {
         handleJoinRoom(data.roomCode, true);
@@ -834,7 +838,7 @@ export const ChainsGameView: React.FC<ChainsGameViewProps> = ({
         />
       )}
 
-      {/* Real Firebase Friends & Map Invite Modal */}
+      {/* Guest Friends & Map Invite Modal */}
       {showFriends && (
         <ChainsFriendsModal
           authUser={authUser}
@@ -850,7 +854,7 @@ export const ChainsGameView: React.FC<ChainsGameViewProps> = ({
           activeRoomCode={roomState?.roomCode ?? null}
           incomingInvite={incomingInvite}
           inviteFeedback={inviteFeedback}
-          onSignInGoogle={onSignInGoogle}
+          onBootstrapSession={onBootstrapSession}
           onSaveUsername={onSaveUsername}
           onRefreshOnline={() => void refreshOnlineUsers()}
           onInviteFriendToMap={handleInviteFriendToMap}

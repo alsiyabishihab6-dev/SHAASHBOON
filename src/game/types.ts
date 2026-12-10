@@ -573,7 +573,7 @@ export interface SaveData {
     recoveryLinked: boolean;
     friendsCount: number;
   };
-  googleProfile: {
+  googleProfile?: {
     connected: boolean;
     playerName: string;
     lastSyncedAt: string | null;
