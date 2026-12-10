@@ -12,6 +12,7 @@ import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.provider.Settings;
+import android.text.TextUtils;
 import androidx.annotation.NonNull;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
@@ -181,7 +182,7 @@ public class NearbyPlayPlugin extends Plugin {
     private boolean isBluetoothEnabled() {
         try {
             BluetoothManager bm = (BluetoothManager) getContext().getSystemService(Context.BLUETOOTH_SERVICE);
-            BluetoothAdapter adapter = bm != null ? bm.getAdapter() : BluetoothAdapter.getDefaultAdapter();
+            BluetoothAdapter adapter = bm != null ? bm.getAdapter() : null;
             if (adapter == null) return false;
             return adapter.isEnabled();
         } catch (SecurityException e) {
@@ -230,7 +231,7 @@ public class NearbyPlayPlugin extends Plugin {
             return "خدمات Google Play Services غير متوفرة أو تحتاج تحديثاً (رمز " + gmsStatus + ").";
         }
         if (!hasAllRuntimePermissions()) {
-            return "أذونات البلوتوث والموقع والأجهزة القريبة مطلوبة أولاً (" + String.join(", ", getMissingPermissionsList()) + ").";
+            return "أذونات البلوتوث والموقع والأجهزة القريبة مطلوبة أولاً (" + TextUtils.join(", ", getMissingPermissionsList()) + ").";
         }
         if (!isSystemLocationEnabled()) {
             return "خدمة الموقع (Location / GPS) مغلقة على الهاتف — فعّل الموقع من الإعدادات السريعة لتشغيل اللعب القريب (كود 8034).";
@@ -248,21 +249,22 @@ public class NearbyPlayPlugin extends Plugin {
                 case ConnectionsStatusCodes.MISSING_PERMISSION_ACCESS_COARSE_LOCATION:
                     return prefix + ": يلزم تفعيل إذن الموقع التقريبي/الدقيق للتطبيق وتشغيل الموقع (GPS) على الهاتف (MISSING_PERMISSION_ACCESS_COARSE_LOCATION:8034).";
                 case ConnectionsStatusCodes.MISSING_PERMISSION_ACCESS_FINE_LOCATION:
-                    return prefix + ": يلزم منح إذن الموقع الدقيق (Precise Location) وتشغيل الموقع على الهاتف (8035).";
+                    return prefix + ": يلزم منح إذن الموقع الدقيق (Precise Location) وتشغيل الموقع على الهاتف (8036).";
                 case ConnectionsStatusCodes.MISSING_PERMISSION_ACCESS_WIFI_STATE:
                 case ConnectionsStatusCodes.MISSING_PERMISSION_CHANGE_WIFI_STATE:
+                case 8040:
                     return prefix + ": يلزم إذن الأجهزة القريبة والواي فاي (NEARBY_WIFI_DEVICES / Wi-Fi) (" + code + ").";
                 case 8029:
-                case 8030:
-                case 8031:
-                case 8032:
+                case ConnectionsStatusCodes.MISSING_PERMISSION_BLUETOOTH:
+                case ConnectionsStatusCodes.MISSING_PERMISSION_BLUETOOTH_ADMIN:
+                case 8037:
+                case 8038:
+                case 8039:
                     return prefix + ": يلزم منح أذونات البلوتوث القريبة (BLUETOOTH_SCAN / ADVERTISE / CONNECT) (" + code + ").";
-                case ConnectionsStatusCodes.STATUS_BLUETOOTH_ERROR:
-                    return prefix + ": تعذر استخدام البلوتوث — تأكد من تشغيل البلوتوث على الجهاز (" + code + ").";
-                case ConnectionsStatusCodes.STATUS_WIFI_ERROR:
-                    return prefix + ": تعذر استخدام Wi-Fi للربط القريب (" + code + ").";
+                case ConnectionsStatusCodes.STATUS_RADIO_ERROR:
+                    return prefix + ": تعذر استخدام البلوتوث أو Wi-Fi للربط القريب — تأكد من تشغيل البلوتوث والواي فاي والموقع على الجهاز (" + code + ").";
                 default:
-                    return prefix + " (كود " + code + "): " + e.getMessage();
+                    return prefix + " (كود " + code + " - " + ConnectionsStatusCodes.getStatusCodeString(code) + "): " + e.getMessage();
             }
         }
         return prefix + ": " + (e.getMessage() != null ? e.getMessage() : "خطأ غير متوقع");

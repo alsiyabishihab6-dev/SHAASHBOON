@@ -101,9 +101,15 @@ function auditAndroidSources() {
     'openAppSettings',
     'openLocationSettings',
     'MISSING_PERMISSION_ACCESS_COARSE_LOCATION',
+    'STATUS_RADIO_ERROR',
   ]) {
     assert(pluginJava.includes(symbol), `NearbyPlayPlugin.java missing required check/method: ${symbol}`);
   }
+  assert(!pluginJava.includes('STATUS_WIFI_ERROR'), 'NearbyPlayPlugin.java must not reference non-existent ConnectionsStatusCodes.STATUS_WIFI_ERROR');
+  assert(
+    !(pluginJava.includes('case ConnectionsStatusCodes.MISSING_PERMISSION_ACCESS_WIFI_STATE:') && /\bcase\s+8032\s*:/.test(pluginJava)),
+    'NearbyPlayPlugin.java must not duplicate case 8032 alongside MISSING_PERMISSION_ACCESS_WIFI_STATE'
+  );
 
   logOk('Android manifest, Capacitor config, and NearbyPlayPlugin native checks passed.');
 }
