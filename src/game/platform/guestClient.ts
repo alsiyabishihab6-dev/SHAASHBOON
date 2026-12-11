@@ -1,9 +1,4 @@
 import {
-  apiFetch,
-  getCurrentSessionToken,
-  setSessionTokenGetter,
-} from '../network/serverUrl';
-import {
   ChainsSaveData,
   EcosystemGameId,
   FpsFriendEntry,
@@ -15,9 +10,14 @@ import {
 import {
   loadChainsSave,
   loadJafaritoSave,
+  loadSaveData,
 } from '../systems/saveSystem';
 
 export const SHA_PLAYER_ID_REGEX = /^SHA-[A-Z0-9]{6}$/;
+
+const OFFLINE_GUEST_STORAGE_KEY = 'shaashboon_offline_guest_v1';
+const OFFLINE_FRIENDS_STORAGE_KEY = 'shaashboon_offline_friends_v1';
+const OFFLINE_VAULTS_STORAGE_KEY = 'shaashboon_offline_vaults_v1';
 
 export interface GuestSessionUser {
   uid: string;
@@ -76,28 +76,124 @@ export interface DisplayNameCheckResult {
   uniqueEnabled: boolean;
 }
 
-// --- IN-MEMORY SESSION STATE (Zero tokens in localStorage or sessionStorage) ---
-let currentSessionToken: string | null = null;
-let currentGuestUser: GuestSessionUser | null = null;
-let inFlightSessionPromise: Promise<GuestSessionUser> | null = null;
-
-setSessionTokenGetter(() => currentSessionToken);
-
-const authListeners = new Set<(user: GuestSessionUser | null) => void>();
-const friendsListeners = new Set<(snapshot: FriendsStateSnapshot) => void>();
-let cachedFriendsSnapshot: FriendsStateSnapshot = {
-  friends: [],
-  incomingRequests: [],
-  outgoingRequests: [],
-};
-let friendsFetchInFlight: Promise<FriendsStateSnapshot> | null = null;
-
-export function getActiveSessionToken(): string | null {
-  return getCurrentSessionToken();
+interface StoredVaultRecord {
+  vaultId: string;
+  verifierHash: string;
+  playerId: string;
+  salt: string;
+  iv: string;
+  ciphertext: string;
+  guest: GuestSessionUser;
 }
 
-export function getActiveGuestUser(): GuestSessionUser | null {
-  return currentGuestUser;
+let currentGuestUser: GuestSessionUser | null = null;
+const authListeners = new Set<(user: GuestSessionUser | null) => void>();
+const friendsListeners = new Set<(snapshot: FriendsStateSnapshot) => void>();
+
+function safeRandomBytes(len: number): Uint8Array {
+  const bytes = new Uint8Array(len);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < len; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return bytes;
+}
+
+function generateImmutablePlayerId(): string {
+  const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const bytes = safeRandomBytes(6);
+  let suffix = '';
+  for (let i = 0; i < 6; i++) {
+    suffix += alphabet[bytes[i] % alphabet.length];
+  }
+  return `SHA-${suffix}`;
+}
+
+function generateLocalUid(): string {
+  const bytes = safeRandomBytes(12);
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `guest_${hex}`;
+}
+
+function readStoredGuest(): GuestSessionUser | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(OFFLINE_GUEST_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<GuestSessionUser>;
+    if (!parsed || typeof parsed.uid !== 'string' || !SHA_PLAYER_ID_REGEX.test(String(parsed.playerId ?? ''))) {
+      return null;
+    }
+    return {
+      uid: parsed.uid,
+      playerId: parsed.playerId!,
+      displayName: String(parsed.displayName || 'بطل شعشبون').slice(0, 24),
+      avatarId: String(parsed.avatarId || 'mc_flame_hood'),
+      coins: Number(parsed.coins ?? 120),
+      highestUnlockedLevel: Number(parsed.highestUnlockedLevel ?? 1),
+      selectedCharacterId: String(parsed.selectedCharacterId || 'mc_flame_hood'),
+      purchasedCharacters: Array.isArray(parsed.purchasedCharacters)
+        ? parsed.purchasedCharacters
+        : ['mc_flame_hood'],
+      totalEnemiesDefeated: Number(parsed.totalEnemiesDefeated ?? 0),
+      totalBossesDefeated: Number(parsed.totalBossesDefeated ?? 0),
+      totalSecretsFound: Number(parsed.totalSecretsFound ?? 0),
+      friendsCount: Number(parsed.friendsCount ?? 0),
+      recoveryLinked: Boolean(parsed.recoveryLinked),
+      createdAtIso: parsed.createdAtIso || new Date().toISOString(),
+      updatedAtIso: parsed.updatedAtIso || new Date().toISOString(),
+      saveBlob: parsed.saveBlob ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredGuest(guest: GuestSessionUser): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(OFFLINE_GUEST_STORAGE_KEY, JSON.stringify(guest));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+function readFriendsState(): FriendsStateSnapshot {
+  if (typeof localStorage === 'undefined') {
+    return { friends: [], incomingRequests: [], outgoingRequests: [] };
+  }
+  try {
+    const raw = localStorage.getItem(OFFLINE_FRIENDS_STORAGE_KEY);
+    if (!raw) return { friends: [], incomingRequests: [], outgoingRequests: [] };
+    const parsed = JSON.parse(raw) as Partial<FriendsStateSnapshot>;
+    return {
+      friends: Array.isArray(parsed.friends) ? parsed.friends : [],
+      incomingRequests: Array.isArray(parsed.incomingRequests) ? parsed.incomingRequests : [],
+      outgoingRequests: Array.isArray(parsed.outgoingRequests) ? parsed.outgoingRequests : [],
+    };
+  } catch {
+    return { friends: [], incomingRequests: [], outgoingRequests: [] };
+  }
+}
+
+function writeFriendsState(snap: FriendsStateSnapshot): void {
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(OFFLINE_FRIENDS_STORAGE_KEY, JSON.stringify(snap));
+    } catch {
+      // Ignore quota errors
+    }
+  }
+  for (const listener of friendsListeners) {
+    try {
+      listener(snap);
+    } catch {
+      // Ignore listener failure
+    }
+  }
 }
 
 function emitAuthChange(): void {
@@ -111,11 +207,17 @@ function emitAuthChange(): void {
   }
 }
 
-export function setActiveGuestSession(guest: GuestSessionUser, sessionToken?: string | null): void {
-  if (typeof sessionToken === 'string' && sessionToken.trim()) {
-    currentSessionToken = sessionToken.trim();
-  }
+export function getActiveSessionToken(): string | null {
+  return currentGuestUser ? `offline_${currentGuestUser.uid}` : null;
+}
+
+export function getActiveGuestUser(): GuestSessionUser | null {
+  return currentGuestUser;
+}
+
+export function setActiveGuestSession(guest: GuestSessionUser): void {
   currentGuestUser = { ...guest };
+  writeStoredGuest(currentGuestUser);
   emitAuthChange();
 }
 
@@ -149,97 +251,6 @@ export function subscribeGuestAuth(cb: (user: GuestSessionUser | null) => void):
   };
 }
 
-// --- INDEXEDDB DEVICE CRYPTOGRAPHIC IDENTITY (ECDSA P-256, non-extractable private key) ---
-const DEVICE_KEY_DB = 'shaashboon_device_identity_v1';
-const DEVICE_KEY_STORE = 'keys';
-const DEVICE_KEY_RECORD = 'ecdsa_p256_identity';
-
-interface StoredDeviceKeyPair {
-  publicKeyJwk: JsonWebKey;
-  privateKey: CryptoKey;
-}
-
-function openDeviceKeyDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    if (typeof indexedDB === 'undefined') {
-      reject(new Error('IndexedDB unavailable'));
-      return;
-    }
-    const req = indexedDB.open(DEVICE_KEY_DB, 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(DEVICE_KEY_STORE)) {
-        db.createObjectStore(DEVICE_KEY_STORE);
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error('IndexedDB open error'));
-  });
-}
-
-let cachedDeviceKeyPairPromise: Promise<StoredDeviceKeyPair | null> | null = null;
-
-async function getOrCreateDeviceKeyPair(): Promise<StoredDeviceKeyPair | null> {
-  if (cachedDeviceKeyPairPromise) return cachedDeviceKeyPairPromise;
-  cachedDeviceKeyPairPromise = (async () => {
-    try {
-      if (typeof crypto === 'undefined' || !crypto.subtle) return null;
-      const db = await openDeviceKeyDb();
-      const existing = await new Promise<StoredDeviceKeyPair | undefined>((resolve, reject) => {
-        const tx = db.transaction(DEVICE_KEY_STORE, 'readonly');
-        const store = tx.objectStore(DEVICE_KEY_STORE);
-        const getReq = store.get(DEVICE_KEY_RECORD);
-        getReq.onsuccess = () => resolve(getReq.result as StoredDeviceKeyPair | undefined);
-        getReq.onerror = () => reject(getReq.error);
-      });
-      if (existing?.publicKeyJwk && existing?.privateKey) {
-        return existing;
-      }
-
-      const generated = await crypto.subtle.generateKey(
-        { name: 'ECDSA', namedCurve: 'P-256' },
-        false,
-        ['sign', 'verify']
-      );
-      const rawJwk = await crypto.subtle.exportKey('jwk', generated.publicKey);
-      const cleanJwk: JsonWebKey = {
-        kty: rawJwk.kty,
-        crv: rawJwk.crv,
-        x: rawJwk.x,
-        y: rawJwk.y,
-      };
-      const record: StoredDeviceKeyPair = {
-        publicKeyJwk: cleanJwk,
-        privateKey: generated.privateKey,
-      };
-
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(DEVICE_KEY_STORE, 'readwrite');
-        tx.objectStore(DEVICE_KEY_STORE).put(record, DEVICE_KEY_RECORD);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
-      return record;
-    } catch {
-      return null;
-    }
-  })();
-  return cachedDeviceKeyPairPromise;
-}
-
-export async function getDevicePublicJwk(): Promise<JsonWebKey | null> {
-  const pair = await getOrCreateDeviceKeyPair();
-  return pair?.publicKeyJwk ?? null;
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary);
-}
-
 export function normalizePlayerIdInput(raw: string): string {
   let upper = raw.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
   if (!upper.startsWith('SHA-') && /^[A-Z0-9]{6}$/.test(upper)) {
@@ -249,128 +260,65 @@ export function normalizePlayerIdInput(raw: string): string {
 }
 
 export async function fetchGuestConfig(): Promise<{ uniqueDisplayNames: boolean }> {
-  try {
-    const res = await apiFetch('/api/guest/config');
-    if (!res.ok) return { uniqueDisplayNames: true };
-    const json = (await res.json()) as { uniqueDisplayNames?: boolean };
-    return { uniqueDisplayNames: json.uniqueDisplayNames !== false };
-  } catch {
-    return { uniqueDisplayNames: true };
-  }
+  return { uniqueDisplayNames: false };
 }
 
 export async function ensureShaashboonSession(
   preferredName?: string,
   avatarId?: string
 ): Promise<GuestSessionUser> {
-  if (currentGuestUser && currentSessionToken) {
+  if (currentGuestUser) {
     return currentGuestUser;
   }
-  if (inFlightSessionPromise) {
-    return inFlightSessionPromise;
+
+  const stored = readStoredGuest();
+  if (stored) {
+    setActiveGuestSession(stored);
+    return stored;
   }
 
-  inFlightSessionPromise = (async () => {
-    const devicePair = await getOrCreateDeviceKeyPair();
-    const bootstrapRes = await apiFetch('/api/guest/bootstrap', {
-      method: 'POST',
-      body: JSON.stringify({
-        devicePubJwk: devicePair?.publicKeyJwk ?? undefined,
-        preferredName: preferredName?.trim() || undefined,
-        avatarId: avatarId?.trim() || undefined,
-      }),
-    });
+  const localSave = loadSaveData();
+  const savedAcc = localSave.shaashboonAccount;
+  const nowIso = new Date().toISOString();
 
-    const bootJson = (await bootstrapRes.json().catch(() => ({}))) as {
-      ok?: boolean;
-      requiresDeviceChallenge?: boolean;
-      guest?: GuestSessionUser;
-      sessionToken?: string;
-      messageAr?: string;
-    };
+  const playerId =
+    savedAcc?.playerId && SHA_PLAYER_ID_REGEX.test(savedAcc.playerId)
+      ? savedAcc.playerId
+      : generateImmutablePlayerId();
+  const uid = savedAcc?.uid || generateLocalUid();
+  const numTag = playerId.slice(-4);
+  const displayName =
+    (preferredName && preferredName.trim().length >= 2
+      ? preferredName.trim()
+      : savedAcc?.displayName || `بطل_${numTag}`
+    ).slice(0, 24);
 
-    if (!bootstrapRes.ok) {
-      throw new Error(bootJson.messageAr || 'تعذر تهيئة حساب الضيف على الخادم.');
-    }
+  const guest: GuestSessionUser = {
+    uid,
+    playerId,
+    displayName,
+    avatarId: avatarId || savedAcc?.avatarId || localSave.accountAvatarId || localSave.selectedCharacterId || 'mc_flame_hood',
+    coins: localSave.coins,
+    highestUnlockedLevel: localSave.highestUnlockedLevel,
+    selectedCharacterId: localSave.selectedCharacterId,
+    purchasedCharacters: localSave.purchasedCharacters,
+    totalEnemiesDefeated: localSave.totalEnemiesDefeated,
+    totalBossesDefeated: localSave.totalBossesDefeated ?? 0,
+    totalSecretsFound: localSave.totalSecretsFound,
+    friendsCount: readFriendsState().friends.length,
+    recoveryLinked: Boolean(savedAcc?.recoveryLinked),
+    createdAtIso: savedAcc?.createdAtIso || nowIso,
+    updatedAtIso: nowIso,
+    saveBlob: null,
+  };
 
-    if (bootJson.requiresDeviceChallenge && devicePair) {
-      const chalRes = await apiFetch('/api/guest/challenge', {
-        method: 'POST',
-        body: JSON.stringify({ devicePubJwk: devicePair.publicKeyJwk }),
-      });
-      const chalJson = (await chalRes.json().catch(() => ({}))) as {
-        ok?: boolean;
-        nonce?: string;
-        expiresAt?: number;
-        sig?: string;
-        messageAr?: string;
-      };
-      if (!chalRes.ok || !chalJson.nonce || !chalJson.sig || !chalJson.expiresAt) {
-        throw new Error(chalJson.messageAr || 'تعذر التحقق التشفيري من هوية الجهاز.');
-      }
-
-      const challengeMsg = new TextEncoder().encode(
-        `shaashboon_challenge:${chalJson.nonce}:${chalJson.expiresAt}`
-      );
-      const sigBuf = await crypto.subtle.sign(
-        { name: 'ECDSA', hash: 'SHA-256' },
-        devicePair.privateKey,
-        challengeMsg
-      );
-      const signatureB64 = bytesToBase64(new Uint8Array(sigBuf));
-
-      const verifyRes = await apiFetch('/api/guest/verify-device', {
-        method: 'POST',
-        body: JSON.stringify({
-          devicePubJwk: devicePair.publicKeyJwk,
-          nonce: chalJson.nonce,
-          expiresAt: chalJson.expiresAt,
-          sig: chalJson.sig,
-          signatureB64,
-        }),
-      });
-      const verifyJson = (await verifyRes.json().catch(() => ({}))) as {
-        ok?: boolean;
-        guest?: GuestSessionUser;
-        sessionToken?: string;
-        messageAr?: string;
-      };
-      if (!verifyRes.ok || !verifyJson.guest) {
-        throw new Error(verifyJson.messageAr || 'فشل تأكيد جلسة الجهاز.');
-      }
-      setActiveGuestSession(verifyJson.guest, verifyJson.sessionToken);
-      return verifyJson.guest;
-    }
-
-    if (!bootJson.guest) {
-      throw new Error(bootJson.messageAr || 'لم يتم استلام بيانات حساب الضيف.');
-    }
-    setActiveGuestSession(bootJson.guest, bootJson.sessionToken);
-    return bootJson.guest;
-  })();
-
-  try {
-    return await inFlightSessionPromise;
-  } finally {
-    inFlightSessionPromise = null;
-  }
+  setActiveGuestSession(guest);
+  return guest;
 }
 
 export async function fetchCloudAccount(_uid?: string): Promise<CloudUserAccount | null> {
-  try {
-    const res = await apiFetch('/api/guest/me');
-    if (res.status === 401) {
-      const guest = await ensureShaashboonSession();
-      return guestToCloudAccount(guest);
-    }
-    if (!res.ok) return currentGuestUser ? guestToCloudAccount(currentGuestUser) : null;
-    const json = (await res.json()) as { ok?: boolean; guest?: GuestSessionUser };
-    if (!json.guest) return null;
-    setActiveGuestSession(json.guest);
-    return guestToCloudAccount(json.guest);
-  } catch {
-    return currentGuestUser ? guestToCloudAccount(currentGuestUser) : null;
-  }
+  const guest = await ensureShaashboonSession();
+  return guestToCloudAccount(guest);
 }
 
 export async function checkDisplayNameAvailability(
@@ -383,62 +331,56 @@ export async function checkDisplayNameAvailability(
       available: false,
       sanitized: clean,
       reasonAr: 'يجب أن يتكون اسم اللاعب من حرفين على الأقل.',
-      uniqueEnabled: true,
+      uniqueEnabled: false,
     };
   }
-  const res = await apiFetch(`/api/guest/check-name?name=${encodeURIComponent(clean)}`);
-  if (!res.ok) {
+  if (clean.length > 24) {
     return {
-      valid: true,
-      available: true,
-      sanitized: clean,
-      uniqueEnabled: true,
+      valid: false,
+      available: false,
+      sanitized: clean.slice(0, 24),
+      reasonAr: 'الحد الأقصى لاسم اللاعب هو 24 حرفاً.',
+      uniqueEnabled: false,
     };
   }
-  const json = (await res.json()) as Partial<DisplayNameCheckResult>;
   return {
-    valid: Boolean(json.valid ?? true),
-    available: Boolean(json.available ?? true),
-    sanitized: json.sanitized ?? clean,
-    reasonAr: json.reasonAr,
-    uniqueEnabled: json.uniqueEnabled !== false,
+    valid: true,
+    available: true,
+    sanitized: clean,
+    uniqueEnabled: false,
   };
 }
 
 export async function updateGuestDisplayName(displayName: string): Promise<GuestSessionUser> {
-  await ensureShaashboonSession();
-  const res = await apiFetch('/api/guest/name', {
-    method: 'PATCH',
-    body: JSON.stringify({ displayName: displayName.trim() }),
-  });
-  const json = (await res.json().catch(() => ({}))) as {
-    ok?: boolean;
-    guest?: GuestSessionUser;
-    messageAr?: string;
-  };
-  if (!res.ok || !json.guest) {
-    throw new Error(json.messageAr || 'تعذر تحديث اسم اللاعب.');
+  const guest = await ensureShaashboonSession();
+  const clean = displayName.trim().slice(0, 24);
+  if (clean.length < 2) {
+    throw new Error('يجب أن يتكون اسم اللاعب من حرفين على الأقل.');
   }
-  setActiveGuestSession(json.guest);
-  return json.guest;
+  const updated: GuestSessionUser = {
+    ...guest,
+    displayName: clean,
+    updatedAtIso: new Date().toISOString(),
+  };
+  setActiveGuestSession(updated);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('shaashboon:profile-updated', { detail: updated }));
+  }
+  return updated;
 }
 
 export async function updateGuestAvatar(avatarId: string): Promise<GuestSessionUser> {
-  await ensureShaashboonSession();
-  const res = await apiFetch('/api/guest/avatar', {
-    method: 'PATCH',
-    body: JSON.stringify({ avatarId }),
-  });
-  const json = (await res.json().catch(() => ({}))) as {
-    ok?: boolean;
-    guest?: GuestSessionUser;
-    messageAr?: string;
+  const guest = await ensureShaashboonSession();
+  const updated: GuestSessionUser = {
+    ...guest,
+    avatarId: avatarId.trim() || 'mc_flame_hood',
+    updatedAtIso: new Date().toISOString(),
   };
-  if (!res.ok || !json.guest) {
-    throw new Error(json.messageAr || 'تعذر تحديث الصورة الرمزية.');
+  setActiveGuestSession(updated);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('shaashboon:profile-updated', { detail: updated }));
   }
-  setActiveGuestSession(json.guest);
-  return json.guest;
+  return updated;
 }
 
 export async function registerOrUpdateUsernameAndSave(
@@ -458,19 +400,23 @@ export async function syncGuestSaveNow(
   localSave: SaveData,
   extraSaves?: { jafaritoSave?: JafaritoSaveData; chainsSave?: ChainsSaveData }
 ): Promise<GuestSessionUser> {
-  await ensureShaashboonSession();
+  const guest = await ensureShaashboonSession();
   const jafaritoSave = extraSaves?.jafaritoSave ?? loadJafaritoSave();
   const chainsSave = extraSaves?.chainsSave ?? loadChainsSave();
+  const friendsSnap = readFriendsState();
 
-  const payload = {
+  const updated: GuestSessionUser = {
+    ...guest,
     coins: localSave.coins,
     highestUnlockedLevel: localSave.highestUnlockedLevel,
     selectedCharacterId: localSave.selectedCharacterId,
-    avatarId: localSave.accountAvatarId || localSave.selectedCharacterId,
+    avatarId: localSave.accountAvatarId || localSave.selectedCharacterId || guest.avatarId,
     purchasedCharacters: localSave.purchasedCharacters.slice(0, 60),
     totalEnemiesDefeated: localSave.totalEnemiesDefeated,
     totalBossesDefeated: localSave.totalBossesDefeated ?? 0,
     totalSecretsFound: localSave.totalSecretsFound,
+    friendsCount: friendsSnap.friends.length,
+    updatedAtIso: new Date().toISOString(),
     saveBlob: {
       version: localSave.version,
       completedLevels: localSave.completedLevels,
@@ -481,41 +427,16 @@ export async function syncGuestSaveNow(
       chainsSave,
     },
   };
-
-  const res = await apiFetch('/api/guest/sync', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
-  const json = (await res.json().catch(() => ({}))) as {
-    ok?: boolean;
-    guest?: GuestSessionUser;
-  };
-  if (res.ok && json.guest) {
-    setActiveGuestSession(json.guest);
-    return json.guest;
-  }
-  if (currentGuestUser) return currentGuestUser;
-  throw new Error('تعذر مزامنة التقدم مع الخادم.');
+  setActiveGuestSession(updated);
+  return updated;
 }
 
 export async function syncCloudProgress(
   _user: GuestSessionUser,
-  usernameOrDisplayName: string,
+  _usernameOrDisplayName: string,
   localSave: SaveData
 ): Promise<void> {
-  try {
-    if (
-      usernameOrDisplayName.trim().length >= 2 &&
-      currentGuestUser &&
-      usernameOrDisplayName.trim() !== currentGuestUser.displayName
-    ) {
-      // Do not overwrite server name implicitly unless explicitly intended via updateGuestDisplayName;
-      // sync save metrics cleanly
-    }
-    await syncGuestSaveNow(localSave);
-  } catch {
-    // Non-fatal offline tolerance
-  }
+  await syncGuestSaveNow(localSave);
 }
 
 export async function lookupPlayerByIdOrUsername(
@@ -529,104 +450,105 @@ export async function lookupPublicPlayerPreview(
 ): Promise<PublicPlayerPreview | null> {
   const clean = queryInput.trim();
   if (clean.length < 2) return null;
-  const res = await apiFetch(`/api/players/lookup?q=${encodeURIComponent(clean)}`);
-  if (!res.ok) return null;
-  const json = (await res.json()) as { ok?: boolean; player?: PublicPlayerPreview | null };
-  return json.player ?? null;
+  const normalized = normalizePlayerIdInput(clean);
+  const guest = await ensureShaashboonSession();
+  if (
+    normalized === guest.playerId ||
+    clean.toLowerCase() === guest.displayName.toLowerCase()
+  ) {
+    return {
+      uid: guest.uid,
+      playerId: guest.playerId,
+      displayName: guest.displayName,
+      avatarId: guest.avatarId,
+      highestUnlockedLevel: guest.highestUnlockedLevel,
+      totalEnemiesDefeated: guest.totalEnemiesDefeated,
+      totalBossesDefeated: guest.totalBossesDefeated,
+      friendsCount: guest.friendsCount,
+    };
+  }
+  const fr = readFriendsState().friends.find(
+    (f) =>
+      f.playerId === normalized ||
+      f.username.toLowerCase() === clean.toLowerCase()
+  );
+  if (!fr) return null;
+  return {
+    uid: fr.uid,
+    playerId: fr.playerId || 'SHA-NEARBY',
+    displayName: fr.username,
+    avatarId: fr.characterId || 'mc_flame_hood',
+    highestUnlockedLevel: 1,
+    totalEnemiesDefeated: 0,
+    totalBossesDefeated: 0,
+    friendsCount: 0,
+  };
 }
 
 export async function refreshFriendsState(): Promise<FriendsStateSnapshot> {
-  if (friendsFetchInFlight) return friendsFetchInFlight;
-  friendsFetchInFlight = (async () => {
-    try {
-      await ensureShaashboonSession();
-      const res = await apiFetch('/api/friends/state');
-      if (!res.ok) return cachedFriendsSnapshot;
-      const json = (await res.json()) as Partial<FriendsStateSnapshot>;
-      cachedFriendsSnapshot = {
-        friends: Array.isArray(json.friends) ? json.friends : [],
-        incomingRequests: Array.isArray(json.incomingRequests) ? json.incomingRequests : [],
-        outgoingRequests: Array.isArray(json.outgoingRequests) ? json.outgoingRequests : [],
-      };
-      if (currentGuestUser) {
-        currentGuestUser = {
-          ...currentGuestUser,
-          friendsCount: cachedFriendsSnapshot.friends.length,
-        };
-      }
-      for (const listener of friendsListeners) {
-        try {
-          listener(cachedFriendsSnapshot);
-        } catch {
-          // Ignore listener failure
-        }
-      }
-      return cachedFriendsSnapshot;
-    } catch {
-      return cachedFriendsSnapshot;
-    } finally {
-      friendsFetchInFlight = null;
-    }
-  })();
-  return friendsFetchInFlight;
+  const snap = readFriendsState();
+  writeFriendsState(snap);
+  return snap;
 }
 
-if (typeof window !== 'undefined') {
-  window.addEventListener('shaashboon:friends-sync', () => {
-    void refreshFriendsState();
+export function addOrUpdateLocalNearbyFriend(peer: {
+  uid: string;
+  playerId?: string;
+  displayName: string;
+  avatarId?: string;
+}): void {
+  const snap = readFriendsState();
+  const nextFriends = snap.friends.filter((f) => f.uid !== peer.uid);
+  nextFriends.unshift({
+    uid: peer.uid,
+    username: peer.displayName,
+    playerId: peer.playerId,
+    characterId: peer.avatarId || 'mc_flame_hood',
+    addedAt: new Date().toISOString(),
   });
-  window.addEventListener('shaashboon:profile-updated', (ev: Event) => {
-    const detail = (ev as CustomEvent<GuestSessionUser>).detail;
-    if (detail && detail.uid) {
-      setActiveGuestSession(detail);
-    }
+  writeFriendsState({
+    ...snap,
+    friends: nextFriends.slice(0, 60),
   });
-}
-
-function ensureFriendsSubscriber(cb: () => void): () => void {
-  const handler = () => cb();
-  const l: (s: FriendsStateSnapshot) => void = () => handler();
-  friendsListeners.add(l);
-  void refreshFriendsState();
-  const interval = window.setInterval(() => {
-    if (currentGuestUser) {
-      void refreshFriendsState();
-    }
-  }, 20_000);
-  return () => {
-    friendsListeners.delete(l);
-    window.clearInterval(interval);
-  };
 }
 
 export function subscribeFriendsList(
   _uid: string,
   cb: (friends: FriendWithAvatar[]) => void
 ): () => void {
-  cb(cachedFriendsSnapshot.friends);
-  return ensureFriendsSubscriber(() => {
-    cb(cachedFriendsSnapshot.friends);
-  });
+  const snap = readFriendsState();
+  cb(snap.friends);
+  const l = (next: FriendsStateSnapshot) => cb(next.friends);
+  friendsListeners.add(l);
+  return () => {
+    friendsListeners.delete(l);
+  };
 }
 
 export function subscribeIncomingFriendRequests(
   _uid: string,
   cb: (reqs: FpsFriendRequest[]) => void
 ): () => void {
-  cb(cachedFriendsSnapshot.incomingRequests);
-  return ensureFriendsSubscriber(() => {
-    cb(cachedFriendsSnapshot.incomingRequests);
-  });
+  const snap = readFriendsState();
+  cb(snap.incomingRequests);
+  const l = (next: FriendsStateSnapshot) => cb(next.incomingRequests);
+  friendsListeners.add(l);
+  return () => {
+    friendsListeners.delete(l);
+  };
 }
 
 export function subscribeOutgoingFriendRequests(
   _uid: string,
   cb: (reqs: FpsFriendRequest[]) => void
 ): () => void {
-  cb(cachedFriendsSnapshot.outgoingRequests);
-  return ensureFriendsSubscriber(() => {
-    cb(cachedFriendsSnapshot.outgoingRequests);
-  });
+  const snap = readFriendsState();
+  cb(snap.outgoingRequests);
+  const l = (next: FriendsStateSnapshot) => cb(next.outgoingRequests);
+  friendsListeners.add(l);
+  return () => {
+    friendsListeners.delete(l);
+  };
 }
 
 export async function sendFriendRequest(
@@ -636,32 +558,34 @@ export async function sendFriendRequest(
   targetQuery?: string,
   _fromPlayerId?: string
 ): Promise<{ toUid: string; toUsername: string; toPlayerId?: string }> {
-  await ensureShaashboonSession();
-  const target =
+  const guest = await ensureShaashboonSession();
+  const targetRaw =
     typeof _fromUserOrTarget === 'string'
       ? _fromUserOrTarget.trim()
       : String(targetQuery ?? '').trim();
-
-  const res = await apiFetch('/api/friends/request', {
-    method: 'POST',
-    body: JSON.stringify({ target }),
-  });
-  const json = (await res.json().catch(() => ({}))) as {
-    ok?: boolean;
-    toUid?: string;
-    toUsername?: string;
-    toPlayerId?: string;
-    messageAr?: string;
-  };
-  if (!res.ok || !json.toUid) {
-    throw new Error(json.messageAr || 'تعذر إرسال طلب الصداقة.');
+  if (targetRaw.length < 2) {
+    throw new Error('أدخل معرّف اللاعب (SHA-XXXXXX) أو اسمه أولاً.');
   }
-  void refreshFriendsState();
-  return {
-    toUid: json.toUid,
-    toUsername: json.toUsername || 'لاعب',
-    toPlayerId: json.toPlayerId,
-  };
+  const normalized = normalizePlayerIdInput(targetRaw);
+  if (normalized === guest.playerId || targetRaw.toLowerCase() === guest.displayName.toLowerCase()) {
+    throw new Error('لا يمكنك إضافة نفسك إلى قائمة الأصدقاء.');
+  }
+  const toPlayerId = SHA_PLAYER_ID_REGEX.test(normalized) ? normalized : undefined;
+  const toUid = `local_${toPlayerId || targetRaw.toLowerCase().replace(/\s+/g, '_')}`;
+  const toUsername = targetRaw.slice(0, 24);
+
+  const snap = readFriendsState();
+  if (!snap.friends.some((f) => f.uid === toUid || (toPlayerId && f.playerId === toPlayerId))) {
+    snap.friends.unshift({
+      uid: toUid,
+      username: toUsername,
+      playerId: toPlayerId,
+      characterId: 'mc_flame_hood',
+      addedAt: new Date().toISOString(),
+    });
+    writeFriendsState(snap);
+  }
+  return { toUid, toUsername, toPlayerId };
 }
 
 export async function respondFriendRequest(
@@ -671,40 +595,49 @@ export async function respondFriendRequest(
   _toCharacterId?: string,
   _toPlayerId?: string
 ): Promise<void> {
-  await ensureShaashboonSession();
-  const res = await apiFetch('/api/friends/respond', {
-    method: 'POST',
-    body: JSON.stringify({ requestId: req.id, accept }),
-  });
-  const json = (await res.json().catch(() => ({}))) as { ok?: boolean; messageAr?: string };
-  if (!res.ok) {
-    throw new Error(json.messageAr || 'تعذر تحديث طلب الصداقة.');
+  const snap = readFriendsState();
+  const nextIncoming = snap.incomingRequests.filter((r) => r.id !== req.id);
+  const nextFriends = [...snap.friends];
+  if (accept && !nextFriends.some((f) => f.uid === req.fromUid)) {
+    nextFriends.unshift({
+      uid: req.fromUid,
+      username: req.fromUsername,
+      playerId: req.fromPlayerId,
+      characterId: 'mc_flame_hood',
+      addedAt: new Date().toISOString(),
+    });
   }
-  await refreshFriendsState();
+  writeFriendsState({
+    ...snap,
+    friends: nextFriends,
+    incomingRequests: nextIncoming,
+  });
 }
 
 export async function cancelOutgoingFriendRequest(requestId: string): Promise<void> {
-  await ensureShaashboonSession();
-  const res = await apiFetch(`/api/friends/request/${encodeURIComponent(requestId)}`, {
-    method: 'DELETE',
+  const snap = readFriendsState();
+  writeFriendsState({
+    ...snap,
+    outgoingRequests: snap.outgoingRequests.filter((r) => r.id !== requestId),
   });
-  if (!res.ok) {
-    const json = (await res.json().catch(() => ({}))) as { messageAr?: string };
-    throw new Error(json.messageAr || 'تعذر إلغاء طلب الصداقة.');
-  }
-  await refreshFriendsState();
 }
 
 export async function removeFriendRecord(_myUid: string, friendUid: string): Promise<void> {
-  await ensureShaashboonSession();
-  const res = await apiFetch(`/api/friends/${encodeURIComponent(friendUid)}`, {
-    method: 'DELETE',
+  const snap = readFriendsState();
+  writeFriendsState({
+    ...snap,
+    friends: snap.friends.filter((f) => f.uid !== friendUid),
   });
-  if (!res.ok) {
-    const json = (await res.json().catch(() => ({}))) as { messageAr?: string };
-    throw new Error(json.messageAr || 'تعذر إزالة الصديق.');
+}
+
+function readStoredVaults(): Record<string, StoredVaultRecord> {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(OFFLINE_VAULTS_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, StoredVaultRecord>) : {};
+  } catch {
+    return {};
   }
-  await refreshFriendsState();
 }
 
 export async function createRecoveryBackupVaultApi(params: {
@@ -714,21 +647,27 @@ export async function createRecoveryBackupVaultApi(params: {
   iv: string;
   ciphertext: string;
 }): Promise<GuestSessionUser> {
-  await ensureShaashboonSession();
-  const res = await apiFetch('/api/recovery/vault', {
-    method: 'POST',
-    body: JSON.stringify(params),
-  });
-  const json = (await res.json().catch(() => ({}))) as {
-    ok?: boolean;
-    guest?: GuestSessionUser;
-    messageAr?: string;
-  };
-  if (!res.ok || !json.guest) {
-    throw new Error(json.messageAr || 'تعذر حفظ نسخة الاسترداد المشفرة على الخادم.');
+  const guest = await ensureShaashboonSession();
+  const updated: GuestSessionUser = { ...guest, recoveryLinked: true };
+  setActiveGuestSession(updated);
+  if (typeof localStorage !== 'undefined') {
+    const all = readStoredVaults();
+    all[params.vaultId] = {
+      vaultId: params.vaultId,
+      verifierHash: params.verifierHash,
+      playerId: updated.playerId,
+      salt: params.salt,
+      iv: params.iv,
+      ciphertext: params.ciphertext,
+      guest: updated,
+    };
+    try {
+      localStorage.setItem(OFFLINE_VAULTS_STORAGE_KEY, JSON.stringify(all));
+    } catch {
+      // ignore
+    }
   }
-  setActiveGuestSession(json.guest);
-  return json.guest;
+  return updated;
 }
 
 export async function restoreRecoveryBackupVaultApi(params: {
@@ -739,33 +678,25 @@ export async function restoreRecoveryBackupVaultApi(params: {
   guest: GuestSessionUser;
   sessionToken: string;
 }> {
-  const devicePubJwk = await getDevicePublicJwk();
-  const res = await apiFetch('/api/recovery/restore', {
-    method: 'POST',
-    body: JSON.stringify({
-      ...params,
-      devicePubJwk: devicePubJwk ?? undefined,
-    }),
-  });
-  const json = (await res.json().catch(() => ({}))) as {
-    ok?: boolean;
-    vault?: { playerId: string; salt: string; iv: string; ciphertext: string };
-    guest?: GuestSessionUser;
-    sessionToken?: string;
-    messageAr?: string;
-  };
-  if (!res.ok || !json.vault || !json.guest || !json.sessionToken) {
-    throw new Error(json.messageAr || 'تعذر استعادة الحساب من خزنة الاسترداد.');
+  const all = readStoredVaults();
+  const rec = all[params.vaultId];
+  if (!rec || rec.verifierHash !== params.verifierHash) {
+    throw new Error('لم يتم العثور على نسخة استرداد محلية مطابقة لهذا المفتاح أو الرمز السري.');
   }
-  setActiveGuestSession(json.guest, json.sessionToken);
+  setActiveGuestSession(rec.guest);
   return {
-    vault: json.vault,
-    guest: json.guest,
-    sessionToken: json.sessionToken,
+    vault: {
+      playerId: rec.playerId,
+      salt: rec.salt,
+      iv: rec.iv,
+      ciphertext: rec.ciphertext,
+    },
+    guest: rec.guest,
+    sessionToken: `offline_${rec.guest.uid}`,
   };
 }
 
-export async function recordMatchResultOnline(params: {
+export async function recordMatchResultOnline(_params: {
   gameId: EcosystemGameId;
   roomCode: string;
   mode: string;
@@ -773,13 +704,5 @@ export async function recordMatchResultOnline(params: {
   participants?: Array<{ uid: string; playerId?: string; displayName: string }>;
   summary?: Record<string, unknown>;
 }): Promise<void> {
-  try {
-    await ensureShaashboonSession();
-    await apiFetch('/api/matches/record', {
-      method: 'POST',
-      body: JSON.stringify(params),
-    });
-  } catch {
-    // Non-fatal metric persistence
-  }
+  // Offline mode: match results are already saved locally in each game's SaveData
 }

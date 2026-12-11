@@ -228,16 +228,16 @@ export const JafaritoApp: React.FC<JafaritoAppProps> = ({
           authError={authError}
           onBootstrapSession={onBootstrapSession}
           onSaveUsername={onSaveUsername}
-          onLaunchCoopMatch={({ roomCode, difficulty, isHost }) => {
-            if (!authUser || !onlineUsername) return;
+          onLaunchCoopMatch={({ roomCode, difficulty, isHost, transport }) => {
             setShowOnlineModal(false);
             setActiveDifficulty(difficulty);
             setActiveCheckpoint(null);
             setCoopSession({
               roomCode,
               isHost,
-              uid: authUser.uid,
-              username: onlineUsername,
+              uid: authUser?.uid || `local_${onlineUsername || 'survivor'}`,
+              username: onlineUsername || 'لاعب شعشبون',
+              transport: transport ?? 'nearby',
             });
             setStage('play');
           }}

@@ -164,7 +164,7 @@ export function buildAccountStateFromCloudAndLocal(
 }
 
 /**
- * Automatically establishes an authenticated server Guest Account (zero forced login, zero Firebase)
+ * Automatically establishes an offline local Guest Account (zero forced login, zero Firebase, zero server)
  * and ensures a fixed immutable SHA-XXXXXX Player ID + editable display name exist.
  */
 export async function bootstrapShaashboonAccount(
@@ -186,7 +186,7 @@ export async function bootstrapShaashboonAccount(
     guest = await updateGuestDisplayName(cleanDesired);
   }
 
-  // Hydrate sub-game cloud save blobs if returned from server
+  // Hydrate sub-game save blobs stored locally on the device
   const blob = guest.saveBlob as
     | { jafaritoSave?: JafaritoSaveData; chainsSave?: ChainsSaveData }
     | null
@@ -224,7 +224,7 @@ export async function bootstrapShaashboonAccount(
 }
 
 /**
- * Encrypts full cross-game progress + immutable SHA-XXXXXX identity into a zero-knowledge recovery vault on our server.
+ * Encrypts full cross-game progress + immutable SHA-XXXXXX identity into a local AES-GCM recovery vault on this device.
  */
 export async function createRecoveryBackupVault(
   _user: GuestSessionUser,

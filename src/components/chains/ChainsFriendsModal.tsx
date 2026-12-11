@@ -184,8 +184,8 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
               </h2>
               <p className="text-xs text-slate-400">
                 {authUser
-                  ? `متصل بحساب SHAASHBOON ID: ${username}${playerId ? ` (${playerId})` : ''}`
-                  : 'جاري تفعيل جلسة SHAASHBOON ID التلقائية للأصدقاء والدعوات'}
+                  ? `ملف SHAASHBOON ID المحلي: ${username}${playerId ? ` (${playerId})` : ''}`
+                  : 'جاري تفعيل جلسة SHAASHBOON ID التلقائية للأصدقاء'}
               </p>
             </div>
           </div>
@@ -293,7 +293,7 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
                   className="bg-slate-800 hover:bg-slate-700 text-sky-300 font-bold px-2.5 py-1 rounded-lg flex items-center gap-1 cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  <span>تحديث المتصلين</span>
+                  <span>تحديث القريبين</span>
                 </button>
               </div>
             </div>
@@ -352,7 +352,7 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
                   tab === 'friends' ? 'bg-sky-500 text-white' : 'text-slate-300 hover:text-white'
                 }`}
               >
-                الأصدقاء ({friends.length}) · متصل {onlineFriendsCount}
+                الأصدقاء ({friends.length}) · قريب {onlineFriendsCount}
               </button>
               <button
                 type="button"
@@ -399,7 +399,7 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
                                 pres ? 'text-emerald-400' : 'text-slate-500'
                               }`}
                             >
-                              {pres ? `متصل الآن · ${pres.status}` : 'غير متصل'}
+                              {pres ? `قريب بالبلوتوث · ${pres.status}` : 'محفوظ محلياً'}
                             </div>
                           </div>
                         </div>

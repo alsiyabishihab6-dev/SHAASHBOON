@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Bell,
+  Bluetooth,
   Check,
   Coins,
   Copy,
@@ -17,6 +17,8 @@ import {
   Pencil,
   Play,
   Plus,
+  Radio,
+  Search,
   Send,
   Settings as SettingsIcon,
   Shield,
@@ -28,12 +30,14 @@ import {
   UserCheck,
   UserPlus,
   Users,
-  Wifi,
   X,
 } from 'lucide-react';
 import { CHARACTERS, getCharacterById } from '../game/characters/characterRegistry';
 import { soundEngine } from '../game/audio/soundEngine';
-import { apiFetch, getWsUrl } from '../game/network/serverUrl';
+import {
+  sharedMultiplayer,
+  SharedMultiplayerSnapshot,
+} from '../game/multiplayer/sharedMultiplayer';
 import {
   cancelOutgoingFriendRequest,
   FriendWithAvatar,
@@ -59,8 +63,6 @@ import {
 } from '../game/fps3d/weapons3d';
 import {
   CharacterDef,
-  FpsCustomRoomInvite,
-  FpsCustomRoomState,
   FpsDanceId,
   FpsFriendRequest,
   FpsGameMode,
@@ -68,24 +70,16 @@ import {
   FpsPerspective,
   FpsPlayerProfile,
   FpsScopeType,
-  FpsSquadInvite,
-  FpsSquadRoomState,
+  FpsSquadSlot,
   FpsWeaponCategory,
   FpsWeaponId,
   GameSettings,
   GraphicsQuality,
 } from '../game/types';
 import { CharacterAvatar } from './CharacterAvatar';
-import { HarbCustomRoomView, PublicCustomRoomListing } from './HarbCustomRoomView';
+import { HarbCustomRoomView } from './HarbCustomRoomView';
 import { PsControllerMapperModal } from './PsControllerMapperModal';
 import { WeaponThumbnail } from './WeaponThumbnail';
-
-interface OnlinePresenceUser {
-  uid: string;
-  username: string;
-  status: string;
-  roomCode: string;
-}
 
 interface HarbLobbyViewProps {
   selectedCharacterId: string;
@@ -118,6 +112,7 @@ interface HarbLobbyViewProps {
     customDurationSec?: number;
     customNoBots?: boolean;
     preferredTeam?: 'blue' | 'red';
+    isNearbyPlay?: boolean;
   }) => void;
   onExitTo2D: () => void;
 }
@@ -148,7 +143,7 @@ const MODE_CARDS: Array<{
   },
   {
     id: 'quad_team',
-    titleAr: 'فريق رباعي (4 ضد 4 أونلاين)',
+    titleAr: 'فريق رباعي (4 ضد 4 قريب)',
     subtitleAr: 'انزل مع 3 أصدقاء على المنصة · أول فريق يصل 35 قتلة يفوز',
     badgeAr: 'فريق 4',
     ranked: true,
@@ -241,8 +236,10 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
 }) => {
   const stageMountRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HarbShaashboonLobbyStage | null>(null);
-  const lobbyWsRef = useRef<WebSocket | null>(null);
 
+  const [mpState, setMpState] = useState<SharedMultiplayerSnapshot>(() =>
+    sharedMultiplayer.getSnapshot()
+  );
   const [activeTab, setActiveTab] = useState<LobbyTab>('armory');
   const [weaponCategory, setWeaponCategory] = useState<
     FpsWeaponCategory | 'all' | 'rare_legendary'
@@ -264,22 +261,14 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
   const [incomingReqs, setIncomingReqs] = useState<FpsFriendRequest[]>([]);
   const [outgoingReqs, setOutgoingReqs] = useState<FpsFriendRequest[]>([]);
 
-  const [onlinePeers, setOnlinePeers] = useState<OnlinePresenceUser[]>([]);
-  const [squadCode, setSquadCode] = useState(() => `SQ${Math.floor(100 + Math.random() * 899)}`);
-  const [joinCodeInput, setJoinCodeInput] = useState('');
-  const [useSquadRoom, setUseSquadRoom] = useState(false);
+  const [useSquadRoom, setUseSquadRoom] = useState(() =>
+    Boolean(sharedMultiplayer.getSnapshot().currentRoom?.gameId === 'harb')
+  );
   const [copiedCode, setCopiedCode] = useState(false);
-  const [squadRoom, setSquadRoom] = useState<FpsSquadRoomState | null>(null);
-  const [pendingInvite, setPendingInvite] = useState<FpsSquadInvite | null>(null);
-  const [localReady, setLocalReady] = useState(false);
 
   const [showCustomRoomModal, setShowCustomRoomModal] = useState(false);
   const [showLobbySettings, setShowLobbySettings] = useState(false);
   const [showControllerMapper, setShowControllerMapper] = useState(false);
-  const [customRoom, setCustomRoom] = useState<FpsCustomRoomState | null>(null);
-  const [publicCustomRooms, setPublicCustomRooms] = useState<PublicCustomRoomListing[]>([]);
-  const [pendingCustomInvite, setPendingCustomInvite] = useState<FpsCustomRoomInvite | null>(null);
-  const [customRoomFeedback, setCustomRoomFeedback] = useState<string | null>(null);
 
   const patchSettings = (patch: Partial<GameSettings>) => {
     const next = { ...settings, ...patch };
@@ -313,8 +302,6 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
     mapSelection,
     resolvedMapId,
     wmWeapon,
-    useSquadRoom,
-    squadCode,
     onStartMatch,
   });
   latestRef.current = {
@@ -328,8 +315,6 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
     mapSelection,
     resolvedMapId,
     wmWeapon,
-    useSquadRoom,
-    squadCode,
     onStartMatch,
   };
 
@@ -374,11 +359,62 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
     stageRef.current?.applyBackdrop(fpsProfile.lobbyBgId);
   }, [fpsProfile.lobbyBgId]);
 
-  useEffect(() => {
-    stageRef.current?.setSquadMembers(squadRoom?.members ?? [], effectiveUid);
-  }, [squadRoom, effectiveUid]);
+  const harbRoom = mpState.currentRoom?.gameId === 'harb' ? mpState.currentRoom : null;
+  const harbDiscoveredRooms = mpState.nearbyDiscoveredRooms.filter(
+    (r) => r.gameId === 'harb' || r.gameId === 'shaashboon'
+  );
+  const nearbyPeers = mpState.onlineUsers;
 
-  // Real-time Firestore Friends & Requests Listeners
+  useEffect(() => {
+    sharedMultiplayer.setCurrentGame('harb');
+    void sharedMultiplayer.refreshNearbyCapabilities();
+    return sharedMultiplayer.subscribe(setMpState);
+  }, []);
+
+  useEffect(() => {
+    const slots: FpsSquadSlot[] = harbRoom
+      ? harbRoom.participants.map((p, idx) => ({
+          uid: p.uid,
+          username: p.displayName || p.playerId || 'لاعب قريب',
+          characterId: p.avatarId || selectedCharacterId,
+          weaponId: fpsProfile.selectedWeaponId,
+          skinHex: fpsProfile.weaponSkinHex,
+          dance: 'none',
+          ready: p.ready,
+          isLeader: p.isHost,
+          slotIndex: idx,
+        }))
+      : [];
+    stageRef.current?.setSquadMembers(slots, effectiveUid);
+  }, [
+    harbRoom,
+    effectiveUid,
+    selectedCharacterId,
+    fpsProfile.selectedWeaponId,
+    fpsProfile.weaponSkinHex,
+  ]);
+
+  useEffect(() => {
+    const launch = mpState.lastMatchLaunch;
+    if (!launch || launch.gameId !== 'harb') return;
+    sharedMultiplayer.clearLaunch();
+    if (launch.hostUid === effectiveUid) return;
+    const launchMode =
+      (launch.subMode as FpsGameMode) || latestRef.current.selectedMode;
+    const rawMap = latestRef.current.mapSelection;
+    const resolved =
+      rawMap === 'auto' ? getDefaultMapForMode(launchMode) : rawMap;
+    setShowCustomRoomModal(false);
+    latestRef.current.onStartMatch({
+      mode: launchMode,
+      mapId: resolved,
+      roomCode: launch.launchRoomCode,
+      wmPlayerWeapon: latestRef.current.wmWeapon,
+      isNearbyPlay: true,
+    });
+  }, [mpState.lastMatchLaunch, effectiveUid]);
+
+  // Local Friends & Requests Listeners
   useEffect(() => {
     if (!isSignedIn || !authUid) {
       setFriendsList([]);
@@ -411,240 +447,6 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
     };
   }, [isSignedIn, authUid]);
 
-  // Persistent Lobby WebSocket (/ws/fps-arena) for Live Squad Rooms, Invites & Simultaneous Launch
-  useEffect(() => {
-    let closedByUnmount = false;
-    let reconnectTimer = 0;
-    let attempt = 0;
-
-    const sendPacket = (type: string, payload: Record<string, unknown>) => {
-      const ws = lobbyWsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type, payload }));
-      }
-    };
-
-    const connect = () => {
-      if (closedByUnmount) return;
-      const ws = new WebSocket(getWsUrl('/ws/fps-arena'));
-      lobbyWsRef.current = ws;
-
-      ws.addEventListener('open', () => {
-        attempt = 0;
-        const cur = latestRef.current;
-        sendPacket('squad_register', {
-          uid: cur.effectiveUid,
-          username: cur.effectiveName,
-        });
-        if (cur.useSquadRoom) {
-          sendPacket('squad_join', {
-            squadCode: cur.squadCode,
-            uid: cur.effectiveUid,
-            username: cur.effectiveName,
-            characterId: cur.selectedCharacterId,
-            weaponId: cur.weaponId,
-            skinHex: cur.skinHex,
-            dance: cur.dance,
-            mode: cur.selectedMode,
-            mapId: cur.mapSelection,
-          });
-        }
-      });
-
-      ws.addEventListener('message', (ev) => {
-        try {
-          const msg = JSON.parse(String(ev.data)) as {
-            type?: string;
-            payload?: Record<string, unknown>;
-          };
-          if (msg.type === 'fps_squad_state' && msg.payload) {
-            const st = msg.payload as unknown as FpsSquadRoomState;
-            setSquadRoom(st);
-            setUseSquadRoom(true);
-            setSquadCode(st.squadCode);
-            const cur = latestRef.current;
-            const me = st.members.find((m) => m.uid === cur.effectiveUid);
-            if (me) {
-              setLocalReady(me.ready);
-            }
-            if (st.leaderUid !== cur.effectiveUid) {
-              if (st.mode) setSelectedMode(st.mode);
-              if (st.mapId) {
-                onUpdateFpsProfile((p) =>
-                  p.selectedMapId === st.mapId ? p : { ...p, selectedMapId: st.mapId }
-                );
-              }
-            }
-          } else if (msg.type === 'fps_squad_invite' && msg.payload) {
-            const inv = msg.payload as unknown as FpsSquadInvite;
-            soundEngine.playInviteChime();
-            setPendingInvite(inv);
-          } else if (msg.type === 'fps_squad_invite_ack' && msg.payload) {
-            const delivered = Boolean(msg.payload.delivered);
-            setFriendFeedback(
-              delivered
-                ? 'تم إرسال دعوة الفرقة بنجاح — بانتظار قبول صديقك!'
-                : 'صديقك غير فاتح اللوبي حالياً، شاركه كود الفرقة للانضمام لاحقاً.'
-            );
-          } else if (msg.type === 'fps_squad_error' && msg.payload) {
-            setFriendFeedback(String(msg.payload.messageAr || 'تعذر الانضمام للفرقة.'));
-          } else if (msg.type === 'fps_squad_launch' && msg.payload) {
-            const cur = latestRef.current;
-            const launchMode = (msg.payload.mode as FpsGameMode) || cur.selectedMode;
-            const rawMap = String(msg.payload.mapId || 'auto');
-            const resolved =
-              rawMap === 'auto' ? getDefaultMapForMode(launchMode) : (rawMap as FpsMapId);
-            const matchRoomCode =
-              String(msg.payload.matchRoomCode || '') ||
-              `SQ_${cur.squadCode}_${Math.floor(100 + Math.random() * 899)}`;
-            cur.onStartMatch({
-              mode: launchMode,
-              mapId: resolved,
-              roomCode: matchRoomCode,
-              wmPlayerWeapon: cur.wmWeapon,
-            });
-          } else if (msg.type === 'fps_custom_room_state' && msg.payload) {
-            setCustomRoom(msg.payload as unknown as FpsCustomRoomState);
-          } else if (msg.type === 'fps_custom_room_list' && msg.payload) {
-            setPublicCustomRooms((msg.payload.rooms as PublicCustomRoomListing[]) ?? []);
-          } else if (msg.type === 'fps_custom_room_invite' && msg.payload) {
-            soundEngine.playInviteChime();
-            setPendingCustomInvite(msg.payload as unknown as FpsCustomRoomInvite);
-          } else if (msg.type === 'fps_custom_room_invite_ack' && msg.payload) {
-            setCustomRoomFeedback(
-              msg.payload.delivered
-                ? 'تم إرسال دعوة الغرفة المخصصة بنجاح!'
-                : 'اللاعب غير متصل باللوبي حالياً.'
-            );
-          } else if (msg.type === 'fps_custom_room_error' && msg.payload) {
-            setCustomRoomFeedback(String(msg.payload.messageAr || 'تعذر تنفيذ العملية.'));
-            if (msg.payload.kicked) setCustomRoom(null);
-          } else if (msg.type === 'fps_custom_room_launch' && msg.payload) {
-            const cur = latestRef.current;
-            setShowCustomRoomModal(false);
-            cur.onStartMatch({
-              mode: (msg.payload.mode as FpsGameMode) || 'tdm',
-              mapId: (msg.payload.mapId as FpsMapId) || 'cyber_city',
-              roomCode: String(msg.payload.matchRoomCode || ''),
-              wmPlayerWeapon: cur.wmWeapon,
-              customDurationSec: Number(msg.payload.durationSec || 300),
-              customNoBots: Boolean(msg.payload.noBots ?? true),
-              preferredTeam:
-                msg.payload.preferredTeam === 'red' ? 'red' : 'blue',
-            });
-          }
-        } catch {
-          // ignore malformed packet
-        }
-      });
-
-      ws.addEventListener('close', () => {
-        if (closedByUnmount) return;
-        const delay = Math.min(8000, 1000 * Math.pow(2, attempt++));
-        reconnectTimer = window.setTimeout(connect, delay);
-      });
-    };
-
-    connect();
-
-    return () => {
-      closedByUnmount = true;
-      window.clearTimeout(reconnectTimer);
-      const ws = lobbyWsRef.current;
-      if (ws) {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'squad_leave', payload: {} }));
-        }
-        ws.close();
-      }
-      lobbyWsRef.current = null;
-    };
-  }, []);
-
-  // Re-register & keep live squad member visuals synced whenever hero/weapon/squad changes
-  useEffect(() => {
-    const ws = lobbyWsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    ws.send(
-      JSON.stringify({
-        type: 'squad_register',
-        payload: { uid: effectiveUid, username: effectiveName },
-      })
-    );
-    if (useSquadRoom) {
-      ws.send(
-        JSON.stringify({
-          type: 'squad_join',
-          payload: {
-            squadCode,
-            uid: effectiveUid,
-            username: effectiveName,
-            characterId: selectedCharacterId,
-            weaponId: fpsProfile.selectedWeaponId,
-            skinHex: fpsProfile.weaponSkinHex,
-            dance: fpsProfile.selectedDance,
-            mode: selectedMode,
-            mapId: mapSelection,
-          },
-        })
-      );
-    } else if (squadRoom) {
-      ws.send(JSON.stringify({ type: 'squad_leave', payload: {} }));
-      setSquadRoom(null);
-    }
-  }, [
-    effectiveUid,
-    effectiveName,
-    selectedCharacterId,
-    fpsProfile.selectedWeaponId,
-    fpsProfile.weaponSkinHex,
-    fpsProfile.selectedDance,
-    useSquadRoom,
-    squadCode,
-  ]);
-
-  // Keep leader mode & map synced with squadmates
-  useEffect(() => {
-    const ws = lobbyWsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN || !useSquadRoom || !squadRoom) return;
-    if (squadRoom.leaderUid !== effectiveUid) return;
-    ws.send(
-      JSON.stringify({
-        type: 'squad_config',
-        payload: { mode: selectedMode, mapId: mapSelection },
-      })
-    );
-  }, [selectedMode, mapSelection, useSquadRoom, squadRoom?.leaderUid, effectiveUid]);
-
-  // Register online heartbeat & refresh live peers directory
-  useEffect(() => {
-    const ping = async () => {
-      try {
-        await apiFetch('/api/fps/heartbeat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            uid: effectiveUid,
-            username: effectiveName,
-            status: 'في اللوبي',
-            roomCode: useSquadRoom ? squadCode : '',
-          }),
-        });
-        const resp = await apiFetch('/api/fps/online-users');
-        if (resp.ok) {
-          const data = (await resp.json()) as { users?: OnlinePresenceUser[] };
-          setOnlinePeers((data.users ?? []).filter((u) => u.uid !== effectiveUid));
-        }
-      } catch {
-        // non-fatal
-      }
-    };
-
-    void ping();
-    const timer = window.setInterval(() => void ping(), 6000);
-    return () => window.clearInterval(timer);
-  }, [effectiveUid, effectiveName, squadCode, useSquadRoom]);
-
   const accountAvatarChar = getCharacterById(accountAvatarId ?? selectedCharacterId);
   const ownedHeroes = CHARACTERS.filter((c) => ownedCharacterIds.includes(c.id));
   const xpIntoLevel = fpsProfile.xp % 100;
@@ -660,34 +462,8 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
       ? friendsList
       : fpsProfile.friends.map((f) => ({ ...f, characterId: 'mc_flame_hood' }));
 
-  const isSquadLeader = !squadRoom || squadRoom.leaderUid === effectiveUid;
+  const isSquadLeader = !harbRoom || harbRoom.hostUid === effectiveUid;
   const totalBadgeCount = incomingReqs.length;
-
-  const ensureSquadEnabled = (): string => {
-    const code = squadCode.trim().toUpperCase() || `SQ${Math.floor(100 + Math.random() * 899)}`;
-    if (code !== squadCode) setSquadCode(code);
-    if (!useSquadRoom) setUseSquadRoom(true);
-    const ws = lobbyWsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(
-        JSON.stringify({
-          type: 'squad_join',
-          payload: {
-            squadCode: code,
-            uid: effectiveUid,
-            username: effectiveName,
-            characterId: selectedCharacterId,
-            weaponId: fpsProfile.selectedWeaponId,
-            skinHex: fpsProfile.weaponSkinHex,
-            dance: fpsProfile.selectedDance,
-            mode: selectedMode,
-            mapId: mapSelection,
-          },
-        })
-      );
-    }
-    return code;
-  };
 
   const handleSendFriendRequest = async (explicitName?: string) => {
     const q = (explicitName ?? friendSearch).trim();
@@ -770,126 +546,28 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
     }));
   };
 
-  const handleInviteFriendToSquad = (friendUid: string, friendName: string) => {
-    soundEngine.playUiClick();
-    const code = ensureSquadEnabled();
-    if (selectedMode !== 'quad_team' && selectedMode !== 'tdm' && selectedMode !== 'battle_royale') {
-      setSelectedMode('quad_team');
-    }
-    const ws = lobbyWsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(
-        JSON.stringify({
-          type: 'squad_invite',
-          payload: {
-            toUid: friendUid,
-            fromUsername: effectiveName,
-            squadCode: code,
-            mode: selectedMode,
-            mapId: mapSelection,
-          },
-        })
-      );
-      setFriendFeedback(`تم إرسال دعوة فرقة إلى @${friendName} (كود ${code})`);
-    } else {
-      setFriendFeedback('الاتصال بالسيرفر قيد التجهيز، حاول بعد لحظة.');
-    }
-  };
-
-  const handleReplyInvite = (accept: boolean) => {
-    if (!pendingInvite) return;
-    soundEngine.playUiClick();
-    const inv = pendingInvite;
-    setPendingInvite(null);
-    const ws = lobbyWsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(
-        JSON.stringify({
-          type: 'squad_invite_reply',
-          payload: {
-            squadCode: inv.squadCode,
-            accept,
-            uid: effectiveUid,
-            username: effectiveName,
-            characterId: selectedCharacterId,
-            weaponId: fpsProfile.selectedWeaponId,
-            skinHex: fpsProfile.weaponSkinHex,
-            dance: fpsProfile.selectedDance,
-            mode: inv.mode,
-            mapId: inv.mapId,
-          },
-        })
-      );
-    }
-    if (accept) {
-      setSquadCode(inv.squadCode);
-      setUseSquadRoom(true);
-      setSelectedMode(inv.mode);
-    }
-  };
-
-  const handleJoinSquadByCode = () => {
-    const clean = joinCodeInput.trim().toUpperCase();
-    if (clean.length < 3) return;
-    soundEngine.playUiClick();
-    setSquadCode(clean);
-    setUseSquadRoom(true);
-    setJoinCodeInput('');
-    const ws = lobbyWsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(
-        JSON.stringify({
-          type: 'squad_join',
-          payload: {
-            squadCode: clean,
-            uid: effectiveUid,
-            username: effectiveName,
-            characterId: selectedCharacterId,
-            weaponId: fpsProfile.selectedWeaponId,
-            skinHex: fpsProfile.weaponSkinHex,
-            dance: fpsProfile.selectedDance,
-            mode: selectedMode,
-            mapId: mapSelection,
-          },
-        })
-      );
-    }
-  };
-
-  const handleToggleReady = () => {
-    soundEngine.playUiClick();
-    const nextReady = !localReady;
-    setLocalReady(nextReady);
-    lobbyWsRef.current?.send(
-      JSON.stringify({ type: 'squad_ready', payload: { ready: nextReady } })
-    );
-  };
-
   const launchPlay = () => {
     soundEngine.playUiClick();
-    if (
-      useSquadRoom &&
-      squadRoom &&
-      squadRoom.members.length > 1 &&
-      squadRoom.leaderUid === effectiveUid &&
-      lobbyWsRef.current?.readyState === WebSocket.OPEN
-    ) {
-      lobbyWsRef.current.send(
-        JSON.stringify({
-          type: 'squad_launch',
-          payload: { mode: selectedMode, mapId: mapSelection },
-        })
-      );
+    if (harbRoom && harbRoom.hostUid === effectiveUid) {
+      sharedMultiplayer.setNearbyGame('harb', selectedMode);
+      sharedMultiplayer.startMatch();
+      sharedMultiplayer.clearLaunch();
+      onStartMatch({
+        mode: selectedMode,
+        mapId: resolvedMapId,
+        roomCode: `NB_${harbRoom.roomCode}`,
+        wmPlayerWeapon: wmWeapon,
+        isNearbyPlay: true,
+      });
       return;
     }
-    const room = useSquadRoom
-      ? squadCode.trim().toUpperCase() || 'SQ101'
-      : `PUB_${selectedMode.toUpperCase()}_${resolvedMapId.toUpperCase()}`;
+    const room = `PUB_${selectedMode.toUpperCase()}_${resolvedMapId.toUpperCase()}`;
     onStartMatch({
       mode: selectedMode,
       mapId: resolvedMapId,
       roomCode: room,
       wmPlayerWeapon: wmWeapon,
+      isNearbyPlay: false,
     });
   };
 
@@ -899,7 +577,7 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
       <div ref={stageMountRef} className="absolute inset-0 cursor-grab active:cursor-grabbing" />
 
       {/* Top Blood-Strike Style Navigation Bar */}
-      <div className="pointer-events-none fixed top-2 inset-x-2 sm:inset-x-4 z-20 flex flex-wrap items-center justify-between gap-2">
+      <div className="pointer-events-none absolute top-2 inset-x-2 sm:inset-x-4 z-20 flex flex-wrap items-center justify-between gap-2">
         {/* Player Identity, Level, Rank & Coins */}
         <div className="pointer-events-auto flex flex-wrap items-center gap-2">
           <button
@@ -1002,9 +680,9 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
                 {totalBadgeCount} طلب
               </span>
             )}
-            {onlinePeers.length > 0 && (
+            {nearbyPeers.length > 0 && (
               <span className="px-1.5 py-0.5 rounded bg-emerald-500 text-zinc-950 text-[10px] tabular-nums">
-                {onlinePeers.length} متصل
+                {nearbyPeers.length} قريب بالبلوتوث
               </span>
             )}
           </button>
@@ -1064,107 +742,16 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
         </div>
       </div>
 
-      {/* Live Incoming Squad Invite Floating Banner */}
-      {pendingInvite && (
-        <div className="pointer-events-auto fixed top-16 left-1/2 -translate-x-1/2 z-40 bg-zinc-950 border-2 border-sky-400 rounded-2xl px-4 py-3 w-[92%] max-w-md shadow-2xl flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-sky-500/20 border border-sky-400 flex items-center justify-center shrink-0">
-              <Bell className="w-5 h-5 text-sky-300" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-black text-white truncate">
-                دعوة للعب من @{pendingInvite.fromUsername}
-              </div>
-              <div className="text-[10px] text-sky-300 font-bold">
-                فرقة {pendingInvite.squadCode} ·{' '}
-                {MODE_CARDS.find((m) => m.id === pendingInvite.mode)?.titleAr ?? pendingInvite.mode}
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => handleReplyInvite(true)}
-              className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-black cursor-pointer"
-            >
-              قبول
-            </button>
-            <button
-              type="button"
-              onClick={() => handleReplyInvite(false)}
-              className="p-1.5 rounded-xl bg-zinc-800 hover:bg-rose-600 text-zinc-200 cursor-pointer"
-              title="رفض"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Live Incoming Custom Room Invite Banner */}
-      {pendingCustomInvite && (
-        <div className="pointer-events-auto fixed top-28 left-1/2 -translate-x-1/2 z-40 bg-zinc-950 border-2 border-amber-400 rounded-2xl px-4 py-3 w-[92%] max-w-md shadow-2xl flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-400 flex items-center justify-center shrink-0">
-              <Shield className="w-5 h-5 text-amber-300" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-black text-white truncate">
-                دعوة غرفة مخصصة من @{pendingCustomInvite.fromUsername}
-              </div>
-              <div className="text-[10px] text-amber-300 font-bold truncate">
-                {pendingCustomInvite.roomName} · {pendingCustomInvite.mode.toUpperCase()}
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                const inv = pendingCustomInvite;
-                setPendingCustomInvite(null);
-                lobbyWsRef.current?.send(
-                  JSON.stringify({
-                    type: 'custom_room_invite_reply',
-                    payload: {
-                      roomCode: inv.roomCode,
-                      accept: true,
-                      uid: effectiveUid,
-                      username: effectiveName,
-                      characterId: selectedCharacterId,
-                      weaponId: fpsProfile.selectedWeaponId,
-                      skinHex: fpsProfile.weaponSkinHex,
-                    },
-                  })
-                );
-                setShowCustomRoomModal(true);
-              }}
-              className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-black cursor-pointer"
-            >
-              دخول الغرفة
-            </button>
-            <button
-              type="button"
-              onClick={() => setPendingCustomInvite(null)}
-              className="p-1.5 rounded-xl bg-zinc-800 hover:bg-rose-600 text-zinc-200 cursor-pointer"
-              title="رفض"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Auth Error Toast */}
       {!isSignedIn && authError && (
-        <div className="pointer-events-auto fixed top-16 left-1/2 -translate-x-1/2 z-40 bg-rose-950/95 border border-rose-400 rounded-2xl px-4 py-2.5 w-[92%] max-w-md text-xs font-bold text-rose-200 shadow-2xl text-center">
+        <div className="pointer-events-auto absolute top-16 left-1/2 -translate-x-1/2 z-40 bg-rose-950/95 border border-rose-400 rounded-2xl px-4 py-2.5 w-[92%] max-w-md text-xs font-bold text-rose-200 shadow-2xl text-center">
           {authError}
         </div>
       )}
 
       {/* Inline Guest Display Name Editor */}
       {isSignedIn && editingGuestName && (
-        <div className="pointer-events-auto fixed top-16 left-1/2 -translate-x-1/2 z-30 bg-zinc-950 border-2 border-amber-400 rounded-2xl p-3 w-[92%] max-w-md shadow-2xl">
+        <div className="pointer-events-auto absolute top-16 left-1/2 -translate-x-1/2 z-30 bg-zinc-950 border-2 border-amber-400 rounded-2xl p-3 w-[92%] max-w-md shadow-2xl">
           <div className="text-xs font-black text-amber-300 mb-2">
             تعديل اسم اللاعب الظاهر (يبقى معرّفك {playerId || ''} ثابتاً):
           </div>
@@ -1211,7 +798,7 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
       )}
 
       {/* Left Side Customizer Panel (Armory, Heroes, Dances, Backdrops) */}
-      <div className="pointer-events-auto fixed left-2 sm:left-4 top-20 bottom-20 w-[265px] sm:w-[300px] z-20 bg-zinc-950/88 border border-zinc-800 rounded-2xl flex flex-col overflow-hidden shadow-2xl">
+      <div className="pointer-events-auto absolute left-2 sm:left-4 top-20 bottom-20 w-[265px] sm:w-[300px] z-20 bg-zinc-950/88 border border-zinc-800 rounded-2xl flex flex-col overflow-hidden shadow-2xl">
         {/* Category Switch Tabs */}
         <div className="grid grid-cols-4 border-b border-zinc-800 bg-zinc-900/90 text-[11px] font-black">
           {(
@@ -1520,13 +1107,13 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
       </div>
 
       {/* Right Side Mode Selection & Squad/Play Dock */}
-      <div className="pointer-events-auto fixed right-2 sm:right-4 top-20 bottom-4 w-[265px] sm:w-[310px] z-20 flex flex-col justify-between gap-2">
+      <div className="pointer-events-auto absolute right-2 sm:right-4 top-20 bottom-4 w-[265px] sm:w-[310px] z-20 flex flex-col justify-between gap-2">
         <div className="bg-zinc-950/88 border border-zinc-800 rounded-2xl p-3 flex-1 overflow-y-auto space-y-2 game-scroll shadow-2xl">
           <div className="flex items-center justify-between text-xs font-black text-amber-300 mb-1">
             <span className="flex items-center gap-1.5">
               <Swords className="w-4 h-4" /> اختيار نمط القتال
             </span>
-            <span className="text-[10px] text-zinc-400">بوتات + أونلاين</span>
+            <span className="text-[10px] text-zinc-400">بوتات + بلوتوث قريب</span>
           </div>
 
           {MODE_CARDS.map((mc) => {
@@ -1638,49 +1225,109 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
             </div>
           )}
 
-          {/* Squad Room & Live 4-Player Team Management */}
+          {/* Nearby Bluetooth Squad Room & 4-Player Pedestals */}
           <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-2.5 space-y-2">
             <label className="flex items-center justify-between text-[11px] font-bold text-zinc-200 cursor-pointer">
               <span className="flex items-center gap-1.5">
-                <Users className="w-3.5 h-3.5 text-sky-400" />
-                <span>تشكيل فرقة أونلاين (حتى 4 لاعبين)</span>
+                <Bluetooth className="w-3.5 h-3.5 text-sky-400" />
+                <span>فرقة بلوتوث قريبة (حتى 4 لاعبين)</span>
               </span>
               <input
                 type="checkbox"
-                checked={useSquadRoom}
-                onChange={(e) => setUseSquadRoom(e.target.checked)}
+                checked={useSquadRoom || Boolean(harbRoom)}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setUseSquadRoom(checked);
+                  if (!checked && harbRoom) {
+                    sharedMultiplayer.leaveRoom();
+                  }
+                }}
                 className="accent-amber-400"
               />
             </label>
 
-            {useSquadRoom && (
+            {(useSquadRoom || harbRoom) && (
               <div className="space-y-2">
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    value={squadCode}
-                    onChange={(e) => setSquadCode(e.target.value.toUpperCase())}
-                    maxLength={10}
-                    className="flex-1 bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-1 text-xs font-black tracking-wider text-amber-300 uppercase"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(squadCode).catch(() => {});
-                      setCopiedCode(true);
-                      window.setTimeout(() => setCopiedCode(false), 1800);
-                    }}
-                    className="px-2 py-1 rounded-lg bg-zinc-800 text-zinc-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
-                  >
-                    {copiedCode ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                    <span>نسخ</span>
-                  </button>
-                </div>
+                {!harbRoom ? (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void sharedMultiplayer.hostNearbyRoom('harb')}
+                      className="py-1.5 px-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 text-[10px] font-black flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <Radio className="w-3 h-3" />
+                      <span>استضافة فرقة</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void sharedMultiplayer.discoverNearbyRooms()}
+                      className="py-1.5 px-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-[10px] font-black flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <Search className="w-3 h-3" />
+                      <span>بحث عن فرقة</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-1.5 bg-zinc-950 border border-emerald-500/40 rounded-lg px-2 py-1.5">
+                    <span className="text-xs font-black tracking-wider text-amber-300 uppercase">
+                      {harbRoom.roomCode}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(harbRoom.roomCode).catch(() => {});
+                          setCopiedCode(true);
+                          window.setTimeout(() => setCopiedCode(false), 1800);
+                        }}
+                        className="px-2 py-1 rounded bg-zinc-800 text-zinc-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        {copiedCode ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                        <span>نسخ</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => sharedMultiplayer.leaveRoom()}
+                        className="px-2 py-1 rounded bg-rose-600/80 text-white text-[10px] font-black cursor-pointer"
+                      >
+                        مغادرة
+                      </button>
+                    </div>
+                  </div>
+                )}
 
-                {/* Live 4-Slot Squad Readiness Strip */}
+                {mpState.lastError && (
+                  <div className="bg-rose-950/90 border border-rose-500/60 rounded-lg px-2 py-1 text-[10px] font-bold text-rose-200">
+                    {mpState.lastError}
+                  </div>
+                )}
+
+                {!harbRoom && harbDiscoveredRooms.length > 0 && (
+                  <div className="space-y-1">
+                    {harbDiscoveredRooms.map((r) => (
+                      <div
+                        key={r.endpointId}
+                        className="bg-zinc-950 border border-sky-500/40 rounded-lg px-2 py-1 flex items-center justify-between text-[10px]"
+                      >
+                        <span className="font-bold text-white truncate">
+                          {r.roomCode} · {r.hostName}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void sharedMultiplayer.joinDiscoveredNearbyRoom(r)}
+                          className="px-2 py-0.5 rounded bg-emerald-500 text-zinc-950 font-black cursor-pointer shrink-0"
+                        >
+                          انضمام
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Live 4-Slot Squad Strip */}
                 <div className="grid grid-cols-4 gap-1">
                   {[0, 1, 2, 3].map((idx) => {
-                    const member = squadRoom?.members[idx];
+                    const member = harbRoom?.participants[idx];
                     if (!member) {
                       return (
                         <button
@@ -1688,14 +1335,13 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
                           type="button"
                           onClick={() => {
                             soundEngine.playUiClick();
-                            setFriendsTab('friends');
-                            setShowFriendsDrawer(true);
+                            void sharedMultiplayer.hostNearbyRoom('harb');
                           }}
                           className="p-1.5 rounded-lg border border-dashed border-sky-500/40 bg-zinc-950/60 hover:border-sky-400 flex flex-col items-center justify-center gap-0.5 text-[9px] text-sky-300 cursor-pointer"
-                          title="دعوة صديق للمنصة"
+                          title="استضافة لاعب قريب بالبلوتوث"
                         >
                           <Plus className="w-3.5 h-3.5" />
-                          <span>دعوة</span>
+                          <span>قريب</span>
                         </button>
                       );
                     }
@@ -1703,67 +1349,28 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
                       <div
                         key={member.uid}
                         className={`p-1.5 rounded-lg border text-center flex flex-col items-center gap-0.5 ${
-                          member.isLeader
+                          member.isHost
                             ? 'border-amber-400/70 bg-amber-500/10'
-                            : member.ready
-                            ? 'border-emerald-400/70 bg-emerald-500/10'
-                            : 'border-zinc-700 bg-zinc-950'
+                            : 'border-emerald-400/70 bg-emerald-500/10'
                         }`}
                       >
                         <div className="text-[9px] font-black text-white truncate w-full">
-                          {member.isLeader && <Crown className="w-2.5 h-2.5 inline text-amber-300 ml-0.5" />}
-                          {member.username}
+                          {member.isHost && <Crown className="w-2.5 h-2.5 inline text-amber-300 ml-0.5" />}
+                          {member.displayName}
                         </div>
                         <span
                           className={`text-[8px] font-bold ${
-                            member.isLeader
-                              ? 'text-amber-300'
-                              : member.ready
-                              ? 'text-emerald-300'
-                              : 'text-zinc-400'
+                            member.isHost ? 'text-amber-300' : 'text-emerald-300'
                           }`}
                         >
-                          {member.isLeader ? 'القائد' : member.ready ? 'جاهز' : 'انتظار'}
+                          {member.isHost ? 'القائد' : 'متصل'}
                         </span>
                       </div>
                     );
                   })}
                 </div>
-
-                {!isSquadLeader && (
-                  <button
-                    type="button"
-                    onClick={handleToggleReady}
-                    className={`w-full py-1.5 rounded-lg text-[11px] font-black cursor-pointer border ${
-                      localReady
-                        ? 'bg-emerald-500 text-zinc-950 border-emerald-300'
-                        : 'bg-zinc-950 text-amber-300 border-amber-400/50'
-                    }`}
-                  >
-                    {localReady ? '✓ أنت جاهز (اضغط للإلغاء)' : 'اضغط للاستعداد للقتال'}
-                  </button>
-                )}
               </div>
             )}
-
-            {/* Quick Join another Squad Room */}
-            <div className="flex items-center gap-1">
-              <input
-                type="text"
-                value={joinCodeInput}
-                onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
-                placeholder="أدخل كود فرقة صديق..."
-                maxLength={10}
-                className="flex-1 bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-1 text-[10px] text-white uppercase"
-              />
-              <button
-                type="button"
-                onClick={handleJoinSquadByCode}
-                className="px-2.5 py-1 rounded-lg bg-sky-500 hover:bg-sky-400 text-zinc-950 text-[10px] font-black cursor-pointer"
-              >
-                انضمام
-              </button>
-            </div>
           </div>
         </div>
 
@@ -1771,30 +1378,30 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
         <button
           type="button"
           onClick={launchPlay}
-          disabled={Boolean(useSquadRoom && squadRoom && !isSquadLeader)}
+          disabled={Boolean(harbRoom && !isSquadLeader)}
           className={`w-full py-4 rounded-2xl font-black text-lg flex items-center justify-center gap-2 transition-transform ${
-            useSquadRoom && squadRoom && !isSquadLeader
+            harbRoom && !isSquadLeader
               ? 'bg-zinc-800 text-amber-300 border border-amber-400/40 cursor-not-allowed'
               : 'bg-gradient-to-l from-yellow-300 via-amber-400 to-orange-500 hover:brightness-110 text-zinc-950 shadow-[0_0_28px_rgba(251,191,36,0.45)] cursor-pointer active:scale-95'
           }`}
         >
           <Play className="w-6 h-6 fill-current" />
           <span>
-            {useSquadRoom && squadRoom && !isSquadLeader
-              ? `بانتظار القائد @${squadRoom.members.find((m) => m.isLeader)?.username ?? ''}`
-              : useSquadRoom && squadRoom && squadRoom.members.length > 1
-              ? `العب الآن (${squadRoom.members.length}/4)`
+            {harbRoom && !isSquadLeader
+              ? `بانتظار القائد @${harbRoom.participants.find((m) => m.isHost)?.displayName ?? ''}`
+              : harbRoom && harbRoom.participants.length > 1
+              ? `العب الآن (${harbRoom.participants.length}/4)`
               : 'العب الآن'}
           </span>
         </button>
       </div>
 
       {/* Bottom Center Quick Stats & Drag Hint */}
-      <div className="pointer-events-none fixed bottom-3 left-1/2 -translate-x-1/2 z-10 hidden md:flex items-center gap-4 bg-zinc-950/90 border border-zinc-800 rounded-full px-5 py-2 text-xs font-bold text-zinc-300">
+      <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-10 hidden md:flex items-center gap-4 bg-zinc-950/90 border border-zinc-800 rounded-full px-5 py-2 text-xs font-bold text-zinc-300">
         <span>اسحب لتدوير البطل 360°</span>
-        {squadRoom && squadRoom.members.length > 1 && (
+        {harbRoom && harbRoom.participants.length > 1 && (
           <span className="text-sky-300 flex items-center gap-1">
-            <Users className="w-3.5 h-3.5" /> بالفرقة: {squadRoom.members.length}/4 ({squadRoom.squadCode})
+            <Users className="w-3.5 h-3.5" /> بالفرقة: {harbRoom.participants.length}/4 ({harbRoom.roomCode})
           </span>
         )}
         <span className="text-amber-300 flex items-center gap-1">
@@ -1805,14 +1412,14 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
         </span>
       </div>
 
-      {/* Real Firestore Friends & Squad Modal */}
+      {/* Local SHAASHBOON ID Friends & Nearby Bluetooth Peers Modal */}
       {showFriendsDrawer && (
-        <div className="fixed inset-0 z-40 bg-black/80 flex items-center justify-center p-4">
+        <div className="absolute inset-0 z-40 bg-black/80 flex items-center justify-center p-4">
           <div className="bg-zinc-950 border-2 border-emerald-400/60 rounded-3xl w-full max-w-lg max-h-[86vh] flex flex-col overflow-hidden shadow-2xl">
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-zinc-800">
               <div className="flex items-center gap-2 text-emerald-300 font-black">
                 <UserPlus className="w-5 h-5" />
-                <span>الأصدقاء والفرقة الحقيقية (حتى 4 لاعبين)</span>
+                <span>الأصدقاء والبلوتوث القريب (بدون إنترنت)</span>
               </div>
               <button
                 type="button"
@@ -1869,7 +1476,7 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
               {!isSignedIn && (
                 <div className="bg-sky-500/15 border border-sky-400/50 rounded-2xl p-3 flex items-center justify-between gap-3">
                   <div className="text-xs font-bold text-sky-200">
-                    فعّل جلسة الضيف التلقائية (SHAASHBOON ID) لحفظ أصدقائك الحقيقيين وإرسال الطلبات واللعب معهم!
+                    فعّل جلسة الضيف التلقائية (SHAASHBOON ID) لحفظ أصدقائك محلياً على جهازك!
                   </div>
                   <button
                     type="button"
@@ -1882,13 +1489,13 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
                 </div>
               )}
 
-              {/* Search & Send Friend Request Bar */}
+              {/* Search & Save Local Friend Bar */}
               <div className="flex gap-2">
                 <input
                   type="text"
                   value={friendSearch}
                   onChange={(e) => setFriendSearch(e.target.value)}
-                  placeholder="ابحث باسم مستخدم صديقك لإرسال طلب صداقة..."
+                  placeholder="أضف صديقاً محلياً بالاسم أو معرّف SHA-XXXXXX..."
                   className="flex-1 bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-400"
                 />
                 <button
@@ -1898,7 +1505,7 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
                   className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-black flex items-center gap-1 cursor-pointer shrink-0"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  <span>إرسال طلب</span>
+                  <span>إضافة</span>
                 </button>
               </div>
 
@@ -1908,7 +1515,7 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
                 </div>
               )}
 
-              {/* Tab 1: Real Friends + Online Players */}
+              {/* Tab 1: Friends + Nearby Bluetooth Players */}
               {friendsTab === 'friends' && (
                 <>
                   <div>
@@ -1917,13 +1524,13 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
                     </div>
                     {activeFriends.length === 0 ? (
                       <p className="text-xs text-zinc-500 bg-zinc-900 rounded-xl p-3">
-                        لا يوجد أصدقاء بعد. ابحث باسم مستخدم صديقك بالأعلى لإرسال طلب صداقة حقيقي!
+                        لا يوجد أصدقاء بعد. أضف اسم أو معرّف صديقك بالأعلى أو العب عبر البلوتوث القريب!
                       </p>
                     ) : (
                       <div className="space-y-1.5">
                         {activeFriends.map((fr) => {
-                          const live = onlinePeers.find((u) => u.uid === fr.uid);
-                          const inMySquad = squadRoom?.members.some((m) => m.uid === fr.uid);
+                          const live = nearbyPeers.find((u) => u.uid === fr.uid);
+                          const inMySquad = harbRoom?.participants.some((m) => m.uid === fr.uid);
                           return (
                             <div
                               key={fr.uid}
@@ -1947,7 +1554,7 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
                                   <div className="text-[10px] text-zinc-400 truncate">
                                     {live
                                       ? `${live.status} ${live.roomCode ? `(${live.roomCode})` : ''}`
-                                      : 'غير متصل حالياً'}
+                                      : 'مسجل محلياً'}
                                   </div>
                                 </div>
                               </div>
@@ -1955,28 +1562,19 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
                                 <button
                                   type="button"
                                   disabled={inMySquad}
-                                  onClick={() => handleInviteFriendToSquad(fr.uid, fr.username)}
+                                  onClick={() => {
+                                    setUseSquadRoom(true);
+                                    void sharedMultiplayer.hostNearbyRoom('harb');
+                                    setShowFriendsDrawer(false);
+                                  }}
                                   className={`px-2.5 py-1 rounded-lg text-[10px] font-black cursor-pointer ${
                                     inMySquad
                                       ? 'bg-emerald-900/60 text-emerald-300 border border-emerald-500/40'
-                                      : 'bg-emerald-500 hover:bg-emerald-400 text-zinc-950'
+                                      : 'bg-sky-500 hover:bg-sky-400 text-zinc-950'
                                   }`}
                                 >
-                                  {inMySquad ? 'بالفرقة ✓' : 'دعوة للفرقة'}
+                                  {inMySquad ? 'بالفرقة ✓' : 'غرفة قريبة'}
                                 </button>
-                                {live?.roomCode && !inMySquad && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setSquadCode(live.roomCode);
-                                      setUseSquadRoom(true);
-                                      setShowFriendsDrawer(false);
-                                    }}
-                                    className="px-2.5 py-1 rounded-lg bg-sky-500 text-zinc-950 text-[10px] font-black cursor-pointer"
-                                  >
-                                    انضمام
-                                  </button>
-                                )}
                                 <button
                                   type="button"
                                   onClick={() => void handleRemoveFriend(fr.uid)}
@@ -1993,43 +1591,33 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
                     )}
                   </div>
 
-                  {onlinePeers.length > 0 && (
+                  {nearbyPeers.length > 0 && (
                     <div>
                       <div className="text-xs font-black text-sky-300 mb-2 flex items-center gap-1.5">
-                        <Wifi className="w-3.5 h-3.5" />
-                        <span>لاعبون متصلون الآن في «حرب شعشبون»</span>
+                        <Bluetooth className="w-3.5 h-3.5" />
+                        <span>لاعبون قريبون عبر البلوتوث في «حرب شعشبون»</span>
                       </div>
                       <div className="space-y-1.5">
-                        {onlinePeers.map((op) => {
+                        {nearbyPeers.map((op) => {
                           const alreadyFriend = activeFriends.some((f) => f.uid === op.uid);
-                          const alreadySent = outgoingReqs.some((r) => r.toUid === op.uid);
                           return (
                             <div
                               key={op.uid}
                               className="bg-zinc-900/70 border border-sky-500/30 rounded-xl px-3 py-2 flex items-center justify-between text-xs gap-2"
                             >
                               <div className="min-w-0">
-                                <span className="font-black text-white">@{op.username}</span>
+                                <span className="font-black text-white">@{op.displayName}</span>
                                 <span className="text-[10px] text-sky-300 mr-2">{op.status}</span>
                               </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                {!alreadyFriend && !alreadySent && isSignedIn && !op.uid.startsWith('guest_') && (
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleSendFriendRequest(op.username)}
-                                    className="px-2.5 py-1 rounded-lg bg-emerald-500 text-zinc-950 text-[10px] font-black cursor-pointer"
-                                  >
-                                    + طلب صداقة
-                                  </button>
-                                )}
+                              {!alreadyFriend && isSignedIn && (
                                 <button
                                   type="button"
-                                  onClick={() => handleInviteFriendToSquad(op.uid, op.username)}
-                                  className="px-2.5 py-1 rounded-lg bg-sky-500 text-zinc-950 text-[10px] font-black cursor-pointer"
+                                  onClick={() => void handleSendFriendRequest(op.displayName)}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-500 text-zinc-950 text-[10px] font-black cursor-pointer shrink-0"
                                 >
-                                  دعوة للفرقة
+                                  + حفظ كصديق
                                 </button>
-                              </div>
+                              )}
                             </div>
                           );
                         })}
@@ -2113,21 +1701,25 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
         </div>
       )}
 
-      {/* Dedicated CREATE ROOM Modal (1v1 / 2v2 / 3v3 / 5v5 / 10v10) */}
+      {/* Dedicated CREATE ROOM Modal (1v1 / 2v2 / 3v3 / 5v5 / 10v10 + Nearby Bluetooth) */}
       {showCustomRoomModal && (
         <HarbCustomRoomView
-          ws={lobbyWsRef.current}
           effectiveUid={effectiveUid}
           effectiveName={effectiveName}
           selectedCharacterId={selectedCharacterId}
-          weaponId={fpsProfile.selectedWeaponId}
-          skinHex={fpsProfile.weaponSkinHex}
-          friends={activeFriends}
-          onlinePeers={onlinePeers}
-          currentRoom={customRoom}
-          publicRooms={publicCustomRooms}
-          roomFeedback={customRoomFeedback}
-          onClearFeedback={() => setCustomRoomFeedback(null)}
+          onStartCustomMatch={(opts) => {
+            setShowCustomRoomModal(false);
+            onStartMatch({
+              mode: opts.mode,
+              mapId: opts.mapId,
+              roomCode: opts.roomCode,
+              wmPlayerWeapon: wmWeapon,
+              customDurationSec: opts.customDurationSec,
+              customNoBots: opts.customNoBots,
+              preferredTeam: opts.preferredTeam,
+              isNearbyPlay: opts.isNearbyPlay,
+            });
+          }}
           onClose={() => setShowCustomRoomModal(false)}
         />
       )}

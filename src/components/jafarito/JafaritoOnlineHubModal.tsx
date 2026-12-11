@@ -1,13 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Bluetooth,
   Camera,
   Check,
   Copy,
   ImagePlus,
   Play,
   QrCode,
+  Radio,
   Search,
-  Send,
   UserCheck,
   UserPlus,
   Users,
@@ -25,8 +26,12 @@ import {
   subscribeIncomingFriendRequests,
   subscribeOutgoingFriendRequests,
 } from '../../game/platform/guestClient';
-import { getWsUrl } from '../../game/network/serverUrl';
-import { FpsFriendRequest, JafaritoCoopRoomState, JafaritoDifficulty } from '../../game/types';
+import { isNativeAndroidNearbySupported } from '../../game/multiplayer/nearbyBridge';
+import {
+  SharedMultiplayerSnapshot,
+  sharedMultiplayer,
+} from '../../game/multiplayer/sharedMultiplayer';
+import { FpsFriendRequest, JafaritoDifficulty } from '../../game/types';
 
 interface BarcodeDetectorLike {
   detect: (source: ImageBitmapSource) => Promise<Array<{ rawValue?: string }>>;
@@ -44,6 +49,7 @@ interface JafaritoOnlineHubModalProps {
     roomCode: string;
     difficulty: JafaritoDifficulty;
     isHost: boolean;
+    transport: 'nearby';
   }) => void;
   onClose: () => void;
 }
@@ -83,21 +89,40 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
   const streamRef = useRef<MediaStream | null>(null);
   const scanTimerRef = useRef<number | null>(null);
 
-  // Co-op Room state via /ws/jafarito-arena
-  const wsRef = useRef<WebSocket | null>(null);
-  const [roomCodeInput, setRoomCodeInput] = useState('');
+  // Nearby P2P Co-op Room state (offline Bluetooth / Wi-Fi Direct)
+  const [mpState, setMpState] = useState<SharedMultiplayerSnapshot>(() =>
+    sharedMultiplayer.getSnapshot()
+  );
   const [roomDifficulty, setRoomDifficulty] = useState<JafaritoDifficulty>('medium');
-  const [coopRoom, setCoopRoom] = useState<JafaritoCoopRoomState | null>(null);
-  const coopRoomHostUidRef = useRef<string | null>(null);
-  const [roomError, setRoomError] = useState<string | null>(null);
+  const isAndroidNative = isNativeAndroidNearbySupported();
 
   useEffect(() => {
     if (onlineUsername && !nameInput) setNameInput(onlineUsername);
   }, [onlineUsername, nameInput]);
 
-  // Generate real QR code data URL for SHAASHBOON ID
   useEffect(() => {
-    const codeValue = playerId ? `SHAASHBOON_ADD:${playerId}` : onlineUsername ? `SHAASHBOON_ADD:${onlineUsername}` : '';
+    return sharedMultiplayer.subscribe(setMpState);
+  }, []);
+
+  useEffect(() => {
+    const launch = mpState.lastMatchLaunch;
+    if (!launch || launch.gameId !== 'jafarito') return;
+    sharedMultiplayer.clearLaunch();
+    onLaunchCoopMatch({
+      roomCode: launch.launchRoomCode,
+      difficulty: launch.difficulty,
+      isHost: Boolean(authUser && launch.hostUid === authUser.uid),
+      transport: 'nearby',
+    });
+  }, [authUser, mpState.lastMatchLaunch, onLaunchCoopMatch]);
+
+  // Generate QR code data URL for SHAASHBOON ID
+  useEffect(() => {
+    const codeValue = playerId
+      ? `SHAASHBOON_ADD:${playerId}`
+      : onlineUsername
+        ? `SHAASHBOON_ADD:${onlineUsername}`
+        : '';
     if (!codeValue) {
       setQrDataUrl('');
       return;
@@ -117,7 +142,7 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
     };
   }, [playerId, onlineUsername]);
 
-  // Firestore Friend Subscriptions
+  // Local Friend Subscriptions
   useEffect(() => {
     if (!authUser) return;
     const u1 = subscribeFriendsList(authUser.uid, setFriends);
@@ -129,44 +154,6 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
       u3();
     };
   }, [authUser]);
-
-  // Co-op WebSocket lifecycle
-  useEffect(() => {
-    if (!authUser || !onlineUsername) return;
-    const ws = new WebSocket(getWsUrl('/ws/jafarito-arena'));
-    wsRef.current = ws;
-
-    ws.addEventListener('message', (ev) => {
-      try {
-        const msg = JSON.parse(String(ev.data)) as { type?: string; payload?: Record<string, unknown> };
-        if (msg.type === 'jafarito_room_state' && msg.payload) {
-          const nextRoom = msg.payload as unknown as JafaritoCoopRoomState;
-          coopRoomHostUidRef.current = nextRoom.hostUid;
-          setCoopRoom(nextRoom);
-          setRoomError(null);
-        } else if (msg.type === 'jafarito_room_error' && msg.payload) {
-          setRoomError(String(msg.payload.messageAr ?? 'تعذر الانضمام للغرفة.'));
-        } else if (msg.type === 'jafarito_room_launch' && msg.payload) {
-          const code = String(msg.payload.roomCode ?? '');
-          const diff = (msg.payload.difficulty as JafaritoDifficulty) || 'medium';
-          const isHost = coopRoomHostUidRef.current === authUser.uid;
-          onLaunchCoopMatch({ roomCode: code, difficulty: diff, isHost });
-        }
-      } catch {
-        // Ignore malformed
-      }
-    });
-
-    return () => {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'jafarito_leave', payload: {} }));
-      }
-      ws.close();
-      wsRef.current = null;
-    };
-    // Keep socket scoped to auth session
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authUser, onlineUsername]);
 
   const stopCameraScan = () => {
     if (scanTimerRef.current !== null) {
@@ -196,20 +183,24 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
     setFriendFeedback(null);
     const res = await lookupPlayerByIdOrUsername(q);
     setSearchResult(
-      res
-        ? { uid: res.uid, username: res.displayName, playerId: res.playerId }
-        : null
+      res ? { uid: res.uid, username: res.displayName, playerId: res.playerId } : null
     );
     if (!res) {
-      setFriendFeedback('لم يتم العثور على لاعب بهذا المعرّف (SHA-XXXXXX) أو الاسم.');
+      setFriendFeedback('لم يتم العثور على لاعب بهذا المعرّف (SHA-XXXXXX) أو الاسم في السجل المحلي.');
     }
   };
 
   const startLiveCameraScan = async () => {
     setFriendFeedback(null);
-    const BD = (window as unknown as { BarcodeDetector?: new (o: { formats: string[] }) => BarcodeDetectorLike }).BarcodeDetector;
+    const BD = (
+      window as unknown as {
+        BarcodeDetector?: new (o: { formats: string[] }) => BarcodeDetectorLike;
+      }
+    ).BarcodeDetector;
     if (!BD || !navigator.mediaDevices?.getUserMedia) {
-      setFriendFeedback('الكاميرا المباشرة غير مدعومة في هذا المتصفح — يمكنك رفع صورة QR أو كتابة المعرّف.');
+      setFriendFeedback(
+        'الكاميرا المباشرة غير مدعومة في هذا المتصفح — يمكنك رفع صورة QR أو كتابة المعرّف.'
+      );
       return;
     }
     try {
@@ -246,7 +237,11 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
   const handleUploadQrImage = async (file: File | undefined) => {
     if (!file) return;
     setFriendFeedback(null);
-    const BD = (window as unknown as { BarcodeDetector?: new (o: { formats: string[] }) => BarcodeDetectorLike }).BarcodeDetector;
+    const BD = (
+      window as unknown as {
+        BarcodeDetector?: new (o: { formats: string[] }) => BarcodeDetectorLike;
+      }
+    ).BarcodeDetector;
     if (!BD) {
       setFriendFeedback('قارئ صور QR التلقائي غير مدعوم هنا — انسخ المعرّف وألصقه في البحث.');
       return;
@@ -277,7 +272,7 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
         target,
         playerId ?? undefined
       );
-      setFriendFeedback(`تم إرسال طلب صداقة إلى ${res.toUsername}!`);
+      setFriendFeedback(`تم حفظ طلب الصداقة مع ${res.toUsername}!`);
       setSearchResult(null);
       setSearchQuery('');
     } catch (err) {
@@ -285,49 +280,26 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
     }
   };
 
-  const createCoopRoom = () => {
-    if (!authUser || !onlineUsername || wsRef.current?.readyState !== WebSocket.OPEN) return;
-    wsRef.current.send(
-      JSON.stringify({
-        type: 'jafarito_room_create',
-        payload: {
-          uid: authUser.uid,
-          username: onlineUsername,
-          difficulty: roomDifficulty,
-        },
-      })
-    );
-  };
-
-  const joinCoopRoom = () => {
-    if (!authUser || !onlineUsername || wsRef.current?.readyState !== WebSocket.OPEN) return;
-    const code = roomCodeInput.trim().toUpperCase();
-    if (!code) return;
-    wsRef.current.send(
-      JSON.stringify({
-        type: 'jafarito_room_join',
-        payload: {
-          roomCode: code,
-          uid: authUser.uid,
-          username: onlineUsername,
-        },
-      })
-    );
-  };
-
-  const isHost = Boolean(authUser && coopRoom && coopRoom.hostUid === authUser.uid);
+  const activeNearbyRoom =
+    mpState.currentRoom && mpState.currentRoom.gameId === 'jafarito'
+      ? mpState.currentRoom
+      : null;
+  const isHost = Boolean(authUser && activeNearbyRoom && activeNearbyRoom.hostUid === authUser.uid);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-3 sm:p-5" dir="rtl">
+    <div
+      className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-3 sm:p-5"
+      dir="rtl"
+    >
       <div className="bg-zinc-950 border-2 border-red-800/80 rounded-3xl w-full max-w-2xl max-h-[92vh] overflow-y-auto p-4 sm:p-6 space-y-4 shadow-2xl">
         <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
           <div>
             <h2 className="text-lg sm:text-xl font-black text-white flex items-center gap-2">
-              <Users className="w-5 h-5 text-red-500" />
-              <span>أونلاين السفاح جعفريتو — الهروب الجماعي</span>
+              <Bluetooth className="w-5 h-5 text-emerald-400" />
+              <span>اللعب القريب للسفاح جعفريتو — الهروب الجماعي</span>
             </h2>
             <p className="text-[11px] text-zinc-400 font-bold">
-              أضف أصدقاءك بالاسم أو المعرّف الدائم أو عبر QR للعب معاً في نفس المنزل الملعون
+              العب مع أصدقائك عبر البلوتوث / الأجهزة القريبة (بدون إنترنت) أو شارك كود QR محلياً
             </p>
           </div>
           <button
@@ -343,7 +315,7 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
         {!authUser ? (
           <div className="bg-zinc-900/85 border border-zinc-800 rounded-2xl p-5 text-center space-y-3">
             <p className="text-sm font-bold text-zinc-200">
-              تفعيل جلسة SHAASHBOON ID التلقائية (SHA-XXXXXX) وكود QR واللعب الجماعي بدون تسجيل دخول
+              تفعيل جلسة SHAASHBOON ID التلقائية (SHA-XXXXXX) وكود QR واللعب القريب بدون تسجيل دخول
             </p>
             <button
               type="button"
@@ -357,7 +329,9 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
           </div>
         ) : !onlineUsername ? (
           <div className="bg-zinc-900/85 border border-amber-600/60 rounded-2xl p-4 space-y-3">
-            <div className="text-sm font-black text-amber-300">اختر اسمك الدائم لإنشاء معرّفك الخاص</div>
+            <div className="text-sm font-black text-amber-300">
+              اختر اسمك الدائم لإنشاء معرّفك الخاص
+            </div>
             <div className="flex gap-2">
               <input
                 type="text"
@@ -400,7 +374,11 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
                       }}
                       className="text-[11px] bg-zinc-800 hover:bg-zinc-700 text-zinc-200 px-2 py-0.5 rounded-lg inline-flex items-center gap-1 cursor-pointer"
                     >
-                      {copiedId ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                      {copiedId ? (
+                        <Check className="w-3 h-3 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3 h-3" />
+                      )}
                       <span>{copiedId ? 'نُسخ' : 'نسخ'}</span>
                     </button>
                   )}
@@ -409,7 +387,7 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
 
               <div className="flex gap-1.5">
                 {[
-                  { id: 'coop', label: 'غرفة الهروب' },
+                  { id: 'coop', label: 'غرفة بلوتوث قريبة' },
                   { id: 'friends', label: `الأصدقاء (${friends.length})` },
                   { id: 'qr', label: 'كود QR' },
                 ].map((t) => (
@@ -431,10 +409,19 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
 
             {tab === 'coop' && (
               <div className="space-y-3">
-                {!coopRoom ? (
+                {!isAndroidNative && (
+                  <div className="bg-amber-950/50 border border-amber-500/40 rounded-xl p-3 text-xs font-bold text-amber-200">
+                    البث القريب عبر البلوتوث متاح داخل تطبيق أندرويد المثبّت (APK) بدون إنترنت، بينما يمكنك دائماً اللعب الفردي مباشرة من القائمة.
+                  </div>
+                )}
+
+                {!activeNearbyRoom ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="bg-zinc-900/90 border border-zinc-800 rounded-2xl p-4 space-y-3">
-                      <div className="text-sm font-black text-white">إنشاء غرفة هروب جماعي</div>
+                      <div className="text-sm font-black text-emerald-300 flex items-center gap-1.5">
+                        <Radio className="w-4 h-4" />
+                        <span>إنشاء غرفة هروب قريبة</span>
+                      </div>
                       <select
                         value={roomDifficulty}
                         onChange={(e) => setRoomDifficulty(e.target.value as JafaritoDifficulty)}
@@ -447,58 +434,82 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
                       </select>
                       <button
                         type="button"
-                        onClick={createCoopRoom}
-                        className="w-full py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-xs cursor-pointer"
+                        onClick={() => {
+                          sharedMultiplayer.setNearbyGame('jafarito', 'coop', roomDifficulty);
+                          void sharedMultiplayer.hostNearbyRoom('jafarito');
+                        }}
+                        className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs cursor-pointer"
                       >
-                        إنشاء غرفة جديدة
+                        بث غرفة بلوتوث قريبة
                       </button>
                     </div>
 
                     <div className="bg-zinc-900/90 border border-zinc-800 rounded-2xl p-4 space-y-3">
-                      <div className="text-sm font-black text-white">انضمام بكود الغرفة</div>
-                      <input
-                        type="text"
-                        value={roomCodeInput}
-                        onChange={(e) => setRoomCodeInput(e.target.value.toUpperCase())}
-                        placeholder="مثال: JAF4821"
-                        className="w-full bg-black border border-zinc-700 rounded-xl px-3 py-2 text-xs font-mono text-white"
-                      />
-                      <button
-                        type="button"
-                        onClick={joinCoopRoom}
-                        className="w-full py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-600 text-white font-black text-xs cursor-pointer"
-                      >
-                        انضمام الآن
-                      </button>
+                      <div className="flex items-center justify-between">
+                        <div className="text-sm font-black text-white">بحث عن أجهزة قريبة</div>
+                        <button
+                          type="button"
+                          onClick={() => void sharedMultiplayer.discoverNearbyRooms()}
+                          className="px-3 py-1 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-black text-xs cursor-pointer"
+                        >
+                          بحث الآن
+                        </button>
+                      </div>
+                      {mpState.nearbyDiscoveredRooms.length === 0 ? (
+                        <div className="text-xs text-zinc-400 bg-black/70 border border-zinc-800 rounded-xl p-3 text-center">
+                          اضغط «بحث الآن» لاكتشاف غرفة جعفريتو قريبة عبر البلوتوث.
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {mpState.nearbyDiscoveredRooms.map((r) => (
+                            <div
+                              key={r.endpointId}
+                              className="bg-black border border-emerald-500/40 rounded-xl px-3 py-2 flex items-center justify-between text-xs"
+                            >
+                              <div>
+                                <div className="font-black text-white">{r.hostName}</div>
+                                <div className="text-[10px] text-emerald-300 font-mono">
+                                  {r.roomCode}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => void sharedMultiplayer.joinDiscoveredNearbyRoom(r)}
+                                className="px-3 py-1 rounded-lg bg-emerald-600 text-white font-black cursor-pointer"
+                              >
+                                انضمام
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 ) : (
                   <div className="bg-zinc-900 border border-red-800/70 rounded-2xl p-4 space-y-3">
                     <div className="flex items-center justify-between">
                       <div>
-                        <span className="text-xs text-zinc-400">كود الغرفة: </span>
+                        <span className="text-xs text-zinc-400">كود الغرفة القريبة: </span>
                         <span className="font-mono font-black text-amber-300 text-base">
-                          {coopRoom.roomCode}
+                          {activeNearbyRoom.roomCode}
                         </span>
                       </div>
-                      <span className="text-xs font-black text-red-300">
-                        {coopRoom.members.length}/4 ناجين · {coopRoom.difficulty}
+                      <span className="text-xs font-black text-emerald-300">
+                        {activeNearbyRoom.participants.length}/4 ناجين · {mpState.difficulty}
                       </span>
                     </div>
 
                     <div className="space-y-1.5">
-                      {coopRoom.members.map((m) => (
+                      {activeNearbyRoom.participants.map((m) => (
                         <div
                           key={m.uid}
                           className="flex items-center justify-between bg-black/70 border border-zinc-800 rounded-xl px-3 py-2 text-xs"
                         >
                           <span className="font-black text-white">
-                            {m.username} {m.isHost ? '👑' : ''}
+                            {m.displayName} {m.isHost ? '👑' : ''}
                           </span>
-                          <span
-                            className={`font-black ${m.ready ? 'text-emerald-400' : 'text-amber-400'}`}
-                          >
-                            {m.ready ? 'جاهز' : 'في الانتظار'}
+                          <span className="font-black text-emerald-400">
+                            {m.connectionState === 'connected' ? 'متصل قريباً' : 'في الانتظار'}
                           </span>
                         </div>
                       ))}
@@ -508,43 +519,21 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
                       {isHost ? (
                         <button
                           type="button"
-                          onClick={() =>
-                            wsRef.current?.send(
-                              JSON.stringify({
-                                type: 'jafarito_room_start',
-                                payload: { difficulty: coopRoom.difficulty },
-                              })
-                            )
-                          }
+                          onClick={() => sharedMultiplayer.startMatch()}
                           className="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer"
                         >
                           <Play className="w-4 h-4 fill-white" />
                           <span>بدء الهروب الجماعي الآن</span>
                         </button>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const me = coopRoom.members.find((m) => m.uid === authUser.uid);
-                            wsRef.current?.send(
-                              JSON.stringify({
-                                type: 'jafarito_room_ready',
-                                payload: { ready: !me?.ready },
-                              })
-                            );
-                          }}
-                          className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs cursor-pointer"
-                        >
-                          تبديل حالة الاستعداد
-                        </button>
+                        <div className="flex-1 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-center text-xs font-bold text-amber-300">
+                          بانتظار بدء المضيف...
+                        </div>
                       )}
 
                       <button
                         type="button"
-                        onClick={() => {
-                          wsRef.current?.send(JSON.stringify({ type: 'jafarito_leave', payload: {} }));
-                          setCoopRoom(null);
-                        }}
+                        onClick={() => sharedMultiplayer.leaveRoom()}
                         className="px-4 py-2.5 rounded-xl bg-zinc-800 text-zinc-300 font-black text-xs cursor-pointer"
                       >
                         مغادرة
@@ -553,7 +542,11 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
                   </div>
                 )}
 
-                {roomError && <p className="text-xs font-bold text-rose-400">{roomError}</p>}
+                {(mpState.lastError || mpState.nearbyStatusMsg) && (
+                  <p className="text-xs font-bold text-amber-300">
+                    {mpState.lastError || mpState.nearbyStatusMsg}
+                  </p>
+                )}
               </div>
             )}
 
@@ -588,12 +581,14 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
                     <button
                       type="button"
                       onClick={() =>
-                        void handleSendFriendRequest(searchResult.playerId || searchResult.username)
+                        void handleSendFriendRequest(
+                          searchResult.playerId || searchResult.username
+                        )
                       }
                       className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black flex items-center gap-1 cursor-pointer"
                     >
                       <UserPlus className="w-3.5 h-3.5" />
-                      <span>إرسال طلب</span>
+                      <span>إضافة</span>
                     </button>
                   </div>
                 )}
@@ -617,7 +612,13 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
                           <button
                             type="button"
                             onClick={() =>
-                              void respondFriendRequest(r, true, onlineUsername, 'mc_flame_hood', playerId ?? undefined)
+                              void respondFriendRequest(
+                                r,
+                                true,
+                                onlineUsername,
+                                'mc_flame_hood',
+                                playerId ?? undefined
+                              )
                             }
                             className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-black cursor-pointer"
                           >
@@ -626,7 +627,13 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
                           <button
                             type="button"
                             onClick={() =>
-                              void respondFriendRequest(r, false, onlineUsername, 'mc_flame_hood', playerId ?? undefined)
+                              void respondFriendRequest(
+                                r,
+                                false,
+                                onlineUsername,
+                                'mc_flame_hood',
+                                playerId ?? undefined
+                              )
                             }
                             className="px-2.5 py-1 rounded-lg bg-zinc-800 text-zinc-300 font-black cursor-pointer"
                           >
@@ -660,7 +667,9 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
                 )}
 
                 <div className="space-y-1.5">
-                  <div className="text-xs font-black text-zinc-300">أصدقاؤك ({friends.length}):</div>
+                  <div className="text-xs font-black text-zinc-300">
+                    أصدقاؤك المحليون ({friends.length}):
+                  </div>
                   {friends.length === 0 ? (
                     <div className="text-xs text-zinc-500">لا يوجد أصدقاء مضافون بعد.</div>
                   ) : (
@@ -673,28 +682,14 @@ export const JafaritoOnlineHubModal: React.FC<JafaritoOnlineHubModalProps> = ({
                           <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
                           <span>{f.username}</span>
                         </span>
-                        {coopRoom && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              wsRef.current?.send(
-                                JSON.stringify({
-                                  type: 'jafarito_room_invite',
-                                  payload: {
-                                    toUid: f.uid,
-                                    roomCode: coopRoom.roomCode,
-                                    fromUsername: onlineUsername,
-                                  },
-                                })
-                              );
-                              setFriendFeedback(`تمت دعوة ${f.username} لغرفة ${coopRoom.roomCode}`);
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-red-600 text-white font-black inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Send className="w-3 h-3" />
-                            <span>دعوة</span>
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => setTab('coop')}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-black inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Users className="w-3 h-3" />
+                          <span>غرفة قريبة</span>
+                        </button>
                       </div>
                     ))
                   )}

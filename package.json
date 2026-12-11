@@ -13,6 +13,9 @@
     "android:sync": "npm run build && npx cap sync android",
     "verify:postbuild": "node scripts/verify-post-build.mjs"
   },
+  "engines": {
+    "node": ">=22.5.0"
+  },
   "dependencies": {
     "@capacitor/android": "7",
     "@capacitor/app": "7",

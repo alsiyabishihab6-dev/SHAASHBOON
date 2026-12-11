@@ -104,7 +104,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setErrorMsg(null);
     try {
       await onUpdateProfile(displayName.trim(), fixedPlayerId, avatarId);
-      setFeedback('تم تحديث اسم اللاعب والملف الشخصي ومزامنة جميع الغرف والأصدقاء مع ثبات معرّف اللاعب.');
+      setFeedback('تم تحديث اسم اللاعب والملف الشخصي محلياً في جميع الألعاب مع ثبات معرّف اللاعب.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'تعذر تحديث الملف الشخصي.');
     } finally {

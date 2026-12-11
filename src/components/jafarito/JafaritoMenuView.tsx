@@ -312,9 +312,9 @@ export const JafaritoMenuView: React.FC<JafaritoMenuViewProps> = ({
             >
               <span className="flex items-center gap-2">
                 <Users className="w-4 h-4 text-red-400" />
-                <span>اللعب أونلاين والأصدقاء (ID + QR)</span>
+                <span>اللعب القريب (بلوتوث) والأصدقاء (ID + QR)</span>
               </span>
-              <span className="text-[10px] text-red-300">Co-op</span>
+              <span className="text-[10px] text-emerald-300">Nearby</span>
             </button>
 
             <div className="grid grid-cols-2 gap-2">

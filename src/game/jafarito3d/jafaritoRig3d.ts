@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isConstrainedMobileGpu } from '../systems/webglSupport';
 import { JafaritoAnimName } from '../types';
 
 interface TentacleChain {
@@ -949,26 +950,45 @@ export function createJafaritoRig(): JafaritoRigController {
     eyeTex
   );
 
-  const fleshMat = new THREE.MeshPhysicalMaterial({
-    map: fleshPbr.map,
-    bumpMap: fleshPbr.bumpMap,
-    bumpScale: 0.038,
-    roughnessMap: fleshPbr.roughnessMap,
-    roughness: 0.38,
-    metalness: 0.08,
-    clearcoat: 0.94,
-    clearcoatRoughness: 0.08,
-  });
-  const headMat = new THREE.MeshPhysicalMaterial({
-    map: clayPbr.map,
-    bumpMap: clayPbr.bumpMap,
-    bumpScale: 0.04,
-    roughnessMap: clayPbr.roughnessMap,
-    roughness: 0.82,
-    metalness: 0.03,
-    clearcoat: 0.28,
-    clearcoatRoughness: 0.18,
-  });
+  const constrainedGpu = isConstrainedMobileGpu();
+  const fleshMat = constrainedGpu
+    ? new THREE.MeshStandardMaterial({
+        map: fleshPbr.map,
+        bumpMap: fleshPbr.bumpMap,
+        bumpScale: 0.038,
+        roughnessMap: fleshPbr.roughnessMap,
+        roughness: 0.34,
+        metalness: 0.1,
+      })
+    : new THREE.MeshPhysicalMaterial({
+        map: fleshPbr.map,
+        bumpMap: fleshPbr.bumpMap,
+        bumpScale: 0.038,
+        roughnessMap: fleshPbr.roughnessMap,
+        roughness: 0.38,
+        metalness: 0.08,
+        clearcoat: 0.94,
+        clearcoatRoughness: 0.08,
+      });
+  const headMat = constrainedGpu
+    ? new THREE.MeshStandardMaterial({
+        map: clayPbr.map,
+        bumpMap: clayPbr.bumpMap,
+        bumpScale: 0.04,
+        roughnessMap: clayPbr.roughnessMap,
+        roughness: 0.82,
+        metalness: 0.03,
+      })
+    : new THREE.MeshPhysicalMaterial({
+        map: clayPbr.map,
+        bumpMap: clayPbr.bumpMap,
+        bumpScale: 0.04,
+        roughnessMap: clayPbr.roughnessMap,
+        roughness: 0.82,
+        metalness: 0.03,
+        clearcoat: 0.28,
+        clearcoatRoughness: 0.18,
+      });
   const eyeMat = new THREE.MeshStandardMaterial({
     map: eyeTex,
     emissive: new THREE.Color('#a30e1c'),
@@ -976,40 +996,65 @@ export function createJafaritoRig(): JafaritoRigController {
     roughness: 0.1,
     metalness: 0.05,
   });
-  const corneaMat = new THREE.MeshPhysicalMaterial({
-    color: '#ffffff',
-    transparent: true,
-    opacity: 0.24,
-    roughness: 0.02,
-    metalness: 0,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.02,
-    depthWrite: false,
-  });
+  const corneaMat = constrainedGpu
+    ? new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        transparent: true,
+        opacity: 0.22,
+        roughness: 0.06,
+        metalness: 0,
+        depthWrite: false,
+      })
+    : new THREE.MeshPhysicalMaterial({
+        color: '#ffffff',
+        transparent: true,
+        opacity: 0.24,
+        roughness: 0.02,
+        metalness: 0,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.02,
+        depthWrite: false,
+      });
   const eyelidMat = new THREE.MeshStandardMaterial({
     color: '#340e09',
     bumpMap: clayPbr.bumpMap,
     bumpScale: 0.024,
     roughness: 0.7,
   });
-  const bloodyLipMat = new THREE.MeshPhysicalMaterial({
-    map: fleshPbr.map,
-    color: '#8c080d',
-    bumpMap: fleshPbr.bumpMap,
-    bumpScale: 0.032,
-    roughness: 0.22,
-    metalness: 0.08,
-    clearcoat: 0.96,
-    clearcoatRoughness: 0.07,
-  });
-  const jawClayGoreMat = new THREE.MeshPhysicalMaterial({
-    map: clayPbr.map,
-    bumpMap: clayPbr.bumpMap,
-    bumpScale: 0.032,
-    roughness: 0.68,
-    clearcoat: 0.42,
-    clearcoatRoughness: 0.16,
-  });
+  const bloodyLipMat = constrainedGpu
+    ? new THREE.MeshStandardMaterial({
+        map: fleshPbr.map,
+        color: '#8c080d',
+        bumpMap: fleshPbr.bumpMap,
+        bumpScale: 0.032,
+        roughness: 0.22,
+        metalness: 0.08,
+      })
+    : new THREE.MeshPhysicalMaterial({
+        map: fleshPbr.map,
+        color: '#8c080d',
+        bumpMap: fleshPbr.bumpMap,
+        bumpScale: 0.032,
+        roughness: 0.22,
+        metalness: 0.08,
+        clearcoat: 0.96,
+        clearcoatRoughness: 0.07,
+      });
+  const jawClayGoreMat = constrainedGpu
+    ? new THREE.MeshStandardMaterial({
+        map: clayPbr.map,
+        bumpMap: clayPbr.bumpMap,
+        bumpScale: 0.032,
+        roughness: 0.68,
+      })
+    : new THREE.MeshPhysicalMaterial({
+        map: clayPbr.map,
+        bumpMap: clayPbr.bumpMap,
+        bumpScale: 0.032,
+        roughness: 0.68,
+        clearcoat: 0.42,
+        clearcoatRoughness: 0.16,
+      });
   const toothMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     emissive: new THREE.Color('#220102'),
@@ -1017,12 +1062,17 @@ export function createJafaritoRig(): JafaritoRigController {
     roughness: 0.22,
     metalness: 0.06,
   });
-  const mouthThroatMat = new THREE.MeshPhysicalMaterial({
-    color: '#190103',
-    roughness: 0.28,
-    clearcoat: 0.85,
-    clearcoatRoughness: 0.12,
-  });
+  const mouthThroatMat = constrainedGpu
+    ? new THREE.MeshStandardMaterial({
+        color: '#190103',
+        roughness: 0.28,
+      })
+    : new THREE.MeshPhysicalMaterial({
+        color: '#190103',
+        roughness: 0.28,
+        clearcoat: 0.85,
+        clearcoatRoughness: 0.12,
+      });
   const hairDarkMat = new THREE.MeshStandardMaterial({
     color: '#2b2625',
     roughness: 0.86,

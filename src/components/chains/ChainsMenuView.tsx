@@ -116,7 +116,7 @@ export const ChainsMenuView: React.FC<ChainsMenuViewProps> = ({
             )}
             <span aria-hidden="true" className="text-slate-600">·</span>
             <span className={isSignedIn ? 'text-emerald-400' : 'text-slate-400'}>
-              {isSignedIn ? 'حساب متصل' : 'وضع محلي'}
+              {isSignedIn ? 'حساب محلي محفوظ' : 'وضع محلي'}
             </span>
           </div>
         </div>
@@ -175,7 +175,7 @@ export const ChainsMenuView: React.FC<ChainsMenuViewProps> = ({
       )}
 
       {/* Right-Side Clean Menu Actions Stack (leaving left/center showcase clear!) */}
-      <div className="pointer-events-none fixed bottom-5 right-4 sm:right-6 z-10 w-[calc(100%-2rem)] sm:w-80 space-y-2.5">
+      <div className="pointer-events-none absolute bottom-5 right-4 sm:right-6 z-10 w-[calc(100%-2rem)] sm:w-80 space-y-2.5">
         {/* Progress card */}
         {savedCp > 0 && (
           <div className="pointer-events-auto bg-slate-950/90 border border-amber-500/40 rounded-2xl px-3.5 py-2 flex items-center justify-between text-xs font-bold">
@@ -240,7 +240,7 @@ export const ChainsMenuView: React.FC<ChainsMenuViewProps> = ({
               </span>
             )}
             <span className="text-sky-300 tabular-nums">
-              {onlineFriendsCount > 0 ? `${onlineFriendsCount} متصل` : `${friendsCount} صديق`}
+              {onlineFriendsCount > 0 ? `${onlineFriendsCount} قريب` : `${friendsCount} صديق`}
             </span>
           </span>
         </button>

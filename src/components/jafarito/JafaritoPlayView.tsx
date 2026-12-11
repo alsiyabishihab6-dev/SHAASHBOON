@@ -21,13 +21,11 @@ import { jafaritoAudio, JafaritoSubtitleState } from '../../game/jafarito3d/jafa
 import { JafaritoEngine, JafaritoHudSnapshot } from '../../game/jafarito3d/JafaritoEngine';
 import { JafaritoStoryBeat } from '../../game/jafarito3d/jafaritoStory';
 import { sharedMultiplayer } from '../../game/multiplayer/sharedMultiplayer';
-import { getWsUrl } from '../../game/network/serverUrl';
 import {
   GameSettings,
   GraphicsQuality,
   JafaritoAnimName,
   JafaritoCheckpointData,
-  JafaritoCoopMember,
   JafaritoDifficulty,
 } from '../../game/types';
 import { PsControllerMapperModal } from '../PsControllerMapperModal';
@@ -99,7 +97,6 @@ export const JafaritoPlayView: React.FC<JafaritoPlayViewProps> = ({
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<JafaritoEngine | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
 
   const [hud, setHud] = useState<JafaritoHudSnapshot>(INITIAL_HUD);
   const [paused, setPaused] = useState(false);
@@ -169,8 +166,6 @@ export const JafaritoPlayView: React.FC<JafaritoPlayViewProps> = ({
     const el = mountRef.current;
     if (!el) return;
 
-    let ws: WebSocket | null = null;
-    const useNearby = coopSession?.transport === 'nearby';
     const nearbySurvivors = new Map<
       string,
       {
@@ -187,8 +182,9 @@ export const JafaritoPlayView: React.FC<JafaritoPlayViewProps> = ({
       }
     >();
     let unsubNearby: (() => void) | null = null;
+    const useNearby = Boolean(coopSession);
 
-    if (coopSession && useNearby) {
+    if (coopSession) {
       unsubNearby = sharedMultiplayer.subscribeNearbyPackets((pkt) => {
         if (pkt.gameId !== 'jafarito' || pkt.fromUid === coopSession.uid) return;
         if (pkt.kind === 'player_state' && pkt.data.survivor) {
@@ -221,61 +217,6 @@ export const JafaritoPlayView: React.FC<JafaritoPlayViewProps> = ({
             String(pkt.data.targetId ?? ''),
             pkt.data.value
           );
-        }
-      });
-    } else if (coopSession) {
-      ws = new WebSocket(getWsUrl('/ws/jafarito-arena'));
-      wsRef.current = ws;
-      ws.addEventListener('open', () => {
-        ws?.send(
-          JSON.stringify({
-            type: 'jafarito_room_join',
-            payload: {
-              roomCode: coopSession.roomCode,
-              uid: coopSession.uid,
-              username: coopSession.username,
-            },
-          })
-        );
-      });
-      ws.addEventListener('message', (ev) => {
-        try {
-          const msg = JSON.parse(String(ev.data)) as { type?: string; payload?: Record<string, unknown> };
-          if (msg.type === 'jafarito_room_state' && msg.payload) {
-            const members = (msg.payload.members as JafaritoCoopMember[]) ?? [];
-            engineRef.current?.syncRemoteSurvivors(
-              members as Array<{
-                uid: string;
-                username: string;
-                alive: boolean;
-                escaped: boolean;
-                x?: number;
-                y?: number;
-                z?: number;
-                yaw?: number;
-                flashlightOn?: boolean;
-                hiding?: boolean;
-              }>,
-              coopSession.uid
-            );
-          } else if (msg.type === 'jafarito_monster_state' && msg.payload) {
-            engineRef.current?.applyRemoteMonsterState({
-              x: Number(msg.payload.x ?? 0),
-              y: Number(msg.payload.y ?? 0),
-              z: Number(msg.payload.z ?? 0),
-              yaw: Number(msg.payload.yaw ?? 0),
-              anim: (msg.payload.anim as JafaritoAnimName) || 'walk',
-              state: String(msg.payload.state ?? 'patrol'),
-            });
-          } else if (msg.type === 'jafarito_world_event' && msg.payload) {
-            engineRef.current?.applyRemoteWorldEvent(
-              String(msg.payload.kind ?? ''),
-              String(msg.payload.targetId ?? ''),
-              msg.payload.value
-            );
-          }
-        } catch {
-          // ignore malformed packet
         }
       });
     }
@@ -323,9 +264,6 @@ export const JafaritoPlayView: React.FC<JafaritoPlayViewProps> = ({
           setStoryBeat(null);
           onRecordCapture();
           setOutcome({ kind: 'gameover', messageAr: reasonAr, elapsedSec });
-          if (ws?.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'jafarito_end', payload: { outcome: 'gameover' } }));
-          }
         },
         onVictory: (elapsedSec) => {
           setStoryBeat(null);
@@ -336,9 +274,6 @@ export const JafaritoPlayView: React.FC<JafaritoPlayViewProps> = ({
               'عبرتَ البوابة الحديدية خارج قصر جعفريتو، لكن صوت المذياع المشوّش كشف أن وادي الضباب بأكمله لم يفتح لك طريق العودة بعد...',
             elapsedSec,
           });
-          if (ws?.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'jafarito_end', payload: { outcome: 'victory' } }));
-          }
         },
         onEmitPlayerState: (st) => {
           if (useNearby && coopSession) {
@@ -351,10 +286,6 @@ export const JafaritoPlayView: React.FC<JafaritoPlayViewProps> = ({
                 ...st,
               },
             });
-            return;
-          }
-          if (ws?.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'jafarito_player_state', payload: st }));
           }
         },
         onEmitMonsterState: (st) => {
@@ -363,10 +294,6 @@ export const JafaritoPlayView: React.FC<JafaritoPlayViewProps> = ({
               eventType: 'monster_state',
               ...st,
             });
-            return;
-          }
-          if (ws?.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'jafarito_monster_state', payload: st }));
           }
         },
         onEmitWorldEvent: (kind, targetId, value) => {
@@ -377,12 +304,6 @@ export const JafaritoPlayView: React.FC<JafaritoPlayViewProps> = ({
               targetId,
               value,
             });
-            return;
-          }
-          if (ws?.readyState === WebSocket.OPEN) {
-            ws.send(
-              JSON.stringify({ type: 'jafarito_world_event', payload: { kind, targetId, value } })
-            );
           }
         },
       },
@@ -393,13 +314,6 @@ export const JafaritoPlayView: React.FC<JafaritoPlayViewProps> = ({
       unsubNearby?.();
       engine.dispose();
       engineRef.current = null;
-      if (ws) {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'jafarito_leave', payload: {} }));
-        }
-        ws.close();
-        wsRef.current = null;
-      }
     };
     // Run nonce forces clean rebuild on retry
     // eslint-disable-next-line react-hooks/exhaustive-deps

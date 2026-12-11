@@ -4,7 +4,6 @@ import {
   Coins,
   Crosshair,
   Gamepad2,
-  Globe,
   Grid,
   LayoutGrid,
   Link2,
@@ -12,7 +11,6 @@ import {
   Settings,
   ShoppingBag,
   Skull,
-  Swords,
   Trophy,
   UserCheck,
   Users,
@@ -34,11 +32,10 @@ interface TitleOverlayProps {
   onPlay: () => void;
   onOpenGamesShowcase: () => void;
   onOpenFriends: () => void;
-  onOpenMultiplayer: (tab?: 'online' | 'nearby') => void;
+  onOpenMultiplayer: () => void;
   onOpenProfile: () => void;
   onOpenLevels: () => void;
   onOpenShop: (tab: 'select' | 'shop') => void;
-  onOpenOnline: () => void;
   onOpenHarbShaashboon: () => void;
   onOpenJafarito: () => void;
   onOpenChains: () => void;
@@ -63,7 +60,6 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onOpenProfile,
   onOpenLevels,
   onOpenShop,
-  onOpenOnline,
   onOpenHarbShaashboon,
   onOpenJafarito,
   onOpenChains,
@@ -121,15 +117,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           </button>
 
           <button
-            onClick={() => onOpenMultiplayer('online')}
-            className="flex items-center gap-1.5 bg-sky-950/90 hover:border-sky-400 border-2 border-sky-400/70 text-sky-200 rounded-2xl px-3 py-2 text-xs font-black cursor-pointer transition-transform active:scale-95 shadow-lg"
-          >
-            <Globe className="w-4 h-4 text-sky-400" />
-            <span>أونلاين</span>
-          </button>
-
-          <button
-            onClick={() => onOpenMultiplayer('nearby')}
+            onClick={onOpenMultiplayer}
             className="flex items-center gap-1.5 bg-emerald-950/90 hover:border-emerald-300 border-2 border-emerald-400/70 text-emerald-200 rounded-2xl px-3 py-2 text-xs font-black cursor-pointer transition-transform active:scale-95 shadow-lg"
           >
             <Bluetooth className="w-4 h-4 text-emerald-400" />
@@ -392,14 +380,6 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         >
           <ShoppingBag className="w-4 h-4" />
           <span>المتجر</span>
-        </button>
-
-        <button
-          onClick={onOpenOnline}
-          className="flex items-center gap-1.5 bg-gradient-to-l from-rose-600 to-purple-600 hover:brightness-110 text-white font-black text-xs sm:text-sm px-3.5 py-2.5 rounded-2xl shadow-lg transition-transform active:scale-95 cursor-pointer"
-        >
-          <Swords className="w-4 h-4" />
-          <span>ساحة الزعماء</span>
         </button>
 
         <button

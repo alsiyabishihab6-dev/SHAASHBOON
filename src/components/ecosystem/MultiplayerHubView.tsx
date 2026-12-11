@@ -4,26 +4,18 @@ import {
   CheckCircle2,
   Copy,
   Crown,
-  Globe,
   LogOut,
   MapPin,
   Play,
   Radio,
   RefreshCw,
   Search,
-  Send,
   Settings,
   ShieldAlert,
-  Wifi,
   X,
 } from 'lucide-react';
 import { getCharacterById } from '../../game/characters/characterRegistry';
-import { FriendWithAvatar } from '../../game/platform/guestClient';
 import { isNativeAndroidNearbySupported } from '../../game/multiplayer/nearbyBridge';
-import {
-  getCustomBackendOrigin,
-  getNativeBackendOrigin,
-} from '../../game/network/serverUrl';
 import {
   SharedMultiplayerSnapshot,
   sharedMultiplayer,
@@ -33,10 +25,8 @@ import { CharacterAvatar } from '../CharacterAvatar';
 
 interface MultiplayerHubViewProps {
   myUid: string;
-  initialTab?: 'online' | 'nearby';
   initialGameId?: EcosystemGameId;
   mpState: SharedMultiplayerSnapshot;
-  friends: FriendWithAvatar[];
   onClose: () => void;
 }
 
@@ -49,15 +39,11 @@ const GAME_OPTIONS: Array<{ id: EcosystemGameId; label: string }> = [
 
 export const MultiplayerHubView: React.FC<MultiplayerHubViewProps> = ({
   myUid,
-  initialTab = 'online',
   initialGameId = 'shaashboon',
   mpState,
-  friends,
   onClose,
 }) => {
-  const [tab, setTab] = useState<'online' | 'nearby'>(initialTab);
   const [selectedGame, setSelectedGame] = useState<EcosystemGameId>(initialGameId);
-  const [joinCodeInput, setJoinCodeInput] = useState('');
   const [subMode, setSubMode] = useState<string>(mpState.subMode || 'coop_boss');
   const [jafDifficulty, setJafDifficulty] = useState<JafaritoDifficulty>(
     mpState.difficulty || 'medium'
@@ -65,13 +51,6 @@ export const MultiplayerHubView: React.FC<MultiplayerHubViewProps> = ({
   const [copiedCode, setCopiedCode] = useState(false);
 
   const isAndroidNative = isNativeAndroidNearbySupported();
-  const activeBackendOrigin = getNativeBackendOrigin() ?? '';
-  const [serverUrlInput, setServerUrlInput] = useState<string>(
-    () => getCustomBackendOrigin() || activeBackendOrigin || ''
-  );
-  const [showServerUrlConfig, setShowServerUrlConfig] = useState(
-    () => isAndroidNative && !activeBackendOrigin
-  );
   const activeRoom = mpState.currentRoom;
   const isHost = activeRoom ? activeRoom.hostUid === myUid : false;
 
@@ -90,11 +69,7 @@ export const MultiplayerHubView: React.FC<MultiplayerHubViewProps> = ({
   const handleSelectGame = (g: EcosystemGameId) => {
     setSelectedGame(g);
     if (activeRoom && isHost) {
-      if (activeRoom.transport === 'online') {
-        sharedMultiplayer.setOnlineRoomGame(g, subMode, jafDifficulty);
-      } else {
-        sharedMultiplayer.setNearbyGame(g, subMode, jafDifficulty);
-      }
+      sharedMultiplayer.setNearbyGame(g, subMode, jafDifficulty);
     }
   };
 
@@ -110,13 +85,20 @@ export const MultiplayerHubView: React.FC<MultiplayerHubViewProps> = ({
 
   return (
     <div className="absolute inset-0 bg-slate-950/92 z-40 flex items-center justify-center p-3 sm:p-6">
-      <div className="bg-slate-900 border-2 border-sky-400/60 rounded-3xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+      <div className="bg-slate-900 border-2 border-emerald-400/60 rounded-3xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800">
-          <div>
-            <h2 className="text-lg sm:text-xl font-black text-sky-300">اللعب الجماعي — MULTIPLAYER</h2>
-            <p className="text-xs text-slate-400">
-              اختر اللعب عبر الإنترنت مع الأصدقاء أو اللعب المحلي بدون إنترنت عبر البلوتوث والأجهزة القريبة
-            </p>
+          <div className="flex items-center gap-2.5">
+            <div className="w-10 h-10 rounded-2xl bg-emerald-500/20 border border-emerald-400/50 flex items-center justify-center">
+              <Bluetooth className="w-5 h-5 text-emerald-400" />
+            </div>
+            <div>
+              <h2 className="text-lg sm:text-xl font-black text-emerald-300">
+                اللعب القريب — NEARBY PLAY
+              </h2>
+              <p className="text-xs text-slate-400">
+                لعب جماعي محلي 100% بدون إنترنت عبر البلوتوث والأجهزة القريبة لجميع الألعاب الأربع
+              </p>
+            </div>
           </div>
           <button
             onClick={onClose}
@@ -127,28 +109,6 @@ export const MultiplayerHubView: React.FC<MultiplayerHubViewProps> = ({
         </div>
 
         <div className="p-5 overflow-y-auto space-y-4 game-scroll">
-          {/* Online vs Nearby Tabs */}
-          <div className="grid grid-cols-2 gap-2 bg-slate-950 p-1.5 rounded-2xl border border-slate-800">
-            <button
-              onClick={() => setTab('online')}
-              className={`py-2.5 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 cursor-pointer ${
-                tab === 'online' ? 'bg-sky-500 text-slate-950' : 'text-slate-300'
-              }`}
-            >
-              <Globe className="w-4 h-4" />
-              <span>ONLINE PLAY (عبر الإنترنت)</span>
-            </button>
-            <button
-              onClick={() => setTab('nearby')}
-              className={`py-2.5 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 cursor-pointer ${
-                tab === 'nearby' ? 'bg-emerald-500 text-slate-950' : 'text-slate-300'
-              }`}
-            >
-              <Bluetooth className="w-4 h-4" />
-              <span>NEARBY PLAY (بلوتوث بدون إنترنت)</span>
-            </button>
-          </div>
-
           {mpState.lastError && (
             <div className="bg-rose-950/75 border border-rose-500/60 text-rose-200 rounded-2xl p-3 text-xs font-bold flex items-center justify-between gap-2">
               <span>{mpState.lastError}</span>
@@ -161,13 +121,13 @@ export const MultiplayerHubView: React.FC<MultiplayerHubViewProps> = ({
             </div>
           )}
 
-          {/* Active Room Panel (shared for Online or Nearby) */}
+          {/* Active Nearby Room Panel */}
           {activeRoom && (
             <div className="bg-slate-950/90 border-2 border-amber-400/60 rounded-2xl p-4 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <div className="text-xs font-bold text-slate-400">
-                    {activeRoom.transport === 'online' ? 'غرفة أونلاين نشطة' : 'غرفة قريبة (بلوتوث / Wi-Fi Direct)'}
+                  <div className="text-xs font-bold text-emerald-300">
+                    غرفة قريبة نشطة (بلوتوث / Wi-Fi Direct بدون إنترنت)
                   </div>
                   <div className="flex items-center gap-2 mt-0.5">
                     <span className="font-mono text-xl font-black text-amber-300 tracking-widest">
@@ -234,19 +194,42 @@ export const MultiplayerHubView: React.FC<MultiplayerHubViewProps> = ({
                       key={m}
                       onClick={() => {
                         setSubMode(m);
-                        if (activeRoom.transport === 'online') {
-                          sharedMultiplayer.setOnlineRoomGame('shaashboon', m, jafDifficulty);
-                        } else {
-                          sharedMultiplayer.setNearbyGame('shaashboon', m, jafDifficulty);
-                        }
+                        sharedMultiplayer.setNearbyGame('shaashboon', m, jafDifficulty);
                       }}
                       className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
                         subMode === m
-                          ? 'bg-sky-500 text-slate-950 border-sky-300'
+                          ? 'bg-emerald-500 text-slate-950 border-emerald-300'
                           : 'bg-slate-900 text-slate-300 border-slate-700'
                       }`}
                     >
                       {m === 'coop_boss' ? 'تعاون ضد الزعيم' : m === '1v1' ? 'تحدي 1v1' : 'فرق 2v2'}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {isHost && activeRoom.gameId === 'harb' && (
+                <div className="flex flex-wrap gap-2">
+                  {(['tdm', 'quad_team', 'battle_royale', 'ffa'] as const).map((m) => (
+                    <button
+                      key={m}
+                      onClick={() => {
+                        setSubMode(m);
+                        sharedMultiplayer.setNearbyGame('harb', m, jafDifficulty);
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
+                        subMode === m
+                          ? 'bg-orange-400 text-slate-950 border-orange-300'
+                          : 'bg-slate-900 text-slate-300 border-slate-700'
+                      }`}
+                    >
+                      {m === 'tdm'
+                        ? 'قتال الفرق (TDM)'
+                        : m === 'quad_team'
+                          ? 'فرقة 4v4'
+                          : m === 'battle_royale'
+                            ? 'باتل رويال'
+                            : 'الكل ضد الكل'}
                     </button>
                   ))}
                 </div>
@@ -259,11 +242,7 @@ export const MultiplayerHubView: React.FC<MultiplayerHubViewProps> = ({
                       key={d}
                       onClick={() => {
                         setJafDifficulty(d);
-                        if (activeRoom.transport === 'online') {
-                          sharedMultiplayer.setOnlineRoomGame('jafarito', subMode, d);
-                        } else {
-                          sharedMultiplayer.setNearbyGame('jafarito', subMode, d);
-                        }
+                        sharedMultiplayer.setNearbyGame('jafarito', subMode, d);
                       }}
                       className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
                         jafDifficulty === d
@@ -286,7 +265,7 @@ export const MultiplayerHubView: React.FC<MultiplayerHubViewProps> = ({
               {/* Participants */}
               <div>
                 <div className="text-xs font-bold text-slate-400 mb-2">
-                  اللاعبون في الغرفة ({activeRoom.participants.length}/{activeRoom.maxPlayers})
+                  اللاعبون المتصلون في الغرفة ({activeRoom.participants.length}/{activeRoom.maxPlayers})
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {activeRoom.participants.map((p) => (
@@ -315,194 +294,25 @@ export const MultiplayerHubView: React.FC<MultiplayerHubViewProps> = ({
                             : 'bg-amber-500/20 text-amber-300'
                         }`}
                       >
-                        {p.connectionState === 'connected' ? 'متصل' : 'إعادة اتصال...'}
+                        {p.connectionState === 'connected' ? 'متصل قريباً' : 'في الانتظار...'}
                       </span>
                     </div>
                   ))}
                 </div>
               </div>
-
-              {/* Quick Invite Friends in Online Mode */}
-              {activeRoom.transport === 'online' && friends.length > 0 && (
-                <div className="pt-2 border-t border-slate-800">
-                  <div className="text-xs font-bold text-slate-300 mb-2">دعوة صديق مباشرة لهذه الغرفة:</div>
-                  <div className="flex flex-wrap gap-2">
-                    {friends.map((fr) => (
-                      <button
-                        key={fr.uid}
-                        onClick={() => sharedMultiplayer.inviteFriendOnline(fr.uid)}
-                        className="px-3 py-1.5 rounded-xl bg-sky-600/30 hover:bg-sky-600/50 border border-sky-400/50 text-sky-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Send className="w-3 h-3" />
-                        <span>{fr.username}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
           )}
 
-          {/* ONLINE TAB */}
-          {tab === 'online' && (!activeRoom || activeRoom.transport !== 'online') && (
-            <div className="space-y-4">
-              <div className="bg-slate-950/85 border border-slate-800 rounded-2xl p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-bold">
-                    <Wifi
-                      className={`w-4 h-4 ${
-                        mpState.connectionStatus === 'connected'
-                          ? 'text-emerald-400'
-                          : mpState.connectionStatus === 'disconnected'
-                            ? 'text-rose-400'
-                            : 'text-amber-400'
-                      }`}
-                    />
-                    <span className="text-slate-200">
-                      حالة خادم الأونلاين:{' '}
-                      {mpState.connectionStatus === 'connected'
-                        ? 'متصل جاهز'
-                        : mpState.connectionStatus === 'reconnecting'
-                          ? 'جاري إعادة الاتصال...'
-                          : mpState.connectionStatus === 'connecting'
-                            ? 'جاري الاتصال...'
-                            : 'غير متصل'}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {isAndroidNative && (
-                      <button
-                        onClick={() => setShowServerUrlConfig((v) => !v)}
-                        className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold cursor-pointer"
-                      >
-                        {showServerUrlConfig ? 'إخفاء العنوان' : 'عنوان الخادم'}
-                      </button>
-                    )}
-                    {mpState.connectionStatus !== 'connected' && (
-                      <button
-                        onClick={() => sharedMultiplayer.connectOnline()}
-                        className="px-3 py-1.5 rounded-xl bg-sky-500 text-slate-950 text-xs font-black cursor-pointer"
-                      >
-                        إعادة اتصال
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {mpState.connectionStatus !== 'connected' && mpState.serverDiagnostic?.errorAr && (
-                  <div className="text-[11px] font-bold text-amber-200 bg-amber-950/50 border border-amber-500/40 rounded-xl p-2.5 leading-relaxed">
-                    <div>{mpState.serverDiagnostic.errorAr}</div>
-                    {mpState.serverDiagnostic.origin && (
-                      <div dir="ltr" className="text-[10px] font-mono text-amber-300/90 mt-1">
-                        {mpState.serverDiagnostic.origin}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {isAndroidNative && (showServerUrlConfig || !activeBackendOrigin) && (
-                  <div className="pt-2 border-t border-slate-800 space-y-2">
-                    <div className="text-[11px] font-bold text-slate-300">
-                      عنوان خادم SHAASHBOON العام (HTTPS) للاتصال من APK أندرويد:
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <input
-                        type="url"
-                        dir="ltr"
-                        value={serverUrlInput}
-                        onChange={(e) => setServerUrlInput(e.target.value)}
-                        placeholder="https://your-shaashboon-server.example.com"
-                        className="flex-1 min-w-[200px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sky-200 font-mono text-xs focus:outline-none"
-                      />
-                      <button
-                        onClick={() => void sharedMultiplayer.configureCustomServerUrl(serverUrlInput)}
-                        className="px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs cursor-pointer"
-                      >
-                        حفظ والاتصال
-                      </button>
-                      {getCustomBackendOrigin() && (
-                        <button
-                          onClick={() => {
-                            setServerUrlInput('');
-                            void sharedMultiplayer.configureCustomServerUrl(null);
-                          }}
-                          className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs cursor-pointer"
-                        >
-                          مسح
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="bg-slate-950/85 border border-slate-800 rounded-2xl p-4 space-y-3">
-                  <div className="text-sm font-black text-amber-300">إنشاء غرفة خاصة أو عامة</div>
-                  <div className="grid grid-cols-2 gap-2">
-                    {GAME_OPTIONS.map((g) => (
-                      <button
-                        key={g.id}
-                        onClick={() => setSelectedGame(g.id)}
-                        className={`p-2 rounded-xl text-[11px] font-black border cursor-pointer ${
-                          selectedGame === g.id
-                            ? 'bg-amber-400 text-slate-950 border-amber-300'
-                            : 'bg-slate-900 text-slate-300 border-slate-700'
-                        }`}
-                      >
-                        {g.label}
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    onClick={() =>
-                      sharedMultiplayer.createOnlineRoom(selectedGame, {
-                        isPrivate: true,
-                        maxPlayers: selectedGame === 'harb' ? 8 : 4,
-                        subMode,
-                        difficulty: jafDifficulty,
-                      })
-                    }
-                    className="w-full py-2.5 rounded-xl bg-gradient-to-l from-sky-400 to-cyan-500 hover:brightness-110 text-slate-950 font-black text-sm cursor-pointer"
-                  >
-                    إنشاء غرفة أونلاين جديدة
-                  </button>
-                </div>
-
-                <div className="bg-slate-950/85 border border-slate-800 rounded-2xl p-4 space-y-3">
-                  <div className="text-sm font-black text-emerald-300">الانضمام برمز غرفة</div>
-                  <p className="text-xs text-slate-400">
-                    أدخل رمز الغرفة الذي أرسله لك صديقك (مثال: ECO1234) للانضمام فوراً.
-                  </p>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      dir="ltr"
-                      value={joinCodeInput}
-                      onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
-                      placeholder="ECOXXXX"
-                      className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-amber-300 font-mono font-black text-sm focus:outline-none"
-                    />
-                    <button
-                      onClick={() => sharedMultiplayer.joinOnlineRoom(joinCodeInput)}
-                      className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs cursor-pointer"
-                    >
-                      انضمام
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* NEARBY PLAY TAB */}
-          {tab === 'nearby' && (!activeRoom || activeRoom.transport !== 'nearby') && (
+          {/* NEARBY PLAY SETUP & DISCOVERY */}
+          {!activeRoom && (
             <div className="space-y-4">
               {!isAndroidNative && (
                 <div className="bg-amber-950/60 border border-amber-400/50 rounded-2xl p-4 flex items-start gap-3">
                   <ShieldAlert className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
                   <div className="text-xs text-amber-100 leading-relaxed space-y-1">
-                    <div className="font-black text-amber-300">ملاحظة: متصفح الويب لا يملك صلاحية بلوتوث Nearby Connections</div>
+                    <div className="font-black text-amber-300">
+                      ملاحظة: متصفح الويب لا يملك صلاحية بلوتوث Nearby Connections
+                    </div>
                     <p>
                       نظام اللعب القريب بالبلوتوث وWi-Fi Direct مدمج فعلياً عبر Android Native Google Nearby Connections، ويعمل بدون إنترنت عند تشغيل التطبيق المثبت على هاتف أندرويد (APK).
                     </p>

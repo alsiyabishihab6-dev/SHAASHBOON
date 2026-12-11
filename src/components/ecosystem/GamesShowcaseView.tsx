@@ -1,12 +1,12 @@
 import React from 'react';
-import { Bluetooth, Crosshair, Globe, Link2, Play, Skull, Sparkles, X } from 'lucide-react';
+import { Bluetooth, Crosshair, Link2, Play, Skull, Sparkles, X } from 'lucide-react';
 import { loadChainsSave, loadJafaritoSave } from '../../game/systems/saveSystem';
 import { EcosystemGameId, SaveData } from '../../game/types';
 
 interface GamesShowcaseViewProps {
   save: SaveData;
   onPlaySoloGame: (gameId: EcosystemGameId) => void;
-  onPlayMultiplayerGame: (gameId: EcosystemGameId, preferredTab: 'online' | 'nearby') => void;
+  onPlayMultiplayerGame: (gameId: EcosystemGameId) => void;
   onClose: () => void;
 }
 
@@ -46,7 +46,7 @@ export const GamesShowcaseView: React.FC<GamesShowcaseViewProps> = ({
       title: 'HARB SHAASHBOON',
       subtitle: 'ساحة القتال والتصويب ثلاثية الأبعاد',
       description:
-        'أسلحة متعددة، خرائط ثلاثية الأبعاد عالية الدقة، معارك فرق وأطوار مخصصة مع الأصدقاء أونلاين وبلوتوث.',
+        'أسلحة متعددة، خرائط ثلاثية الأبعاد عالية الدقة، معارك فرق وأطوار مخصصة محلياً ومع الأصدقاء عبر البلوتوث القريب.',
       cover: '/assets/covers/cover_harb.jpg',
       accentClass: 'border-orange-400/70',
       statText: `انتصارات: ${save.fpsProfile?.wins ?? 0} · قتل: ${save.fpsProfile?.kills ?? 0}`,
@@ -124,24 +124,17 @@ export const GamesShowcaseView: React.FC<GamesShowcaseViewProps> = ({
                   <p className="text-xs text-slate-300 leading-relaxed">{c.description}</p>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2 pt-1">
+                <div className="grid grid-cols-2 gap-2 pt-1">
                   <button
                     onClick={() => onPlaySoloGame(c.id)}
-                    className="col-span-1 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs flex items-center justify-center gap-1 cursor-pointer"
+                    className="py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs flex items-center justify-center gap-1 cursor-pointer"
                   >
                     <Play className="w-3.5 h-3.5 fill-slate-950" />
                     <span>العب الآن</span>
                   </button>
                   <button
-                    onClick={() => onPlayMultiplayerGame(c.id, 'online')}
-                    className="col-span-1 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-black text-xs flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    <Globe className="w-3.5 h-3.5" />
-                    <span>أونلاين</span>
-                  </button>
-                  <button
-                    onClick={() => onPlayMultiplayerGame(c.id, 'nearby')}
-                    className="col-span-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs flex items-center justify-center gap-1 cursor-pointer"
+                    onClick={() => onPlayMultiplayerGame(c.id)}
+                    className="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs flex items-center justify-center gap-1 cursor-pointer"
                   >
                     <Bluetooth className="w-3.5 h-3.5" />
                     <span>بلوتوث قريب</span>

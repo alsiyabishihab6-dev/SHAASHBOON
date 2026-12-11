@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isConstrainedMobileGpu } from '../systems/webglSupport';
 import { JafaritoDifficulty } from '../types';
 
 export interface WallColliderBox {
@@ -71,9 +72,10 @@ export interface HouseWaypoint {
 }
 
 interface HouseLampEntry {
-  light: THREE.PointLight;
+  pos: THREE.Vector3;
   bulbMat: THREE.MeshStandardMaterial;
   baseIntensity: number;
+  dist: number;
   isPorch: boolean;
   tintHex: string;
 }
@@ -93,7 +95,13 @@ export interface HauntedHouseWorld {
   frontDoorPos: THREE.Vector3;
   houseInteriorLights: THREE.PointLight[];
   setLightingDifficulty: (difficulty: JafaritoDifficulty, breakerFixed: boolean) => void;
-  updateVisuals: (dt: number, elapsed: number, breakerFixed: boolean, shedCrateOpened: boolean) => void;
+  updateVisuals: (
+    dt: number,
+    elapsed: number,
+    breakerFixed: boolean,
+    shedCrateOpened: boolean,
+    playerPos?: THREE.Vector3
+  ) => void;
   getFloorHeightAt: (x: number, z: number, currentY: number) => number;
   findPathWaypoints: (from: THREE.Vector3, to: THREE.Vector3) => string[];
   dispose: () => void;
@@ -531,16 +539,25 @@ export function buildHauntedHouseWorld(): HauntedHouseWorld {
       metalness: 0.05,
     })
   );
+  const constrainedGpu = isConstrainedMobileGpu();
   const marbleMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      map: marbleTexs.map,
-      bumpMap: marbleTexs.bumpMap,
-      bumpScale: 0.018,
-      roughness: 0.34,
-      metalness: 0.06,
-      clearcoat: 0.42,
-      clearcoatRoughness: 0.16,
-    })
+    constrainedGpu
+      ? new THREE.MeshStandardMaterial({
+          map: marbleTexs.map,
+          bumpMap: marbleTexs.bumpMap,
+          bumpScale: 0.018,
+          roughness: 0.34,
+          metalness: 0.06,
+        })
+      : new THREE.MeshPhysicalMaterial({
+          map: marbleTexs.map,
+          bumpMap: marbleTexs.bumpMap,
+          bumpScale: 0.018,
+          roughness: 0.34,
+          metalness: 0.06,
+          clearcoat: 0.42,
+          clearcoatRoughness: 0.16,
+        })
   );
   const wallMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -608,14 +625,23 @@ export function buildHauntedHouseWorld(): HauntedHouseWorld {
     new THREE.MeshStandardMaterial({ color: '#3b4048', roughness: 0.9, metalness: 0.06 })
   );
   const windowGlassMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: '#7dd3fc',
-      transparent: true,
-      opacity: 0.24,
-      roughness: 0.12,
-      metalness: 0.15,
-      depthWrite: false,
-    })
+    constrainedGpu
+      ? new THREE.MeshStandardMaterial({
+          color: '#7dd3fc',
+          transparent: true,
+          opacity: 0.24,
+          roughness: 0.16,
+          metalness: 0.12,
+          depthWrite: false,
+        })
+      : new THREE.MeshPhysicalMaterial({
+          color: '#7dd3fc',
+          transparent: true,
+          opacity: 0.24,
+          roughness: 0.12,
+          metalness: 0.15,
+          depthWrite: false,
+        })
   );
   const fabricMat = trackMat(
     new THREE.MeshStandardMaterial({ color: '#6b1d21', roughness: 0.88 })
@@ -1302,14 +1328,11 @@ export function buildHauntedHouseWorld(): HauntedHouseWorld {
     fixture.add(bulb);
     group.add(fixture);
 
-    const light = new THREE.PointLight(color, baseIntensity, dist, 1.45);
-    light.position.set(x, ceilingY - 0.55, z);
-    group.add(light);
-    houseInteriorLights.push(light);
     lampEntries.push({
-      light,
+      pos: new THREE.Vector3(x, ceilingY - 0.55, z),
       bulbMat,
       baseIntensity,
+      dist,
       isPorch,
       tintHex: color,
     });
@@ -1335,35 +1358,79 @@ export function buildHauntedHouseWorld(): HauntedHouseWorld {
   addHouseLamp(6.2, -0.15, -5.5, '#cbd5e1', 3.4, 16); // Basement North-East
   addHouseLamp(5.6, -0.15, 5.5, '#fca5a5', 3.2, 16); // Slaughter Room
 
+  // Pool of active Three.js PointLights (stays well within mobile GPU fragment shader limits!)
+  const MAX_ACTIVE_HOUSE_LIGHTS = 4;
+  for (let i = 0; i < MAX_ACTIVE_HOUSE_LIGHTS; i++) {
+    const light = new THREE.PointLight('#ffdfa8', 0, 20, 1.45);
+    group.add(light);
+    houseInteriorLights.push(light);
+  }
+
+  const defaultPlayerAnchor = new THREE.Vector3(0, 0, 9.6);
+  const assignNearestPoolLights = (
+    focusPos: THREE.Vector3,
+    elapsed: number,
+    breakerFixed: boolean
+  ) => {
+    const isImpossible = activeDifficulty === 'impossible';
+    if (isImpossible) {
+      for (const pl of houseInteriorLights) {
+        pl.intensity = 0;
+        pl.visible = false;
+      }
+      return;
+    }
+
+    const mult =
+      activeDifficulty === 'easy' ? 1.32 : activeDifficulty === 'medium' ? 0.96 : 0.65;
+    const breakerBoost = breakerFixed ? 1.2 : 1.0;
+    const flickerAmp = activeDifficulty === 'hard' ? 0.16 : 0.06;
+
+    const ranked = lampEntries
+      .map((entry, idx) => ({
+        entry,
+        idx,
+        dSq:
+          entry.pos.distanceToSquared(focusPos) +
+          Math.abs(entry.pos.y - (focusPos.y + 2.2)) * 22,
+      }))
+      .sort((a, b) => a.dSq - b.dSq);
+
+    for (let i = 0; i < houseInteriorLights.length; i++) {
+      const pl = houseInteriorLights[i];
+      const target = ranked[i];
+      if (!target) {
+        pl.visible = false;
+        pl.intensity = 0;
+        continue;
+      }
+      pl.visible = true;
+      pl.position.copy(target.entry.pos);
+      pl.color.set(target.entry.tintHex);
+      pl.distance = target.entry.dist;
+      pl.intensity =
+        target.entry.baseIntensity * mult * breakerBoost +
+        Math.sin(elapsed * (2.6 + target.idx * 1.3)) * flickerAmp;
+    }
+  };
+
   const setLightingDifficulty = (difficulty: JafaritoDifficulty, breakerFixed: boolean) => {
     activeDifficulty = difficulty;
     const isImpossible = difficulty === 'impossible';
-    const mult =
-      difficulty === 'easy'
-        ? 1.32
-        : difficulty === 'medium'
-        ? 0.96
-        : difficulty === 'hard'
-        ? 0.65
-        : 0.0;
-    const breakerBoost = breakerFixed && !isImpossible ? 1.2 : 1.0;
 
     for (const entry of lampEntries) {
       if (isImpossible) {
-        entry.light.intensity = 0;
-        entry.light.visible = false;
         entry.bulbMat.color.set('#18181b');
         entry.bulbMat.emissive.set('#000000');
         entry.bulbMat.emissiveIntensity = 0;
       } else {
-        entry.light.visible = true;
-        entry.light.intensity = entry.baseIntensity * mult * breakerBoost;
         entry.bulbMat.color.set('#fef3c7');
         entry.bulbMat.emissive.set(entry.tintHex);
         entry.bulbMat.emissiveIntensity =
           difficulty === 'easy' ? 1.9 : difficulty === 'medium' ? 1.45 : 0.95;
       }
     }
+    assignNearestPoolLights(defaultPlayerAnchor, 0, breakerFixed);
   };
 
   // --- FULL LOOPING WAYPOINT NAVIGATION GRAPH (3 Floors + Yard + Shed) ---
@@ -1550,7 +1617,8 @@ export function buildHauntedHouseWorld(): HauntedHouseWorld {
     dt: number,
     elapsed: number,
     breakerFixed: boolean,
-    shedCrateOpened: boolean
+    shedCrateOpened: boolean,
+    playerPos?: THREE.Vector3
   ) => {
     for (const d of doors) {
       d.targetAngle = d.isOpen ? Math.PI * 0.52 : 0;
@@ -1579,21 +1647,7 @@ export function buildHauntedHouseWorld(): HauntedHouseWorld {
       lid.position.z = THREE.MathUtils.damp(lid.position.z, shedCrateOpened ? -0.52 : 0, 9, dt);
     }
 
-    if (activeDifficulty === 'impossible') {
-      return;
-    }
-
-    const mult =
-      activeDifficulty === 'easy' ? 1.32 : activeDifficulty === 'medium' ? 0.96 : 0.65;
-    const breakerBoost = breakerFixed ? 1.2 : 1.0;
-    const flickerAmp = activeDifficulty === 'hard' ? 0.16 : 0.06;
-
-    for (let i = 0; i < lampEntries.length; i++) {
-      const entry = lampEntries[i];
-      entry.light.intensity =
-        entry.baseIntensity * mult * breakerBoost +
-        Math.sin(elapsed * (2.6 + i * 1.3)) * flickerAmp;
-    }
+    assignNearestPoolLights(playerPos ?? defaultPlayerAnchor, elapsed, breakerFixed);
   };
 
   const dispose = () => {

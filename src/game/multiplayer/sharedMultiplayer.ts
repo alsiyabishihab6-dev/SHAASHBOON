@@ -1,19 +1,11 @@
 import {
-  apiFetch,
-  BackendHealthDiagnostic,
-  checkBackendHealth,
-  getCurrentSessionToken,
-  getWsUrl,
-  setCustomBackendOrigin,
-} from '../network/serverUrl';
-import { ensureShaashboonSession } from '../platform/guestClient';
-import {
   EcosystemGameId,
   JafaritoDifficulty,
   UnifiedGameInvite,
   UnifiedRoomParticipant,
   UnifiedRoomState,
 } from '../types';
+import { addOrUpdateLocalNearbyFriend } from '../platform/guestClient';
 import {
   getNearbyCapabilities,
   getNearbyPlugin,
@@ -37,7 +29,7 @@ export interface OnlineUserPresence {
 }
 
 export interface PlatformMatchLaunchEvent {
-  transport: 'online' | 'nearby';
+  transport: 'nearby';
   roomCode: string;
   launchRoomCode: string;
   gameId: EcosystemGameId;
@@ -63,7 +55,6 @@ export interface NearbyGameStatePacket {
 
 export interface SharedMultiplayerSnapshot {
   connectionStatus: 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
-  serverDiagnostic: BackendHealthDiagnostic | null;
   currentRoom: UnifiedRoomState | null;
   subMode: string;
   difficulty: JafaritoDifficulty;
@@ -111,17 +102,6 @@ class SharedMultiplayerController {
     avatarId: string;
   } | null = null;
   private currentGame: EcosystemGameId | 'hub' = 'hub';
-  private statusText = 'في القائمة الرئيسية';
-
-  private ws: WebSocket | null = null;
-  private connectInFlight: Promise<void> | null = null;
-  private reconnectTimer: number | null = null;
-  private reconnectAttempt = 0;
-  private wsPingTimer: number | null = null;
-  private heartbeatTimer: number | null = null;
-  private presencePollTimer: number | null = null;
-  private intentionalClose = false;
-  private lastAuthTokenUsed: string | null = null;
 
   private nearbyHandles: PluginListenerHandle[] = [];
   private nearbyEndpointToUid = new Map<string, string>();
@@ -131,7 +111,6 @@ class SharedMultiplayerController {
 
   private state: SharedMultiplayerSnapshot = {
     connectionStatus: 'disconnected',
-    serverDiagnostic: null,
     currentRoom: null,
     subMode: 'coop_boss',
     difficulty: 'medium',
@@ -177,9 +156,6 @@ class SharedMultiplayerController {
   getSnapshot(): SharedMultiplayerSnapshot {
     return {
       ...this.state,
-      serverDiagnostic: this.state.serverDiagnostic
-        ? { ...this.state.serverDiagnostic }
-        : null,
       invites: [...this.state.invites],
       onlineUsers: [...this.state.onlineUsers],
       nearbyDiscoveredRooms: [...this.state.nearbyDiscoveredRooms],
@@ -209,51 +185,34 @@ class SharedMultiplayerController {
     displayName: string;
     avatarId: string;
   }): void {
-    const uidChanged = !this.identity || this.identity.uid !== identity.uid;
-    const tokenChanged = getCurrentSessionToken() !== this.lastAuthTokenUsed;
-    const profileChanged =
-      !this.identity ||
-      this.identity.displayName !== identity.displayName ||
-      this.identity.avatarId !== identity.avatarId;
     this.identity = identity;
-    if (uidChanged || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      this.connectOnline();
-    } else if (profileChanged || tokenChanged) {
-      this.lastAuthTokenUsed = getCurrentSessionToken();
-      this.sendOnline('platform_register', {
-        ...this.identity,
-        authToken: this.lastAuthTokenUsed,
-        currentGame: this.currentGame,
-        statusText: this.statusText,
-      });
+    if (this.state.nearbyActive && this.state.currentRoom) {
+      if (this.state.nearbyRole === 'host') {
+        this.syncNearbyRoomFromClients();
+        this.broadcastNearbyRoomState();
+      } else if (this.state.nearbyRole === 'client') {
+        void this.sendNearbyRaw(
+          JSON.stringify({
+            type: 'nearby_hello',
+            payload: {
+              uid: identity.uid,
+              playerId: identity.playerId,
+              displayName: identity.displayName,
+              avatarId: identity.avatarId,
+            },
+          })
+        );
+      }
     }
-    void this.refreshPresenceAndInvites();
     void this.refreshNearbyCapabilities();
   }
 
-  setCurrentGame(game: EcosystemGameId | 'hub', statusText?: string): void {
+  setCurrentGame(game: EcosystemGameId | 'hub', _statusText?: string): void {
     this.currentGame = game;
-    if (statusText) this.statusText = statusText;
-    else {
-      this.statusText =
-        game === 'hub'
-          ? 'في القائمة الرئيسية'
-          : game === 'shaashboon'
-            ? 'يلعب SHAASHBOON'
-            : game === 'harb'
-              ? 'يلعب HARB SHAASHBOON'
-              : game === 'chains'
-                ? 'يلعب سلاسل شعشبون'
-                : 'يلعب JAAFARITO';
-    }
-    if (this.identity) {
-      this.sendOnline('platform_register', {
-        ...this.identity,
-        currentGame: this.currentGame,
-        statusText: this.statusText,
-      });
-      void this.postPresenceHttp();
-    }
+  }
+
+  getCurrentGame(): EcosystemGameId | 'hub' {
+    return this.currentGame;
   }
 
   clearError(): void {
@@ -271,440 +230,9 @@ class SharedMultiplayerController {
     this.emit();
   }
 
-  async configureCustomServerUrl(rawUrl: string | null): Promise<{
-    ok: boolean;
-    errorAr?: string;
-  }> {
-    const res = setCustomBackendOrigin(rawUrl);
-    if (!res.ok) {
-      this.state.lastError = res.errorAr ?? 'رابط الخادم غير صالح.';
-      this.emit();
-      return { ok: false, errorAr: res.errorAr };
-    }
-    this.reconnectAttempt = 0;
-    if (this.reconnectTimer !== null) {
-      window.clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-    if (this.ws) {
-      this.intentionalClose = true;
-      try {
-        this.ws.close();
-      } catch {
-        // ignore
-      }
-      this.ws = null;
-      this.intentionalClose = false;
-    }
-    this.state.lastError = null;
-    this.emit();
-    await this.connectOnlineInternal();
-    return {
-      ok: this.state.connectionStatus === 'connected',
-      errorAr: this.state.lastError ?? undefined,
-    };
-  }
-
-  // --- ONLINE MULTIPLAYER ---
-  connectOnline(): void {
-    void this.connectOnlineInternal();
-  }
-
-  private scheduleReconnect(): void {
-    if (this.intentionalClose || !this.identity) return;
-    if (this.state.serverDiagnostic?.missingOrigin || this.state.serverDiagnostic?.authWalled) {
-      return;
-    }
-    if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
-    const delayMs = Math.min(15_000, 2200 * Math.pow(1.6, Math.min(this.reconnectAttempt, 4)));
-    this.reconnectAttempt += 1;
-    this.reconnectTimer = window.setTimeout(() => {
-      this.reconnectTimer = null;
-      void this.connectOnlineInternal();
-    }, delayMs);
-  }
-
-  private async connectOnlineInternal(): Promise<void> {
-    if (!this.identity) return;
-    if (
-      this.ws &&
-      (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)
-    ) {
-      return;
-    }
-    if (this.connectInFlight) return this.connectInFlight;
-
-    this.connectInFlight = (async () => {
-      this.intentionalClose = false;
-      this.state.connectionStatus =
-        this.state.connectionStatus === 'disconnected' ? 'connecting' : 'reconnecting';
-      this.emit();
-
-      // Verify backend health before attempting WebSocket handshake
-      const diag = await checkBackendHealth(6500);
-      this.state.serverDiagnostic = diag;
-      if (!diag.reachable) {
-        this.state.connectionStatus =
-          diag.missingOrigin || diag.authWalled ? 'disconnected' : 'reconnecting';
-        this.state.lastError =
-          diag.errorAr ?? 'تعذر الوصول إلى خادم اللعب الجماعي.';
-        this.emit();
-        if (!diag.missingOrigin && !diag.authWalled) {
-          this.scheduleReconnect();
-        }
-        return;
-      }
-
-      // Ensure authenticated guest token BEFORE opening authenticated WebSocket
-      if (!getCurrentSessionToken()) {
-        try {
-          const guest = await ensureShaashboonSession(
-            this.identity?.displayName,
-            this.identity?.avatarId
-          );
-          this.identity = {
-            uid: guest.uid,
-            playerId: guest.playerId,
-            displayName: guest.displayName,
-            avatarId: guest.avatarId,
-          };
-        } catch (err) {
-          this.state.connectionStatus = 'reconnecting';
-          this.state.lastError =
-            err instanceof Error ? err.message : 'تعذر تفعيل جلسة الضيف للاتصال بالخادم.';
-          this.emit();
-          this.scheduleReconnect();
-          return;
-        }
-      }
-
-      try {
-        const wsUrl = getWsUrl('/ws/ecosystem');
-        const ws = new WebSocket(wsUrl);
-        this.ws = ws;
-
-        ws.onopen = () => {
-          if (this.ws !== ws) return;
-          this.reconnectAttempt = 0;
-          this.state.connectionStatus = 'connected';
-          this.state.lastError = null;
-          this.lastAuthTokenUsed = getCurrentSessionToken();
-          if (this.identity) {
-            this.sendOnline('platform_register', {
-              ...this.identity,
-              authToken: this.lastAuthTokenUsed,
-              currentGame: this.currentGame,
-              statusText: this.statusText,
-              reconnectRoomCode:
-                this.state.currentRoom?.transport === 'online'
-                  ? this.state.currentRoom.roomCode
-                  : undefined,
-            });
-          }
-          if (this.wsPingTimer !== null) window.clearInterval(this.wsPingTimer);
-          this.wsPingTimer = window.setInterval(() => {
-            if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-              this.sendOnline('platform_ping', { ts: Date.now() });
-            }
-          }, 25_000);
-          void this.refreshPresenceAndInvites();
-          this.emit();
-        };
-
-        ws.onmessage = (ev) => {
-          try {
-            const msg = JSON.parse(String(ev.data)) as {
-              type?: string;
-              payload?: Record<string, unknown>;
-            };
-            this.handleOnlineMessage(msg.type ?? '', msg.payload ?? {});
-          } catch {
-            // Ignore malformed frame
-          }
-        };
-
-        ws.onclose = () => {
-          if (this.ws !== ws) return;
-          this.ws = null;
-          if (this.wsPingTimer !== null) {
-            window.clearInterval(this.wsPingTimer);
-            this.wsPingTimer = null;
-          }
-          this.state.connectionStatus = this.intentionalClose ? 'disconnected' : 'reconnecting';
-          this.emit();
-          if (!this.intentionalClose && this.identity) {
-            this.scheduleReconnect();
-          }
-        };
-
-        ws.onerror = () => {
-          if (this.ws !== ws) return;
-          this.state.connectionStatus = 'reconnecting';
-          this.emit();
-        };
-      } catch (err) {
-        this.state.connectionStatus = 'reconnecting';
-        this.state.lastError =
-          err instanceof Error ? err.message : 'فشل إنشاء اتصال WebSocket بالخادم.';
-        this.emit();
-        this.scheduleReconnect();
-      }
-
-      if (this.heartbeatTimer === null) {
-        this.heartbeatTimer = window.setInterval(() => {
-          if (this.identity && this.state.connectionStatus === 'connected') {
-            void this.postPresenceHttp();
-          }
-        }, 15_000);
-      }
-      if (this.presencePollTimer === null) {
-        this.presencePollTimer = window.setInterval(() => {
-          if (this.identity && this.state.connectionStatus === 'connected') {
-            void this.refreshPresenceAndInvites();
-          }
-        }, 12_000);
-      }
-    })();
-
-    try {
-      await this.connectInFlight;
-    } finally {
-      this.connectInFlight = null;
-    }
-  }
-
-  private async postPresenceHttp(): Promise<void> {
-    if (!this.identity || !getCurrentSessionToken()) return;
-    try {
-      await apiFetch('/api/platform/presence', {
-        method: 'POST',
-        body: JSON.stringify({
-          currentGame: this.currentGame,
-          status: this.statusText,
-          roomCode: this.state.currentRoom?.roomCode ?? '',
-        }),
-      });
-    } catch {
-      // Non-fatal offline tolerance
-    }
-  }
-
-  async refreshPresenceAndInvites(): Promise<void> {
-    if (!this.identity) return;
-    if (this.state.serverDiagnostic && !this.state.serverDiagnostic.reachable) return;
-    try {
-      const [usersRes, invRes] = await Promise.all([
-        apiFetch('/api/platform/online-users'),
-        apiFetch(`/api/platform/invites/${encodeURIComponent(this.identity.uid)}`),
-      ]);
-      if (usersRes.ok) {
-        const uJson = (await usersRes.json()) as { users?: OnlineUserPresence[] };
-        if (Array.isArray(uJson.users)) {
-          this.state.onlineUsers = uJson.users;
-        }
-      }
-      if (invRes.ok) {
-        const iJson = (await invRes.json()) as { invites?: UnifiedGameInvite[] };
-        if (Array.isArray(iJson.invites) && iJson.invites.length > 0) {
-          const existingIds = new Set(this.state.invites.map((i) => i.inviteId));
-          const fresh = iJson.invites.filter((i) => !existingIds.has(i.inviteId));
-          if (fresh.length > 0) {
-            this.state.invites = [...fresh, ...this.state.invites].slice(0, 12);
-          }
-        }
-      }
-      this.emit();
-    } catch {
-      // Network offline or server unreachable
-    }
-  }
-
-  private sendOnline(type: string, payload: Record<string, unknown>): boolean {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(
-        JSON.stringify({
-          type,
-          payload: {
-            ...payload,
-            authToken: payload.authToken ?? getCurrentSessionToken(),
-          },
-        })
-      );
-      return true;
-    }
-    return false;
-  }
-
-  private handleOnlineMessage(type: string, p: Record<string, unknown>): void {
-    if (type === 'platform_pong') {
-      return;
-    }
-
-    if (type === 'platform_room_state') {
-      this.state.currentRoom = {
-        roomCode: String(p.roomCode ?? ''),
-        transport: 'online',
-        gameId: (p.gameId as EcosystemGameId) ?? 'shaashboon',
-        hostUid: String(p.hostUid ?? ''),
-        isPrivate: Boolean(p.isPrivate),
-        maxPlayers: Number(p.maxPlayers ?? 4),
-        status: (p.status as UnifiedRoomState['status']) ?? 'lobby',
-        launchRoomCode: typeof p.launchRoomCode === 'string' ? p.launchRoomCode : null,
-        participants: Array.isArray(p.participants)
-          ? (p.participants as UnifiedRoomParticipant[])
-          : [],
-      };
-      if (typeof p.subMode === 'string') this.state.subMode = p.subMode;
-      if (typeof p.difficulty === 'string') {
-        this.state.difficulty = p.difficulty as JafaritoDifficulty;
-      }
-      this.state.lastError = null;
-      this.emit();
-      return;
-    }
-
-    if (type === 'platform_room_error') {
-      this.state.lastError = String(p.messageAr ?? 'تعذر إتمام الطلب.');
-      this.emit();
-      return;
-    }
-
-    if (type === 'platform_invite') {
-      const inv = p as unknown as UnifiedGameInvite;
-      if (!this.state.invites.some((x) => x.inviteId === inv.inviteId)) {
-        this.state.invites = [inv, ...this.state.invites].slice(0, 12);
-        this.emit();
-      }
-      return;
-    }
-
-    if (type === 'platform_friends_sync') {
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('shaashboon:friends-sync'));
-      }
-      void this.refreshPresenceAndInvites();
-      return;
-    }
-
-    if (type === 'platform_profile_updated') {
-      if (this.identity && typeof p.displayName === 'string') {
-        this.identity = {
-          ...this.identity,
-          displayName: p.displayName,
-          avatarId: typeof p.avatarId === 'string' ? p.avatarId : this.identity.avatarId,
-        };
-      }
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('shaashboon:profile-updated', { detail: p }));
-      }
-      return;
-    }
-
-    if (type === 'platform_match_launch') {
-      this.state.lastMatchLaunch = {
-        transport: 'online',
-        roomCode: String(p.roomCode ?? ''),
-        launchRoomCode: String(p.launchRoomCode ?? ''),
-        gameId: (p.gameId as EcosystemGameId) ?? 'shaashboon',
-        subMode: String(p.subMode ?? 'coop_boss'),
-        difficulty: (p.difficulty as JafaritoDifficulty) ?? 'medium',
-        hostUid: String(p.hostUid ?? ''),
-      };
-      this.emit();
-    }
-  }
-
-  async createOnlineRoom(
-    gameId: EcosystemGameId,
-    options?: { isPrivate?: boolean; maxPlayers?: number; subMode?: string; difficulty?: JafaritoDifficulty }
-  ): Promise<void> {
-    if (!this.identity) return;
-    await this.connectOnlineInternal();
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      if (!this.state.lastError) {
-        this.state.lastError = 'خادم الأونلاين غير متصل حالياً — تعذر إنشاء الغرفة.';
-        this.emit();
-      }
-      return;
-    }
-    this.state.lastError = null;
-    this.sendOnline('platform_create_room', {
-      ...this.identity,
-      gameId,
-      isPrivate: options?.isPrivate ?? true,
-      maxPlayers: options?.maxPlayers ?? 4,
-      subMode: options?.subMode ?? this.state.subMode,
-      difficulty: options?.difficulty ?? this.state.difficulty,
-    });
-  }
-
-  async joinOnlineRoom(roomCode: string): Promise<void> {
-    if (!this.identity) return;
-    const clean = roomCode.trim().toUpperCase();
-    if (!clean) {
-      this.state.lastError = 'أدخل كود الغرفة للانضمام.';
-      this.emit();
-      return;
-    }
-    await this.connectOnlineInternal();
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      if (!this.state.lastError) {
-        this.state.lastError = 'خادم الأونلاين غير متصل حالياً — تعذر الانضمام للغرفة.';
-        this.emit();
-      }
-      return;
-    }
-    this.state.lastError = null;
-    this.sendOnline('platform_join_room', {
-      ...this.identity,
-      roomCode: clean,
-    });
-  }
-
-  setOnlineRoomGame(
-    gameId: EcosystemGameId,
-    subMode?: string,
-    difficulty?: JafaritoDifficulty
-  ): void {
-    this.sendOnline('platform_set_game', { gameId, subMode, difficulty });
-  }
-
-  inviteFriendOnline(toUid: string): void {
-    if (!this.identity) return;
-    const room = this.state.currentRoom;
-    if (!room || room.transport !== 'online') {
-      void this.createOnlineRoom('shaashboon', { isPrivate: true });
-    }
-    window.setTimeout(() => {
-      if (!this.identity || !this.state.currentRoom) return;
-      this.sendOnline('platform_invite', {
-        toUid,
-        roomCode: this.state.currentRoom.roomCode,
-        gameId: this.state.currentRoom.gameId,
-        fromPlayerId: this.identity.playerId,
-        fromDisplayName: this.identity.displayName,
-        fromAvatarId: this.identity.avatarId,
-      });
-    }, room ? 0 : 450);
-  }
-
-  acceptInvite(invite: UnifiedGameInvite): void {
-    this.dismissInvite(invite.inviteId);
-    void this.joinOnlineRoom(invite.roomCode);
-  }
-
   startMatch(): void {
     const room = this.state.currentRoom;
     if (!room || !this.identity || room.hostUid !== this.identity.uid) return;
-    if (room.transport === 'online') {
-      this.sendOnline('platform_start_match', {
-        gameId: room.gameId,
-        subMode: this.state.subMode,
-        difficulty: this.state.difficulty,
-      });
-      return;
-    }
-    // Nearby P2P Host Launch
     const launchRoomCode = `NB_${room.roomCode}`;
     const updated: UnifiedRoomState = {
       ...room,
@@ -722,32 +250,24 @@ class SharedMultiplayerController {
       hostUid: room.hostUid,
     };
     this.state.lastMatchLaunch = launchEv;
-    this.broadcastNearbyEnvelope('nearby_match_launch', launchEv as unknown as Record<string, unknown>);
+    this.broadcastNearbyEnvelope(
+      'nearby_match_launch',
+      launchEv as unknown as Record<string, unknown>
+    );
     this.emit();
   }
 
   endMatch(): void {
     const room = this.state.currentRoom;
     if (!room || !this.identity || room.hostUid !== this.identity.uid) return;
-    if (room.transport === 'online') {
-      this.sendOnline('platform_end_match', {});
-    } else {
-      this.state.currentRoom = { ...room, status: 'lobby', launchRoomCode: null };
-      this.broadcastNearbyRoomState();
-      this.emit();
-    }
+    this.state.currentRoom = { ...room, status: 'lobby', launchRoomCode: null };
+    this.broadcastNearbyRoomState();
+    this.emit();
   }
 
   leaveRoom(): void {
-    const room = this.state.currentRoom;
-    if (!room) return;
-    if (room.transport === 'online') {
-      this.sendOnline('platform_leave_room', {});
-      this.state.currentRoom = null;
-      this.emit();
-    } else {
-      void this.stopNearbySession();
-    }
+    if (!this.state.currentRoom) return;
+    void this.stopNearbySession();
   }
 
   // --- ANDROID NATIVE NEARBY CONNECTIONS (OFFLINE BLUETOOTH / WI-FI DIRECT) ---
@@ -839,6 +359,7 @@ class SharedMultiplayerController {
           this.emit();
           return;
         }
+        this.state.connectionStatus = 'connected';
         this.state.nearbyStatusMsg = 'تم الاتصال بنجاح عبر الأجهزة القريبة!';
         if (this.state.nearbyRole === 'client' && this.identity) {
           void this.sendNearbyRaw(
@@ -871,6 +392,7 @@ class SharedMultiplayerController {
           this.broadcastNearbyRoomState();
         } else if (this.state.nearbyRole === 'client') {
           this.state.nearbyStatusMsg = 'انقطع الاتصال بالمضيف القريب.';
+          this.state.connectionStatus = 'disconnected';
           if (this.state.currentRoom) {
             this.state.currentRoom = {
               ...this.state.currentRoom,
@@ -903,7 +425,6 @@ class SharedMultiplayerController {
   private parseNearbyEndpointName(
     endpointName: string
   ): { roomCode: string; gameId: EcosystemGameId; hostName: string } | null {
-    // Format: SHA|ROOM|GAMEID|HOSTNAME
     const parts = endpointName.split('|');
     if (parts.length >= 4 && parts[0] === 'SHA') {
       const gameRaw = parts[2];
@@ -949,10 +470,22 @@ class SharedMultiplayerController {
       ready: true,
       connectionState: 'connected',
     };
+    const participants = [hostPart, ...Array.from(this.nearbyClients.values())];
     this.state.currentRoom = {
       ...this.state.currentRoom,
-      participants: [hostPart, ...Array.from(this.nearbyClients.values())],
+      participants,
     };
+    this.state.onlineUsers = participants
+      .filter((p) => p.uid !== this.identity?.uid)
+      .map((p) => ({
+        uid: p.uid,
+        playerId: p.playerId,
+        displayName: p.displayName,
+        avatarId: p.avatarId,
+        currentGame: this.state.currentRoom?.gameId ?? 'hub',
+        status: 'متصل بالبلوتوث القريب',
+        roomCode: this.state.currentRoom?.roomCode ?? '',
+      }));
   }
 
   private broadcastNearbyRoomState(): void {
@@ -971,16 +504,20 @@ class SharedMultiplayerController {
   ): void {
     if (type === 'nearby_hello' && this.state.nearbyRole === 'host') {
       const uid = String(p.uid ?? `peer_${endpointId}`);
+      const playerId = String(p.playerId ?? 'SHA-NEARBY');
+      const displayName = String(p.displayName ?? 'لاعب قريب');
+      const avatarId = String(p.avatarId ?? 'mc_flame_hood');
       this.nearbyEndpointToUid.set(endpointId, uid);
       this.nearbyClients.set(uid, {
         uid,
-        playerId: String(p.playerId ?? 'SHA-NEARBY'),
-        displayName: String(p.displayName ?? 'لاعب قريب'),
-        avatarId: String(p.avatarId ?? 'mc_flame_hood'),
+        playerId,
+        displayName,
+        avatarId,
         isHost: false,
         ready: true,
         connectionState: 'connected',
       });
+      addOrUpdateLocalNearbyFriend({ uid, playerId, displayName, avatarId });
       this.syncNearbyRoomFromClients();
       this.broadcastNearbyRoomState();
       this.emit();
@@ -991,6 +528,27 @@ class SharedMultiplayerController {
       const room = p.room as UnifiedRoomState | undefined;
       if (room) {
         this.state.currentRoom = { ...room, transport: 'nearby' };
+        this.state.onlineUsers = (room.participants || [])
+          .filter((part) => part.uid !== this.identity?.uid)
+          .map((part) => ({
+            uid: part.uid,
+            playerId: part.playerId,
+            displayName: part.displayName,
+            avatarId: part.avatarId,
+            currentGame: room.gameId,
+            status: 'متصل بالبلوتوث القريب',
+            roomCode: room.roomCode,
+          }));
+        for (const part of room.participants || []) {
+          if (part.uid !== this.identity?.uid) {
+            addOrUpdateLocalNearbyFriend({
+              uid: part.uid,
+              playerId: part.playerId,
+              displayName: part.displayName,
+              avatarId: part.avatarId,
+            });
+          }
+        }
       }
       if (typeof p.subMode === 'string') this.state.subMode = p.subMode;
       if (typeof p.difficulty === 'string') {
@@ -1060,6 +618,7 @@ class SharedMultiplayerController {
       await plugin.startAdvertising({ endpointName });
       this.state.nearbyActive = true;
       this.state.nearbyRole = 'host';
+      this.state.connectionStatus = 'connected';
       this.state.nearbyStatusMsg = `الغرفة القريبة (${code}) تبث الآن عبر البلوتوث/Wi-Fi Direct بدون إنترنت.`;
       this.state.lastError = null;
       this.state.currentRoom = {
@@ -1125,6 +684,7 @@ class SharedMultiplayerController {
       await plugin.startDiscovery();
       this.state.nearbyActive = true;
       this.state.nearbyRole = 'client';
+      this.state.connectionStatus = 'connecting';
       this.state.nearbyStatusMsg = 'جاري البحث عن أجهزة شعشبون القريبة...';
       this.state.lastError = null;
       await this.refreshNearbyCapabilities();
@@ -1184,7 +744,9 @@ class SharedMultiplayerController {
     this.state.nearbyDiscoveredRooms = [];
     this.state.nearbyActive = false;
     this.state.nearbyRole = 'none';
+    this.state.connectionStatus = 'disconnected';
     this.state.nearbyStatusMsg = '';
+    this.state.onlineUsers = [];
     if (this.state.currentRoom?.transport === 'nearby') {
       this.state.currentRoom = null;
     }

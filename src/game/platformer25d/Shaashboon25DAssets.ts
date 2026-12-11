@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getSharedProceduralPbrMaps } from '../systems/graphicsConfig';
+import { detectSoftwareWebGL } from '../systems/webglSupport';
 import {
   Checkpoint2DDef,
   Coin2DDef,
@@ -25,16 +26,7 @@ export function pxTo3dY(py: number): number {
 }
 
 export function detectSoftwareWebGL25D(): boolean {
-  try {
-    const probe = document.createElement('canvas');
-    const gl = probe.getContext('webgl2') || probe.getContext('webgl');
-    if (!gl) return true;
-    const dbg = gl.getExtension('WEBGL_DEBUG_RENDERER_INFO');
-    const str = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : '';
-    return /SwiftShader|llvmpipe|Software/i.test(str);
-  } catch {
-    return true;
-  }
+  return detectSoftwareWebGL();
 }
 
 export function makeSkyBackdropTexture(skyTop: string, skyBottom: string): THREE.CanvasTexture {

@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { getCharacterById } from '../characters/characterRegistry';
+import {
+  buildSafeRoomEnvironment,
+  createSafeWebGLRenderer,
+  detectSoftwareWebGL,
+  getSafeMountSize,
+  isConstrainedMobileGpu,
+} from '../systems/webglSupport';
 import { GameSettings } from '../types';
 import { buildChainsCharacterRig, ChainsCharacterRig } from './chainsCharacters';
 
@@ -29,10 +36,13 @@ export class ChainsMenuShowcase {
   private worldTime = 0;
   private destroyed = false;
 
+  private resizeObserver: ResizeObserver | null = null;
   private boundResize: () => void;
   private boundPointerDown: (e: PointerEvent) => void;
   private boundPointerMove: (e: PointerEvent) => void;
   private boundPointerUp: () => void;
+  private boundContextLost: (e: Event) => void;
+  private boundContextRestored: () => void;
 
   constructor(
     container: HTMLElement,
@@ -56,6 +66,12 @@ export class ChainsMenuShowcase {
     this.boundPointerUp = () => {
       this.dragging = false;
     };
+    this.boundContextLost = (e) => {
+      e.preventDefault();
+    };
+    this.boundContextRestored = () => {
+      this.handleResize();
+    };
 
     this.initScene(options.settings);
     this.lastMs = performance.now();
@@ -63,27 +79,18 @@ export class ChainsMenuShowcase {
   }
 
   private initScene(settings: GameSettings): void {
-    const w = Math.max(320, this.container.clientWidth || window.innerWidth);
-    const h = Math.max(240, this.container.clientHeight || window.innerHeight);
+    const { width: w, height: h } = getSafeMountSize(this.container);
+    const isSoftware = detectSoftwareWebGL();
+    const isConstrained = isConstrainedMobileGpu();
 
-    const probe = document.createElement('canvas');
-    const gl = probe.getContext('webgl2') || probe.getContext('webgl');
-    let isSoftware = false;
-    if (gl) {
-      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
-      const rStr = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
-      isSoftware = /swiftshader|llvmpipe|software/i.test(rStr);
-    }
-
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftware && (settings.antiAliasing ?? true),
-      powerPreference: 'high-performance',
+    this.renderer = createSafeWebGLRenderer({
+      antialias: !isSoftware && !isConstrained && (settings.antiAliasing ?? true),
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.1;
     this.renderer.setPixelRatio(
-      Math.min(isSoftware ? 1 : 1.75, window.devicePixelRatio || 1)
+      Math.min(isSoftware ? 1 : isConstrained ? 1.25 : 1.75, window.devicePixelRatio || 1)
     );
     this.renderer.setSize(w, h);
     this.renderer.domElement.className = 'w-full h-full block touch-none outline-none cursor-grab active:cursor-grabbing';
@@ -93,12 +100,13 @@ export class ChainsMenuShowcase {
     this.scene.background = new THREE.Color(0x1f1924);
     this.scene.fog = new THREE.FogExp2(0x281e2c, 0.028);
 
-    if (!isSoftware) {
-      this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
-      const roomEnv = new RoomEnvironment();
-      this.envRT = this.pmremGenerator.fromScene(roomEnv, 0.04);
-      this.scene.environment = this.envRT.texture;
-      roomEnv.dispose();
+    if (!isSoftware && !isConstrained) {
+      const builtEnv = buildSafeRoomEnvironment(this.renderer, new RoomEnvironment(), 0.04);
+      if (builtEnv) {
+        this.pmremGenerator = builtEnv.pmrem;
+        this.envRT = builtEnv.envRT;
+        this.scene.environment = builtEnv.envRT.texture;
+      }
     }
 
     this.camera = new THREE.PerspectiveCamera(46, w / h, 0.1, 140);
@@ -202,6 +210,12 @@ export class ChainsMenuShowcase {
     this.scene.add(this.heroRig.root);
 
     window.addEventListener('resize', this.boundResize);
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.handleResize());
+      this.resizeObserver.observe(this.container);
+    }
+    this.renderer.domElement.addEventListener('webglcontextlost', this.boundContextLost);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.boundContextRestored);
     this.renderer.domElement.addEventListener('pointerdown', this.boundPointerDown);
     window.addEventListener('pointermove', this.boundPointerMove);
     window.addEventListener('pointerup', this.boundPointerUp);
@@ -223,8 +237,7 @@ export class ChainsMenuShowcase {
 
   private handleResize(): void {
     if (!this.renderer || !this.camera) return;
-    const w = Math.max(320, this.container.clientWidth || window.innerWidth);
-    const h = Math.max(240, this.container.clientHeight || window.innerHeight);
+    const { width: w, height: h } = getSafeMountSize(this.container);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
@@ -255,6 +268,10 @@ export class ChainsMenuShowcase {
     this.destroyed = true;
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this.boundResize);
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.boundContextLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.boundContextRestored);
     this.renderer.domElement.removeEventListener('pointerdown', this.boundPointerDown);
     window.removeEventListener('pointermove', this.boundPointerMove);
     window.removeEventListener('pointerup', this.boundPointerUp);

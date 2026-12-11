@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getGraphicsPreset } from '../systems/graphicsConfig';
+import { createSafeWebGLRenderer, getSafeMountSize } from '../systems/webglSupport';
 import { GameSettings, OnlineGameMode, OnlineRoomStatePayload, WorldBiome } from '../types';
 import { Menu25DScene } from './Menu25DScene';
 import { OnlineBoss25DScene, OnlineBossSceneCallbacks } from './OnlineBoss25DScene';
@@ -26,6 +27,7 @@ export class Shaashboon25DHost {
 
   private resizeObserver: ResizeObserver | null = null;
   private disposed = false;
+  private suspended = false;
   private rafId = 0;
   private timeoutId = 0;
   private lastFrameMs = performance.now();
@@ -52,13 +54,11 @@ export class Shaashboon25DHost {
   }
 
   private initRenderer(): void {
-    const w = Math.max(320, this.mountEl.clientWidth || window.innerWidth);
-    const h = Math.max(240, this.mountEl.clientHeight || window.innerHeight);
+    const { width: w, height: h } = getSafeMountSize(this.mountEl);
 
     const preset = getGraphicsPreset(this.settings.graphicsQuality, this.isSoftwareGl);
-    this.renderer = new THREE.WebGLRenderer({
+    this.renderer = createSafeWebGLRenderer({
       antialias: preset.antialias && !this.isSoftwareGl,
-      powerPreference: 'high-performance',
     });
     const dprCap = Math.min(window.devicePixelRatio || 1, preset.dprCap);
     this.renderer.setPixelRatio(dprCap * (this.settings.renderScale ?? 1));
@@ -90,8 +90,7 @@ export class Shaashboon25DHost {
 
   private handleResize = (): void => {
     if (this.disposed) return;
-    const w = Math.max(320, this.mountEl.clientWidth || window.innerWidth);
-    const h = Math.max(240, this.mountEl.clientHeight || window.innerHeight);
+    const { width: w, height: h } = getSafeMountSize(this.mountEl);
     this.renderer.setSize(w, h);
     const aspect = w / h;
     this.menuScene?.resize(aspect);
@@ -109,8 +108,7 @@ export class Shaashboon25DHost {
   }
 
   private getAspect(): number {
-    const w = Math.max(320, this.mountEl.clientWidth || window.innerWidth);
-    const h = Math.max(240, this.mountEl.clientHeight || window.innerHeight);
+    const { width: w, height: h } = getSafeMountSize(this.mountEl);
     return w / h;
   }
 
@@ -216,8 +214,23 @@ export class Shaashboon25DHost {
     else if (this.activeMode === 'online') this.onlineScene?.triggerAbility();
   }
 
+  public setSuspended(suspended: boolean): void {
+    if (this.disposed || this.suspended === suspended) return;
+    this.suspended = suspended;
+    if (suspended) {
+      cancelAnimationFrame(this.rafId);
+      clearTimeout(this.timeoutId);
+      this.rafId = 0;
+      this.timeoutId = 0;
+    } else {
+      this.lastFrameMs = performance.now();
+      this.handleResize();
+      this.scheduleNextFrame();
+    }
+  }
+
   private scheduleNextFrame(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.suspended) return;
     if (this.isSoftwareGl) {
       this.afterDraw(() => this.tick());
     } else {
@@ -231,7 +244,7 @@ export class Shaashboon25DHost {
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       if (sync) {
         const poll = () => {
-          if (this.disposed) {
+          if (this.disposed || this.suspended) {
             gl.deleteSync(sync);
             return;
           }
@@ -251,7 +264,7 @@ export class Shaashboon25DHost {
   }
 
   private tick(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.suspended) return;
     const now = performance.now();
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameMs) / 1000));
     this.lastFrameMs = now;

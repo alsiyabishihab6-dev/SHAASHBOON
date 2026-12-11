@@ -23,7 +23,6 @@ import {
 } from 'lucide-react';
 import { CHARACTERS, getCharacterById } from '../game/characters/characterRegistry';
 import { sharedMultiplayer } from '../game/multiplayer/sharedMultiplayer';
-import { getWsUrl } from '../game/network/serverUrl';
 import {
   FpsHudSnapshot,
   FpsMatchResult,
@@ -151,7 +150,6 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<HarbShaashboonEngine | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
 
   const joyRef = useRef<{ active: boolean; pointerId: number; startX: number; startY: number }>({
     active: false,
@@ -167,7 +165,6 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
   });
 
   const [hud, setHud] = useState<FpsHudSnapshot>(INITIAL_HUD);
-  const [wsReconnecting, setWsReconnecting] = useState(false);
   const [showHeroPicker, setShowHeroPicker] = useState(false);
   const [showDanceMenu, setShowDanceMenu] = useState(false);
   const [showWeaponDrawer, setShowWeaponDrawer] = useState(false);
@@ -190,10 +187,6 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
 
     const effectiveUid = authUid || `guest_${selectedCharacterId}_${Math.floor(Math.random() * 999)}`;
     const effectiveName = onlineUsername || getCharacterById(selectedCharacterId).nameAr;
-
-    let unmounted = false;
-    let reconnectTimer = 0;
-    let attempt = 0;
 
     const useNearby = isNearbyPlay || (roomCode.startsWith('NB_') && sharedMultiplayer.getSnapshot().nearbyActive);
     const nearbyPeers = new Map<string, RemoteFpsPlayer>();
@@ -234,11 +227,6 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
               ...st,
             },
           });
-          return;
-        }
-        const sock = wsRef.current;
-        if (sock && sock.readyState === WebSocket.OPEN) {
-          sock.send(JSON.stringify({ type: 'fps_state', payload: st }));
         }
       },
       onHitRemotePlayer: (targetUid, damage, headshot, weaponNameAr) => {
@@ -251,79 +239,10 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
             attackerName: effectiveName,
             weaponNameAr,
           });
-          return;
-        }
-        const sock = wsRef.current;
-        if (sock && sock.readyState === WebSocket.OPEN) {
-          sock.send(
-            JSON.stringify({
-              type: 'fps_hit',
-              payload: { targetUid, damage, headshot, weaponNameAr },
-            })
-          );
         }
       },
     });
     engineRef.current = engine;
-
-    const connectWs = () => {
-      if (unmounted || useNearby) return;
-      const ws = new WebSocket(getWsUrl('/ws/fps-arena'));
-      wsRef.current = ws;
-
-      ws.addEventListener('open', () => {
-        attempt = 0;
-        setWsReconnecting(false);
-        ws.send(
-          JSON.stringify({
-            type: 'join_fps_room',
-            payload: {
-              roomCode,
-              mode,
-              uid: effectiveUid,
-              username: effectiveName,
-              characterId: selectedCharacterId,
-              weaponId: fpsProfile.selectedWeaponId,
-              skinHex: fpsProfile.weaponSkinHex,
-              preferredTeam: preferredTeam ?? (mode === 'quad_team' ? 'blue' : undefined),
-            },
-          })
-        );
-      });
-
-      ws.addEventListener('message', (ev) => {
-        try {
-          const msg = JSON.parse(String(ev.data)) as {
-            type?: string;
-            payload?: {
-              players?: RemoteFpsPlayer[];
-              damage?: number;
-              attackerName?: string;
-              weaponNameAr?: string;
-            };
-          };
-          if (msg.type === 'fps_room_state' && msg.payload?.players) {
-            const others = msg.payload.players.filter((p) => p.uid !== effectiveUid);
-            engine.applyRemotePlayers(others);
-          } else if (msg.type === 'fps_incoming_hit' && msg.payload) {
-            engine.applyIncomingHit(
-              msg.payload.damage ?? 20,
-              msg.payload.attackerName ?? 'لاعب أونلاين',
-              msg.payload.weaponNameAr ?? 'سلاح'
-            );
-          }
-        } catch {
-          // ignore malformed packets
-        }
-      });
-
-      ws.addEventListener('close', () => {
-        if (unmounted) return;
-        setWsReconnecting(true);
-        const delay = Math.min(8000, 1000 * Math.pow(2, attempt++));
-        reconnectTimer = window.setTimeout(connectWs, delay);
-      });
-    };
 
     if (useNearby) {
       unsubNearby = sharedMultiplayer.subscribeNearbyPackets((pkt) => {
@@ -344,22 +263,10 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
           );
         }
       });
-    } else {
-      connectWs();
     }
 
     return () => {
-      unmounted = true;
-      window.clearTimeout(reconnectTimer);
       unsubNearby?.();
-      const sock = wsRef.current;
-      if (sock) {
-        if (sock.readyState === WebSocket.OPEN) {
-          sock.send(JSON.stringify({ type: 'leave_fps_room', payload: {} }));
-        }
-        sock.close();
-      }
-      wsRef.current = null;
       engine.dispose();
       engineRef.current = null;
     };
@@ -470,7 +377,7 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
     const weaponSpec = FPS_WEAPONS[hud.weaponId];
     if (weaponSpec?.category === 'pistol') {
       return (
-        <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center">
+        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
           <div className="relative flex items-center justify-center gap-3">
             <div className="w-1 h-4 bg-zinc-900 border border-white/70 rounded-sm" />
             <div className="w-1.5 h-1.5 rounded-full bg-amber-300 shadow-[0_0_6px_#fbbf24]" />
@@ -482,7 +389,7 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
 
     if (hud.scopeType === 'x4' || hud.scopeType === 'x8') {
       return (
-        <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center">
+        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
           <div className="relative w-64 h-64 sm:w-80 sm:h-80 rounded-full border-4 border-zinc-900 shadow-[0_0_0_2000px_rgba(0,0,0,0.88)] flex items-center justify-center">
             <div className="absolute inset-x-0 h-px bg-zinc-950/90" />
             <div className="absolute inset-y-0 w-px bg-zinc-950/90" />
@@ -502,7 +409,7 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
 
     if (hud.scopeType === 'holo') {
       return (
-        <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center">
+        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
           <div className="relative w-32 h-32 rounded-2xl border-2 border-zinc-900 bg-black/10 flex items-center justify-center">
             <div className="w-10 h-10 rounded-full border-2 border-rose-500/85 flex items-center justify-center">
               <div className="w-1.5 h-1.5 rounded-full bg-rose-500" />
@@ -514,7 +421,7 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
 
     // red_dot: crisp black housing + bright red dot (ZERO green!)
     return (
-      <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center">
+      <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
         <div className="w-12 h-12 rounded-full border-2 border-zinc-900 flex items-center justify-center">
           <div className="w-2 h-2 rounded-full bg-rose-500 shadow-[0_0_6px_#f43f5e]" />
         </div>
@@ -541,7 +448,7 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
       {renderOpticalScope()}
 
       {/* Center Crosshair, Reload Ring & Hitmarker */}
-      <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center">
+      <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
         {hud.isReloading && (
           <div className="relative flex items-center justify-center">
             <svg className="w-16 h-16 -rotate-90" viewBox="0 0 64 64">
@@ -606,17 +513,17 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
 
       {/* Shield Overlay Rim & BR Danger Storm Warning */}
       {hud.shieldActive && (
-        <div className="pointer-events-none fixed inset-0 z-10 border-4 border-sky-400/70" />
+        <div className="pointer-events-none absolute inset-0 z-10 border-4 border-sky-400/70" />
       )}
       {hud.outsideZone && hud.mode === 'battle_royale' && (
-        <div className="pointer-events-none fixed top-20 left-1/2 -translate-x-1/2 z-30 bg-rose-600/92 border border-rose-200 rounded-full px-4 py-1.5 text-xs font-black text-white flex items-center gap-1.5 shadow-xl">
+        <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 z-30 bg-rose-600/92 border border-rose-200 rounded-full px-4 py-1.5 text-xs font-black text-white flex items-center gap-1.5 shadow-xl">
           <AlertTriangle className="w-4 h-4" />
           <span>أنت خارج المنطقة الآمنة! عد إلى الداخل فوراً</span>
         </div>
       )}
 
       {/* Top Tactical Bar */}
-      <div className="pointer-events-none fixed top-2 inset-x-2 z-30 flex items-start justify-between gap-2">
+      <div className="pointer-events-none absolute top-2 inset-x-2 z-30 flex items-start justify-between gap-2">
         {/* Back to Lobby + Settings + Perspective + Kill Feed */}
         <div className="pointer-events-auto flex flex-col gap-1.5">
           <div className="flex items-center gap-1 bg-zinc-950/92 border border-zinc-700 rounded-xl p-1 shadow-lg">
@@ -697,12 +604,6 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
                   </div>
                 </div>
               ))}
-            </div>
-          )}
-
-          {wsReconnecting && (
-            <div className="bg-amber-500/20 border border-amber-400/60 rounded-lg px-2 py-0.5 text-[10px] font-black text-amber-200 w-fit">
-              جاري إعادة الاتصال...
             </div>
           )}
         </div>
@@ -796,7 +697,7 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
           )}
           {hud.realPlayersCount > 1 && (
             <span className="bg-emerald-500 text-zinc-950 px-2 py-0.5 rounded-full text-[10px] font-black">
-              {hud.realPlayersCount} أونلاين
+              {hud.realPlayersCount} قريب (بلوتوث)
             </span>
           )}
         </div>
@@ -816,7 +717,7 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
 
       {/* Dance Emote Strip mid-match */}
       {showDanceMenu && (
-        <div className="pointer-events-auto fixed top-16 left-4 z-40 bg-zinc-950/95 border border-fuchsia-400/60 rounded-2xl p-2 flex flex-wrap gap-1.5 shadow-2xl">
+        <div className="pointer-events-auto absolute top-16 left-4 z-40 bg-zinc-950/95 border border-fuchsia-400/60 rounded-2xl p-2 flex flex-wrap gap-1.5 shadow-2xl">
           {MATCH_DANCES.map((d) => (
             <button
               key={d.id}
@@ -835,7 +736,7 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
 
       {/* Battle Royale Mini-Map Radar (Open World Towns, Highways, Safe Zone, Airplane, Player) */}
       {hud.mode === 'battle_royale' && hud.radar && !hud.matchEnded && (
-        <div className="pointer-events-none fixed top-16 right-3 z-30 bg-zinc-950/92 border-2 border-zinc-700 rounded-2xl p-1.5 shadow-xl hidden sm:block">
+        <div className="pointer-events-none absolute top-16 right-3 z-30 bg-zinc-950/92 border-2 border-zinc-700 rounded-2xl p-1.5 shadow-xl hidden sm:block">
           <div className="relative w-28 h-28 bg-emerald-950/90 rounded-xl overflow-hidden border border-emerald-700/60">
             {/* Cross Highways */}
             <div className="absolute left-1/2 top-0 bottom-0 w-1 -translate-x-1/2 bg-zinc-600/80" />
@@ -889,7 +790,7 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
 
       {/* Battle Royale Airplane / Freefall / Parachute Controls */}
       {hud.mode === 'battle_royale' && hud.brDropPhase !== 'ground' && !hud.matchEnded && (
-        <div className="pointer-events-auto fixed top-24 left-1/2 -translate-x-1/2 z-40 flex flex-col items-center gap-2.5 touch-none">
+        <div className="pointer-events-auto absolute top-24 left-1/2 -translate-x-1/2 z-40 flex flex-col items-center gap-2.5 touch-none">
           <div className="bg-zinc-950/92 border-2 border-amber-400 rounded-2xl px-4 py-2 text-center shadow-2xl">
             <div className="text-xs sm:text-sm font-black text-amber-300">
               {hud.brDropPhase === 'plane'
@@ -943,7 +844,7 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
       )}
 
       {/* Bottom Weapon Bar (Range gives quick cycle + BR Ground Weapon Pickup Prompt!) */}
-      <div className="pointer-events-auto fixed bottom-2 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-1.5 w-[290px] sm:w-[390px]">
+      <div className="pointer-events-auto absolute bottom-2 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-1.5 w-[290px] sm:w-[390px]">
         {hud.nearbyPickup && hud.brDropPhase === 'ground' && (
           <button
             type="button"
@@ -1072,7 +973,7 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
               transform: `scale(${touchLayout.scale})`,
               transformOrigin: isLeftJoystick ? 'bottom left' : 'bottom right',
             }}
-            className={`pointer-events-auto fixed ${
+            className={`pointer-events-auto absolute ${
               isLeftJoystick ? 'left-4' : 'right-4'
             } z-30 flex flex-col items-start gap-3 touch-none`}
           >
@@ -1112,7 +1013,7 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
               transform: `scale(${touchLayout.scale})`,
               transformOrigin: isLeftJoystick ? 'bottom right' : 'bottom left',
             }}
-            className={`pointer-events-auto fixed ${
+            className={`pointer-events-auto absolute ${
               isLeftJoystick ? 'right-4' : 'left-4'
             } z-30 flex items-end gap-2 touch-none`}
           >

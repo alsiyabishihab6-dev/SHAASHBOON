@@ -3,6 +3,13 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { gamepadManager } from '../input/gamepadManager';
 import { getGraphicsPreset } from '../systems/graphicsConfig';
 import {
+  buildSafeRoomEnvironment,
+  createSafeWebGLRenderer,
+  detectSoftwareWebGL,
+  getSafeMountSize,
+  isConstrainedMobileGpu,
+} from '../systems/webglSupport';
+import {
   GameSettings,
   JafaritoAnimName,
   JafaritoCheckpointData,
@@ -258,6 +265,8 @@ export class JafaritoEngine {
   private rafId = 0;
   private lastFrameMs = performance.now();
   private disposed = false;
+  private isSoftwareGl: boolean;
+  private resizeObserver: ResizeObserver | null = null;
 
   constructor(container: HTMLElement, options: JafaritoEngineOptions) {
     this.container = container;
@@ -268,20 +277,20 @@ export class JafaritoEngine {
     this.isCoopHost = options.isCoopHost ?? true;
     this.keypadSecret = options.keypadSecretCode || '4729';
     this.callbacks = options.callbacks;
+    this.isSoftwareGl = detectSoftwareWebGL();
+    const constrainedGpu = isConstrainedMobileGpu();
 
-    const w = Math.max(320, container.clientWidth || window.innerWidth);
-    const h = Math.max(240, container.clientHeight || window.innerHeight);
+    const { width: w, height: h } = getSafeMountSize(container);
 
-    const preset = getGraphicsPreset(this.settings.graphicsQuality, false);
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: preset.antialias,
-      powerPreference: 'high-performance',
+    const preset = getGraphicsPreset(this.settings.graphicsQuality, this.isSoftwareGl);
+    this.renderer = createSafeWebGLRenderer({
+      antialias: !this.isSoftwareGl && !constrainedGpu && preset.antialias,
     });
     const dpr = Math.min(window.devicePixelRatio || 1, preset.dprCap);
     this.renderer.setPixelRatio(dpr * (this.settings.renderScale ?? 1));
     this.renderer.setSize(w, h);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.shadowMap.enabled = preset.shadowEnabled;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && !constrainedGpu && preset.shadowEnabled;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = options.difficulty === 'impossible' ? 0.95 : 1.15;
@@ -304,18 +313,22 @@ export class JafaritoEngine {
         : 0.095;
     this.scene.fog = new THREE.FogExp2(isImpossible ? '#010103' : '#0b090a', fogDensity);
 
-    // Subtle PBR studio reflections for metallic keys, cornea, wet gore & wood polish
-    this.pmremGen = new THREE.PMREMGenerator(this.renderer);
-    this.envRT = this.pmremGen.fromScene(new RoomEnvironment(), 0.04);
-    this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity =
-      options.difficulty === 'easy'
-        ? 0.42
-        : options.difficulty === 'medium'
-        ? 0.3
-        : options.difficulty === 'hard'
-        ? 0.18
-        : 0.02;
+    if (!this.isSoftwareGl && !constrainedGpu) {
+      const builtEnv = buildSafeRoomEnvironment(this.renderer, new RoomEnvironment(), 0.04);
+      if (builtEnv) {
+        this.pmremGen = builtEnv.pmrem;
+        this.envRT = builtEnv.envRT;
+        this.scene.environment = builtEnv.envRT.texture;
+        this.scene.environmentIntensity =
+          options.difficulty === 'easy'
+            ? 0.42
+            : options.difficulty === 'medium'
+            ? 0.3
+            : options.difficulty === 'hard'
+            ? 0.18
+            : 0.02;
+      }
+    }
 
     this.camera = new THREE.PerspectiveCamera(this.settings.fov ?? 72, w / h, 0.08, 88);
     this.scene.add(this.camera);
@@ -387,7 +400,7 @@ export class JafaritoEngine {
     this.flashlightSpot = new THREE.SpotLight('#fff7db', 5.2, 28, Math.PI * 0.22, 0.45, 1.35);
     this.flashlightSpot.position.set(-0.24, -0.18, -0.42);
     this.flashlightSpot.target = this.flashlightTarget;
-    this.flashlightSpot.castShadow = preset.shadowEnabled;
+    this.flashlightSpot.castShadow = !this.isSoftwareGl && !constrainedGpu && preset.shadowEnabled;
     this.flashlightSpot.shadow.mapSize.set(preset.shadowMapSize, preset.shadowMapSize);
     this.flashlightSpot.shadow.bias = -0.0005;
     this.flashlightSpot.shadow.normalBias = 0.02;
@@ -401,6 +414,12 @@ export class JafaritoEngine {
 
     // Spawn house listeners
     window.addEventListener('resize', this.handleResize);
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.handleResize());
+      this.resizeObserver.observe(container);
+    }
+    this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('mousemove', this.handleMouseMove);
@@ -436,10 +455,17 @@ export class JafaritoEngine {
     this.callbacks.onStoryBeat?.(GAMEPLAY_STORY_BEATS[id]);
   }
 
+  private handleContextLost = (e: Event) => {
+    e.preventDefault();
+  };
+
+  private handleContextRestored = () => {
+    this.handleResize();
+  };
+
   private handleResize = () => {
     if (this.disposed) return;
-    const w = Math.max(320, this.container.clientWidth || window.innerWidth);
-    const h = Math.max(240, this.container.clientHeight || window.innerHeight);
+    const { width: w, height: h } = getSafeMountSize(this.container);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
@@ -492,13 +518,14 @@ export class JafaritoEngine {
   public applySettings(settings: GameSettings): void {
     this.settings = settings;
     jafaritoAudio.applySettings(settings);
-    const preset = getGraphicsPreset(settings.graphicsQuality, false);
+    const constrainedGpu = isConstrainedMobileGpu();
+    const preset = getGraphicsPreset(settings.graphicsQuality, this.isSoftwareGl);
     this.camera.fov = settings.fov ?? 72;
     this.camera.updateProjectionMatrix();
     const dpr = Math.min(window.devicePixelRatio || 1, preset.dprCap);
     this.renderer.setPixelRatio(dpr * (settings.renderScale ?? 1));
-    this.renderer.shadowMap.enabled = preset.shadowEnabled;
-    this.flashlightSpot.castShadow = preset.shadowEnabled;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && !constrainedGpu && preset.shadowEnabled;
+    this.flashlightSpot.castShadow = !this.isSoftwareGl && !constrainedGpu && preset.shadowEnabled;
   }
 
   public setPaused(p: boolean): void {
@@ -1512,8 +1539,14 @@ export class JafaritoEngine {
     this.camera.rotation.y = this.smoothYaw;
     this.camera.rotation.x = this.smoothPitch;
 
-    // Update Haunted House + Doors + Pickups
-    this.world.updateVisuals(dt, this.elapsedSec, this.breakerFixed, this.shedCrateOpened);
+    // Update Haunted House + Doors + Pickups + 4-light proximity pool
+    this.world.updateVisuals(
+      dt,
+      this.elapsedSec,
+      this.breakerFixed,
+      this.shedCrateOpened,
+      this.playerPos
+    );
 
     // Update Monster (Authoritative if solo or co-op host; interpolated if guest)
     if (!this.isOnlineCoop || this.isCoopHost) {
@@ -1581,11 +1614,15 @@ export class JafaritoEngine {
   public dispose(): void {
     this.disposed = true;
     window.cancelAnimationFrame(this.rafId);
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('mousemove', this.handleMouseMove);
     this.renderer.domElement.removeEventListener('click', this.handleCanvasClick);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
     if (document.pointerLockElement === this.renderer.domElement) {
       document.exitPointerLock?.();
     }

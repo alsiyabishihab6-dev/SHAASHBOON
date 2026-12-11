@@ -82,7 +82,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
         setPreview(found);
       }
     } catch {
-      setErrMsg('تعذر البحث عن اللاعب، تحقق من اتصالك بالإنترنت.');
+      setErrMsg('تعذر البحث عن اللاعب في السجل المحلي.');
     } finally {
       setSearching(false);
     }
@@ -237,7 +237,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                   const isOnline = Boolean(presence);
                   const currentGameLabel = presence
                     ? GAME_AR_LABELS[presence.currentGame] || presence.status
-                    : 'غير متصل';
+                    : 'محفوظ محلياً';
                   return (
                     <div
                       key={fr.uid}
@@ -270,7 +270,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                           >
                             <Gamepad2 className="w-3.5 h-3.5" />
                             <span>
-                              {isOnline ? `متصل الآن · ${currentGameLabel}` : 'غير متصل حالياً'}
+                              {isOnline ? `متصل بالبلوتوث · ${currentGameLabel}` : 'محفوظ محلياً'}
                             </span>
                           </div>
                         </div>
@@ -279,12 +279,11 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                       <div className="flex items-center gap-2">
                         <button
                           onClick={() => onInviteFriendToPlay(fr.uid)}
-                          disabled={!isOnline && !hasActiveRoom}
-                          className="px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
-                          title={isOnline ? 'إرسال دعوة لعب فورية' : 'إرسال دعوة للانضمام للغرفة'}
+                          className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center gap-1.5 cursor-pointer"
+                          title={hasActiveRoom ? 'الانتقال لغرفة البلوتوث القريبة' : 'فتح اللعب القريب عبر البلوتوث'}
                         >
                           <Send className="w-3.5 h-3.5" />
-                          <span>دعوة للعب</span>
+                          <span>لعب قريب</span>
                         </button>
                         <button
                           onClick={() => void onRemoveFriend(fr.uid)}

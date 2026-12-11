@@ -1,23 +1,16 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { getGraphicsPreset } from '../systems/graphicsConfig';
+import {
+  buildSafeRoomEnvironment,
+  createSafeWebGLRenderer,
+  detectSoftwareWebGL,
+  getSafeMountSize,
+  isConstrainedMobileGpu,
+} from '../systems/webglSupport';
 import { GameSettings } from '../types';
 import { jafaritoAudio } from './jafaritoAudio';
 import { createJafaritoRig, JafaritoRigController } from './jafaritoRig3d';
-
-function detectSoftwareWebGL(): boolean {
-  try {
-    const c = document.createElement('canvas');
-    const gl = c.getContext('webgl2') || c.getContext('webgl');
-    if (!gl) return true;
-    const ext = gl.getExtension('WEBGL_debug_renderer_info');
-    const rendererStr = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(rendererStr);
-  } catch {
-    return true;
-  }
-}
 
 function createMenuBloodFloorTextures(): {
   map: THREE.CanvasTexture;
@@ -133,6 +126,7 @@ export class JafaritoMenuScene {
   private disposed = false;
   private rafId = 0;
   private timeoutId = 0;
+  private resizeObserver: ResizeObserver | null = null;
   private startMs = performance.now();
   private lastMs = performance.now();
   private disposableGeoms: THREE.BufferGeometry[] = [];
@@ -143,14 +137,13 @@ export class JafaritoMenuScene {
     this.container = container;
     this.onLightningFlash = options?.onLightningFlash;
     this.isSoftwareGl = detectSoftwareWebGL();
+    const constrainedGpu = isConstrainedMobileGpu();
 
-    const w = Math.max(320, container.clientWidth || window.innerWidth);
-    const h = Math.max(240, container.clientHeight || window.innerHeight);
+    const { width: w, height: h } = getSafeMountSize(container);
 
     const preset = getGraphicsPreset(settings.graphicsQuality, this.isSoftwareGl);
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl && preset.antialias,
-      powerPreference: 'high-performance',
+    this.renderer = createSafeWebGLRenderer({
+      antialias: !this.isSoftwareGl && !constrainedGpu && preset.antialias,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -158,7 +151,7 @@ export class JafaritoMenuScene {
     const baseDpr = Math.min(window.devicePixelRatio || 1, preset.dprCap);
     this.renderer.setPixelRatio(baseDpr * (settings.renderScale ?? 1));
     this.renderer.setSize(w, h);
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl && preset.shadowEnabled;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && !constrainedGpu && preset.shadowEnabled;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
@@ -170,18 +163,22 @@ export class JafaritoMenuScene {
     this.scene.background = new THREE.Color('#040204');
     this.scene.fog = new THREE.FogExp2('#070204', 0.145);
 
-    // Subtle PBR studio reflections so wet gore, jagged bloody teeth, and cornea gleam sharply
-    this.pmremGen = new THREE.PMREMGenerator(this.renderer);
-    this.envRT = this.pmremGen.fromScene(new RoomEnvironment(), 0.04);
-    this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = 0.25;
+    if (!this.isSoftwareGl && !constrainedGpu) {
+      const builtEnv = buildSafeRoomEnvironment(this.renderer, new RoomEnvironment(), 0.04);
+      if (builtEnv) {
+        this.pmremGen = builtEnv.pmrem;
+        this.envRT = builtEnv.envRT;
+        this.scene.environment = builtEnv.envRT.texture;
+        this.scene.environmentIntensity = 0.25;
+      }
+    }
 
     this.camera = new THREE.PerspectiveCamera(42, w / h, 0.1, 40);
     this.camera.position.set(0.36, 1.94, 2.08);
     this.camera.lookAt(-0.18, 1.84, 0);
 
     // Three-point horror cinema lighting
-    const hemi = new THREE.HemisphereLight('#2a1216', '#050202', 0.44);
+    const hemi = new THREE.HemisphereLight('#2a1216', '#050202', 0.56);
     this.scene.add(hemi);
 
     this.rimRedLight = new THREE.PointLight('#dc2626', 5.2, 15, 1.45);
@@ -195,7 +192,7 @@ export class JafaritoMenuScene {
 
     this.flickerLight = new THREE.PointLight('#f59e0b', 2.9, 11, 1.55);
     this.flickerLight.position.set(0.88, 2.42, 1.45);
-    this.flickerLight.castShadow = !this.isSoftwareGl && preset.shadowEnabled;
+    this.flickerLight.castShadow = !this.isSoftwareGl && !constrainedGpu && preset.shadowEnabled;
     this.flickerLight.shadow.mapSize.set(preset.shadowMapSize, preset.shadowMapSize);
     this.flickerLight.shadow.bias = -0.0005;
     this.scene.add(this.flickerLight);
@@ -209,16 +206,25 @@ export class JafaritoMenuScene {
     this.disposableTextures.push(floorTexs.map, floorTexs.bumpMap, floorTexs.roughnessMap);
 
     const floorGeom = new THREE.PlaneGeometry(14, 14);
-    const floorMat = new THREE.MeshPhysicalMaterial({
-      map: floorTexs.map,
-      bumpMap: floorTexs.bumpMap,
-      bumpScale: 0.028,
-      roughnessMap: floorTexs.roughnessMap,
-      roughness: 0.36,
-      metalness: 0.16,
-      clearcoat: 0.72,
-      clearcoatRoughness: 0.12,
-    });
+    const floorMat = constrainedGpu
+      ? new THREE.MeshStandardMaterial({
+          map: floorTexs.map,
+          bumpMap: floorTexs.bumpMap,
+          bumpScale: 0.028,
+          roughnessMap: floorTexs.roughnessMap,
+          roughness: 0.36,
+          metalness: 0.16,
+        })
+      : new THREE.MeshPhysicalMaterial({
+          map: floorTexs.map,
+          bumpMap: floorTexs.bumpMap,
+          bumpScale: 0.028,
+          roughnessMap: floorTexs.roughnessMap,
+          roughness: 0.36,
+          metalness: 0.16,
+          clearcoat: 0.72,
+          clearcoatRoughness: 0.12,
+        });
     const floor = new THREE.Mesh(floorGeom, floorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
@@ -301,14 +307,27 @@ export class JafaritoMenuScene {
     this.scene.add(this.rig.root);
 
     window.addEventListener('resize', this.handleResize);
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.handleResize());
+      this.resizeObserver.observe(container);
+    }
+    this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
     window.addEventListener('pointermove', this.handlePointerMove);
     this.loop();
   }
 
+  private handleContextLost = (e: Event) => {
+    e.preventDefault();
+  };
+
+  private handleContextRestored = () => {
+    this.handleResize();
+  };
+
   private handleResize = () => {
     if (this.disposed) return;
-    const w = Math.max(320, this.container.clientWidth || window.innerWidth);
-    const h = Math.max(240, this.container.clientHeight || window.innerHeight);
+    const { width: w, height: h } = getSafeMountSize(this.container);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
@@ -430,8 +449,12 @@ export class JafaritoMenuScene {
     this.disposed = true;
     window.cancelAnimationFrame(this.rafId);
     window.clearTimeout(this.timeoutId);
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('pointermove', this.handlePointerMove);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
     this.rig.dispose();
     for (const g of this.disposableGeoms) g.dispose();
     for (const m of this.disposableMats) m.dispose();
