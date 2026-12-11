@@ -121,7 +121,7 @@ export const JafaritoStoryIntroModal: React.FC<JafaritoStoryIntroModalProps> = (
           {isLast ? (
             <>
               <Play className="w-5 h-5 fill-white" />
-              <span>{mode === 'before_play' ? 'ادخل قصر آل جعفريتو الآن' : 'العودة إلى القائمة'}</span>
+              <span>{mode === 'before_play' ? 'ادخل العقار المهجور الآن' : 'العودة إلى القائمة'}</span>
             </>
           ) : (
             <>

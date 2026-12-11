@@ -351,12 +351,13 @@ export function evaluateAchievements(save: SaveData): {
 
 export function createInitialJafaritoSave(): JafaritoSaveData {
   return {
-    version: 1,
+    version: 2,
     lastDifficulty: 'medium',
     winsByDifficulty: { easy: 0, medium: 0, hard: 0, impossible: 0 },
     bestEscapeSecByDifficulty: {},
     totalCaptures: 0,
     totalEscapes: 0,
+    escapesByEnding: { car: 0, main_door: 0 },
     highestCheckpoint: null,
   };
 }
@@ -367,9 +368,22 @@ export function loadJafaritoSave(): JafaritoSaveData {
     if (!raw) return createInitialJafaritoSave();
     const parsed = JSON.parse(raw) as Partial<JafaritoSaveData>;
     const base = createInitialJafaritoSave();
+    const rawCp = parsed.highestCheckpoint as unknown as Record<string, unknown> | null | undefined;
+    const validCp =
+      rawCp &&
+      typeof rawCp === 'object' &&
+      Array.isArray(rawCp.collectedTools) &&
+      Array.isArray(rawCp.collectedCarParts) &&
+      Array.isArray(rawCp.installedCarParts) &&
+      Array.isArray(rawCp.unlockedLocks) &&
+      Array.isArray(rawCp.solvedPuzzles) &&
+      Array.isArray(rawCp.discoveredClues)
+        ? (rawCp as unknown as JafaritoSaveData['highestCheckpoint'])
+        : null;
     return {
       ...base,
       ...parsed,
+      version: 2,
       winsByDifficulty: {
         ...base.winsByDifficulty,
         ...(parsed.winsByDifficulty ?? {}),
@@ -377,6 +391,11 @@ export function loadJafaritoSave(): JafaritoSaveData {
       bestEscapeSecByDifficulty: {
         ...(parsed.bestEscapeSecByDifficulty ?? {}),
       },
+      escapesByEnding: {
+        car: parsed.escapesByEnding?.car ?? 0,
+        main_door: parsed.escapesByEnding?.main_door ?? 0,
+      },
+      highestCheckpoint: validCp,
     };
   } catch {
     return createInitialJafaritoSave();

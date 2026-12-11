@@ -288,7 +288,8 @@ export const JafaritoMenuView: React.FC<JafaritoMenuViewProps> = ({
                   <span>متابعة آخر نقطة حفظ</span>
                 </span>
                 <span className="text-[10px] font-bold">
-                  {save.highestCheckpoint.breakerFixed ? 'الكهرباء تعمل' : 'جمع الأدوات'}
+                  السيارة {save.highestCheckpoint.installedCarParts.length}/5 · الأدوات{' '}
+                  {save.highestCheckpoint.collectedTools.length}
                 </span>
               </button>
             )}
@@ -300,9 +301,9 @@ export const JafaritoMenuView: React.FC<JafaritoMenuViewProps> = ({
             >
               <span className="flex items-center gap-2">
                 <BookOpen className="w-4 h-4 text-red-400" />
-                <span>قصة القصر والافتتاحية</span>
+                <span>قصة العقار المهجور</span>
               </span>
-              <span className="text-[10px] text-red-400">5 فصول</span>
+              <span className="text-[10px] text-red-400">4 فصول</span>
             </button>
 
             <button

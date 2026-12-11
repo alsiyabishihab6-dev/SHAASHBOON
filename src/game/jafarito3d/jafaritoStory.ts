@@ -6,13 +6,15 @@ export interface StoryIntroSlide {
 }
 
 export type JafaritoStoryBeatId =
-  | 'enter_mansion'
-  | 'first_fuse'
-  | 'basement_descent'
-  | 'power_restored'
-  | 'shed_opened'
-  | 'study_unlocked'
-  | 'final_sprint';
+  | 'enter_estate'
+  | 'first_clue'
+  | 'surveillance_truth'
+  | 'storage_breached'
+  | 'secret_library_opened'
+  | 'basement_red_light'
+  | 'car_repair_progress'
+  | 'main_door_progress'
+  | 'escape_ready';
 
 export interface JafaritoStoryBeat {
   id: JafaritoStoryBeatId;
@@ -20,92 +22,205 @@ export interface JafaritoStoryBeat {
   textAr: string;
 }
 
+export type EstateSymbolId = 'eye' | 'key' | 'skull' | 'moon' | 'gear' | 'flame';
+
+export interface EstateSymbolMeta {
+  id: EstateSymbolId;
+  labelAr: string;
+  glyph: string;
+}
+
+export const ESTATE_SYMBOLS: EstateSymbolMeta[] = [
+  { id: 'eye', labelAr: 'العين', glyph: '👁' },
+  { id: 'key', labelAr: 'المفتاح', glyph: '🗝' },
+  { id: 'skull', labelAr: 'الجمجمة', glyph: '💀' },
+  { id: 'moon', labelAr: 'الهلال', glyph: '🌙' },
+  { id: 'gear', labelAr: 'الترس', glyph: '⚙' },
+  { id: 'flame', labelAr: 'الشعلة', glyph: '🕯' },
+];
+
+export interface EstateDiscoveryItem {
+  id: string;
+  kind: 'note' | 'recording' | 'symbol_clue';
+  titleAr: string;
+  locationAr: string;
+  bodyAr: string;
+  symbolHint?: { position: 1 | 2 | 3 | 4; symbolId: EstateSymbolId };
+}
+
 /**
- * Brand-new long suspenseful horror narrative for THE BUTCHER JAFARITO (SXF4).
- * Separated cleanly across Opening Intro -> Active In-Game Chapters -> Part-1 Cliffhanger Finale.
+ * Narrative for THE ABANDONED ESTATE (السفاح جعفريتو — العقار المهجور).
+ * Kept deliberately mysterious at the beginning: the player discovers notes,
+ * surveillance tapes, and hidden rooms gradually while inside the house.
  */
 export const JAFARITO_MENU_TAGLINE_AR =
-  'في ليلةٍ عاصفة على طريق وادي الضباب، حُبِستَ داخل قصر السفاح جعفريتو. أعد الطاقة للقبو، افتح أسرار المكتب، واهرب قبل أن تلتهمك عينه الواحدة.';
+  'عاصفةٌ ليلية تقودك نحو منزلٍ ضخم ومعزول... الأبواب انغلقت والاتصالات انقطعت، وجعفريتو يراقب كل ممر. اجمع الأدوات، اكشف الأسرار، واختر طريق نجاتك.';
 
 export const STORY_INTRO_SLIDES: StoryIntroSlide[] = [
   {
-    chapterLabelAr: 'الفصل الأول · طريق وادي الضباب',
-    titleAr: 'العاصفة التي لم تكن صدفة',
+    chapterLabelAr: 'التمهيد · عاصفة منتصف الليل',
+    titleAr: 'طريقٌ مقطوع وعاصفة بلا رحمة',
     bodyAr:
-      'كنتَ تلاحق ملفاً قديماً عن اختفاء المسافرين عند منحدر وادي الضباب. عند منتصف الليل، انقطع بث المذياع وضربت صاعقةٌ محرك سيارتك، لتتوقف تماماً وسط غابةٍ يبتلعها المطر والظلام.',
-    atmosphereColor: 'radial-gradient(circle at 50% 42%, rgba(51, 65, 85, 0.35), #030407 78%)',
+      'انحرفت سيارتك على طريقٍ مهجور بعد انقطاع الإشارة وهطول عاصفةٍ عنيفة. وسط الأشجار والضباب، لم يبدُ أمامك سوى ضوءٍ خافت يتسلل من نافذة منزلٍ ضخم ومعزول.',
+    atmosphereColor: 'radial-gradient(circle at 50% 42%, rgba(51, 65, 85, 0.36), #030407 78%)',
   },
   {
-    chapterLabelAr: 'الفصل الثاني · القصر المهجور',
-    titleAr: 'قصر آل جعفريتو',
+    chapterLabelAr: 'الخطوة الأولى · البهو الكبير',
+    titleAr: 'دخلتَ بحثاً عن النجدة...',
     bodyAr:
-      'بين الأشجار الملتوية لاحَت نوافذ قصرٍ حجري ضخم. اندفعتَ عبر بوابته بحثاً عن هاتفٍ أو مأوى، وما إن خطوتَ داخل البهو الرخامي حتى انغلق القفل الإلكتروني خلفك بصوتٍ معدنيٍ حاسم.',
-    atmosphereColor: 'radial-gradient(circle at 50% 42%, rgba(120, 53, 15, 0.28), #040305 78%)',
+      'طرقْتَ الباب الثقيل فلم يجب أحد، لكنه فُتح ببطءٍ تحت ثقل الريح. خطوتَ إلى الصالة الرئيسية بحثاً عن هاتفٍ أو مساعدة، وما إن التفتَّ خلفك حتى أُوصِدت الأقفال المعدنية دفعةً واحدة!',
+    atmosphereColor: 'radial-gradient(circle at 50% 42%, rgba(120, 53, 15, 0.3), #040305 78%)',
   },
   {
-    chapterLabelAr: 'الفصل الثالث · أسطورة السفاح',
-    titleAr: 'الجرّاح ذو العين الواحدة',
+    chapterLabelAr: 'الصمت المريب · مكانٌ مأهول',
+    titleAr: 'هذا المنزل ليس فارغاً',
     bodyAr:
-      'تروي السجلات الممزقة أن صاحب القصر — "جعفريتو" — رفض الشيخوخة والموت، فأجرى على نفسه جراحةً محرّمةً في القبو: مزّق أطرافه البشرية ليزرع مكانها ست أذرع عنكبوتية غارقة بالدم، وعيناً حمراء واحدة لا تنام.',
+      'لا إشارة في هاتفك والكهرباء ترتجف في الجدران الرطبة. بين الأثاث المقلوب والممرات الطويلة ثمة كاميرات مراقبة قديمة وأثرُ أقدامٍ حديثة... صاحب هذا المنزل — جعفريتو — يعيش هنا، ويراقب خطواتك.',
     atmosphereColor: 'radial-gradient(circle at 50% 42%, rgba(153, 27, 27, 0.36), #050102 78%)',
   },
   {
-    chapterLabelAr: 'الفصل الرابع · خطة النجاة',
-    titleAr: 'ثلاثة طوابق ومخرجٌ واحد',
+    chapterLabelAr: 'طريقا النجاة · استكشف بحذر',
+    titleAr: 'الهروب لن يكون سهلاً',
     bodyAr:
-      'البوابة الإلكترونية مفصولة عن الكهرباء وتحتاج إلى 3 فيوزات، ثم كسر صندوق المخزن بالعتلة في الحديقة لفتح مكتب جعفريتو، واستخراج الكود السري مع المفتاح الرئيسي في الجناح العلوي.',
-    atmosphereColor: 'radial-gradient(circle at 50% 42%, rgba(180, 83, 9, 0.26), #030306 78%)',
-  },
-  {
-    chapterLabelAr: 'الفصل الخامس · بداية الكابوس',
-    titleAr: 'لا تُصدر صوتاً... لقد شعر بك',
-    bodyAr:
-      'توقفت خطواتك عند سماع صرير الخشب فوقك. اختبئ داخل الخزائن أو تحت الأسِرّة حين يشتد نبض قلبك... ولا تترك الكشاف مضاءً إن شعرت بعينه الحمراء تلاحقك في الممرات!',
-    atmosphereColor: 'radial-gradient(circle at 50% 42%, rgba(220, 38, 38, 0.42), #000000 80%)',
+      'المخرج الرئيسي مقفولٌ بأربعة أقفال معقدة، وفي المرآب الخلفي تقبع سيارةٌ قديمة تحتاج قطعاً مفقودة لتدور من جديد. استكشف الغرف، اقرأ الملاحظات، حل الألغاز، وابقَ حياً.',
+    atmosphereColor: 'radial-gradient(circle at 50% 42%, rgba(185, 28, 28, 0.44), #000000 80%)',
   },
 ];
 
 export const GAMEPLAY_STORY_BEATS: Record<JafaritoStoryBeatId, JafaritoStoryBeat> = {
-  enter_mansion: {
-    id: 'enter_mansion',
-    chapterAr: 'البداية · بهو القصر',
+  enter_estate: {
+    id: 'enter_estate',
+    chapterAr: 'الصالة الرئيسية · البداية',
     textAr:
-      'انغلق القفل الإلكتروني للبوابة! تملأ رائحة الصدأ والممرات الخشبية الطويلة المكان... ابحث عن 3 فيوزات لإعادة الطاقة من القبو.',
+      'انغلقت الأبواب خلفك وانقطعت الاتصالات! استكشف المنزل، فتّش الغرف عن الأدوات والملاحظات، واختر بين إصلاح سيارة المرآب أو فتح أقفال البوابة الرئيسية.',
   },
-  first_fuse: {
-    id: 'first_fuse',
-    chapterAr: 'أثرٌ في الظلام',
+  first_clue: {
+    id: 'first_clue',
+    chapterAr: 'أثرٌ في الغرف',
     textAr:
-      'عثرتَ على أول فيوز! بجواره قصاصة ممزقة: "كل من نزل إلى قبو الجراحة لم يعد بنفس عدد الأطراف..."',
+      'هذه القصاصات لم تُكتب من فراغ... كل غرفة تخفي طرف خيط عن جعفريتو، وعن أماكن الأدوات الموزعة في الطوابق.',
   },
-  basement_descent: {
-    id: 'basement_descent',
-    chapterAr: 'النزول · قبو الذبح',
+  surveillance_truth: {
+    id: 'surveillance_truth',
+    chapterAr: 'غرفة المراقبة',
     textAr:
-      'تهبط درجات الحجر المبلل نحو القبو... صدى خطوات جعفريتو يتردد في الأعلى ولوحة الكهرباء تقبع في الغرفة الشرقية.',
+      'الشاشات المصدوعة لا تزال تسجّل! جعفريتو لم يغادر هذا المنزل منذ سنوات... والممر السري في المكتبة قد يقودك لما أخفاه.',
   },
-  power_restored: {
-    id: 'power_restored',
-    chapterAr: 'التحوّل · عودة التيار',
+  storage_breached: {
+    id: 'storage_breached',
+    chapterAr: 'غرفة التخزين',
     textAr:
-      'اشتعلت الدوائر الكهربائية وارتفعت همهمة المولدات! الآن ابحث عن العتلة الحديدية وافتح صندوق المخزن في الحديقة الخلفية.',
+      'انفتح قفل المخزن أخيراً! هذه المعدات والقطع تفتح أمامك مسارين للهروب — إمّا تجميع أجزاء السيارة أو كسر أقفال البوابة.',
   },
-  shed_opened: {
-    id: 'shed_opened',
-    chapterAr: 'سر المخزن',
+  secret_library_opened: {
+    id: 'secret_library_opened',
+    chapterAr: 'الممر السري · المكتبة',
     textAr:
-      'تحطّم قفل الصندوق! وجدتَ مفتاح مكتب جعفريتو مع ملاحظة دموية: "خبّأتُ رمز البوابة داخل مكتبي..."',
+      'تزحزحت الخزانة الخشبية بصوتٍ ثقيل لتكشف ممراً سرياً خلف الجدران! خُذ حذرك: الأصوات العالية تجذب جعفريتو فوراً.',
   },
-  study_unlocked: {
-    id: 'study_unlocked',
-    chapterAr: 'مذكرات السفاح',
+  basement_red_light: {
+    id: 'basement_red_light',
+    chapterAr: 'القبو المظلم',
     textAr:
-      'فُتح المكتب الخاص! السجل يكشف أن جعفريتو لم يكن وحده في هذا الوادي... خذ الورقة والمفتاح الرئيسي من الطابق العلوي!',
+      'الضوء الأحمر الخافت بالكاد يكشف جدران القبو الرطبة... هنا تتقاطع الأنابيب القديمة وتُحفظ أخطر أسرار المنزل.',
   },
-  final_sprint: {
-    id: 'final_sprint',
-    chapterAr: 'المطاردة الأخيرة',
+  car_repair_progress: {
+    id: 'car_repair_progress',
+    chapterAr: 'المرآب · تجهيز السيارة',
     textAr:
-      'الباب الرئيسي مفتوح! كل أذرع السفاح تندفع نحوك — اركض بأقصى سرعتك عبر الممر العشبي إلى بوابة الشارع الحديدية!',
+      'تم تركيب قطعة جديدة في سيارة المرآب! استمر في جمع وتركيب القطع الخمس — البطارية، المفتاح، قطعة المحرك، الإطار، والوقود.',
+  },
+  main_door_progress: {
+    id: 'main_door_progress',
+    chapterAr: 'البوابة الرئيسية · تفكيك الأقفال',
+    textAr:
+      'سقط أحد أقفال البوابة الرئيسية! بقي القليل لفتح الممر إلى الساحة الخارجية والنجاة عبر البوابة الحديدية.',
+  },
+  escape_ready: {
+    id: 'escape_ready',
+    chapterAr: 'لحظة الحسم!',
+    textAr:
+      'المخرج مفتوح أمامك الآن! اندفع نحو الحرية قبل أن يغلق جعفريتو الطريق عليك في الظلام!',
   },
 };
+
+export const ESTATE_DISCOVERIES: Record<string, EstateDiscoveryItem> = {
+  note_foyer_log: {
+    id: 'note_foyer_log',
+    kind: 'note',
+    titleAr: 'ورقة ممزقة على طاولة الصالة',
+    locationAr: 'الصالة الرئيسية',
+    bodyAr:
+      '«إن كنت تقرأ هذا بعد أن انغلق الباب خلفك، فلا تصدّق أن المنزل مهجور. الهاتف مقطوع من غرفة المراقبة، وإصلاح السيارة في المرآب أو تحطيم الأقفال الأربعة هو أملك الوحيد.»',
+  },
+  tape_surveillance_1: {
+    id: 'tape_surveillance_1',
+    kind: 'recording',
+    titleAr: 'شريط مراقبة رقم #03',
+    locationAr: 'غرفة المراقبة',
+    bodyAr:
+      '«صوت جعفريتو في التسجيل: دخل ضيف جديد في العاصفة... ظنّ أنه يبحث عن مساعدة. أخفيتُ مفتاح الصيانة في القبو، وخبّأتُ مفتاح النحاس خلف رفوف المكتبة القديمة. لن يخرج بسهولة!»',
+  },
+  note_garage_checklist: {
+    id: 'note_garage_checklist',
+    kind: 'note',
+    titleAr: 'دفتر صيانة السيارة القديمة',
+    locationAr: 'مرآب السيارات',
+    bodyAr:
+      '«قائمة تشغيل السيارة: (1) بطارية السيارة — في القبو قرب المولد، (2) قطعة المحرك — في غرفة الصيانة بعد فك الترس، (3) جالون الوقود — داخل غرفة التخزين المغلقة، (4) الإطار الاحتياطي — في غرفة النوم العلوية، (5) مفتاح السيارة — وراء الممر السري للمكتبة.»',
+  },
+  note_library_book: {
+    id: 'note_library_book',
+    kind: 'note',
+    titleAr: 'مخطوطة الرف المتحرك',
+    locationAr: 'المكتبة القديمة',
+    bodyAr:
+      '«في الممر الخلفي خلف المكتبة يحتفظ جعفريتو بمقتنيات من مرّوا قبلك. حرّك المجلد الأحمر المشقوق على الرف لتنزلق الخزانة، لكن استعد لهدير الخشب القديم.»',
+  },
+  clue_symbol_1: {
+    id: 'clue_symbol_1',
+    kind: 'symbol_clue',
+    titleAr: 'لوح الملاحظة الأول (الرمز 1)',
+    locationAr: 'غرفة الطعام الكبيرة',
+    bodyAr:
+      'نُقِش على إطار اللوحة المائلة خلف مائدة الطعام: «الترتيب الأول لقفل الباب الرئيسي هو رمز العين (👁) التي لا تغفو».',
+    symbolHint: { position: 1, symbolId: 'eye' },
+  },
+  clue_symbol_2: {
+    id: 'clue_symbol_2',
+    kind: 'symbol_clue',
+    titleAr: 'مذكرة المراقبة الثانية (الرمز 2)',
+    locationAr: 'غرفة المراقبة',
+    bodyAr:
+      'ملصق أصفر تحت الشاشة اليسرى: «ثاني رمز في قفل الرموز القديم هو الهلال (🌙) — ساعة العاصفة».',
+    symbolHint: { position: 2, symbolId: 'moon' },
+  },
+  clue_symbol_3: {
+    id: 'clue_symbol_3',
+    kind: 'symbol_clue',
+    titleAr: 'حفر الحجر الثالث (الرمز 3)',
+    locationAr: 'القبو المظلم',
+    bodyAr:
+      'خُطَّ بالطباشير الأحمر على حجر القبو: «الرمز الثالث لقفل المخرج هو الجمجمة (💀)».',
+    symbolHint: { position: 3, symbolId: 'skull' },
+  },
+  clue_symbol_4: {
+    id: 'clue_symbol_4',
+    kind: 'symbol_clue',
+    titleAr: 'يوميات الغرفة العلوية (الرمز 4)',
+    locationAr: 'غرفة النوم العلوية',
+    bodyAr:
+      'صفحة أخيرة مخبأة تحت السرير: «الرمز الرابع والأخير لفتح القفل الأثري هو المفتاح (🗝) — الترتيب الكامل: عين ← هلال ← جمجمة ← مفتاح».',
+    symbolHint: { position: 4, symbolId: 'key' },
+  },
+  tape_basement_victim: {
+    id: 'tape_basement_victim',
+    kind: 'recording',
+    titleAr: 'تسجيل مسجّل باليد — القبو',
+    locationAr: 'القبو المظلم',
+    bodyAr:
+      '«إن وصلت للقبو... احذر الخشب الصارخ في الطابق العلوي والممر الطويل، فجعفريتو يسمع الخطوات السريعة. قطّاعة الأقفال في غرفة التخزين هي الحل لسلسلة الباب الرئيسي!»',
+  },
+};
+
+export const MAIN_CIPHER_SOLUTION: EstateSymbolId[] = ['eye', 'moon', 'skull', 'key'];

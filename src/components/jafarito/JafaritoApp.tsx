@@ -148,12 +148,17 @@ export const JafaritoApp: React.FC<JafaritoAppProps> = ({
             totalCaptures: prev.totalCaptures + 1,
           }));
         }}
-        onRecordEscape={(elapsedSec) => {
+        onRecordEscape={(elapsedSec, endingType) => {
           commitJafSave((prev) => {
             const prevBest = prev.bestEscapeSecByDifficulty[activeDifficulty];
+            const prevEndings = prev.escapesByEnding ?? { car: 0, main_door: 0 };
             return {
               ...prev,
               totalEscapes: prev.totalEscapes + 1,
+              escapesByEnding: {
+                ...prevEndings,
+                [endingType]: (prevEndings[endingType] || 0) + 1,
+              },
               highestCheckpoint: null,
               winsByDifficulty: {
                 ...prev.winsByDifficulty,
@@ -175,7 +180,7 @@ export const JafaritoApp: React.FC<JafaritoAppProps> = ({
               participants: authUser
                 ? [{ uid: authUser.uid, displayName: onlineUsername || authUser.displayName, playerId: playerId ?? undefined }]
                 : [],
-              summary: { elapsedSec: Math.max(0, Math.floor(elapsedSec)) },
+              summary: { elapsedSec: Math.max(0, Math.floor(elapsedSec)), endingType },
             }).catch(() => {});
           }
         }}

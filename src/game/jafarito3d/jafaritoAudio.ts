@@ -593,6 +593,188 @@ class JafaritoAudioEngine {
     });
   }
 
+  private lastBuzzMs = 0;
+  private lastWoodCreakMs = 0;
+
+  public playLightBuzz(intensity = 0.6): void {
+    const ctx = this.ensureContext();
+    if (!ctx || this.sfxVolume <= 0.01) return;
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (nowMs - this.lastBuzzMs < 650) return;
+    this.lastBuzzMs = nowMs;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(118, now);
+    osc2.type = 'square';
+    osc2.frequency.setValueAtTime(61, now);
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(420, now);
+    filter.Q.value = 3.2;
+
+    const vol = Math.min(0.24, 0.08 + intensity * 0.14) * this.sfxVolume;
+    gain.gain.setValueAtTime(vol, now);
+    gain.gain.setValueAtTime(vol * 0.25, now + 0.07);
+    gain.gain.setValueAtTime(vol * 0.9, now + 0.12);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+
+    osc.connect(filter);
+    osc2.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc2.start(now);
+    osc.stop(now + 0.29);
+    osc2.stop(now + 0.29);
+  }
+
+  public playWoodCreak(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || this.sfxVolume <= 0.01) return;
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (nowMs - this.lastWoodCreakMs < 550) return;
+    this.lastWoodCreakMs = nowMs;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    const startF = 112 + Math.random() * 26;
+    osc.frequency.setValueAtTime(startF, now);
+    osc.frequency.exponentialRampToValueAtTime(startF * 0.66, now + 0.26);
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(240, now);
+    filter.Q.value = 4.5;
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.16 * this.sfxVolume, now + 0.05);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.32);
+  }
+
+  public playLockClick(unlocked: boolean): void {
+    const ctx = this.ensureContext();
+    if (!ctx || this.sfxVolume <= 0.01) return;
+    const now = ctx.currentTime;
+    const notes = unlocked ? [420, 680, 940] : [185, 130];
+    notes.forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = unlocked ? 'triangle' : 'square';
+      osc.frequency.setValueAtTime(f, now + idx * 0.055);
+      gain.gain.setValueAtTime(0.2 * this.sfxVolume, now + idx * 0.055);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.055 + 0.11);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.055);
+      osc.stop(now + idx * 0.055 + 0.12);
+    });
+  }
+
+  public playCarRepair(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || this.sfxVolume <= 0.01) return;
+    const now = ctx.currentTime;
+    [320, 480, 390, 620].forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f, now + idx * 0.08);
+      gain.gain.setValueAtTime(0.16 * this.sfxVolume, now + idx * 0.08);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.08 + 0.09);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.08);
+      osc.stop(now + idx * 0.08 + 0.1);
+    });
+  }
+
+  public playCarEngineStart(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || this.sfxVolume <= 0.01) return;
+    const now = ctx.currentTime;
+    // Starter crank pulses then catches into idle rumble
+    [0, 0.19, 0.38].forEach((offset) => {
+      const crank = ctx.createOscillator();
+      const g = ctx.createGain();
+      crank.type = 'sawtooth';
+      crank.frequency.setValueAtTime(75, now + offset);
+      crank.frequency.linearRampToValueAtTime(115, now + offset + 0.13);
+      g.gain.setValueAtTime(0.22 * this.sfxVolume, now + offset);
+      g.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.15);
+      crank.connect(g);
+      g.connect(ctx.destination);
+      crank.start(now + offset);
+      crank.stop(now + offset + 0.16);
+    });
+
+    const roar = ctx.createOscillator();
+    const filt = ctx.createBiquadFilter();
+    const rg = ctx.createGain();
+    roar.type = 'sawtooth';
+    roar.frequency.setValueAtTime(64, now + 0.56);
+    roar.frequency.exponentialRampToValueAtTime(148, now + 1.05);
+    roar.frequency.exponentialRampToValueAtTime(92, now + 1.85);
+    filt.type = 'lowpass';
+    filt.frequency.setValueAtTime(340, now + 0.56);
+    rg.gain.setValueAtTime(0.01, now + 0.56);
+    rg.gain.linearRampToValueAtTime(0.28 * this.sfxVolume, now + 0.8);
+    rg.gain.exponentialRampToValueAtTime(0.001, now + 2.0);
+    roar.connect(filt);
+    filt.connect(rg);
+    rg.connect(ctx.destination);
+    roar.start(now + 0.56);
+    roar.stop(now + 2.05);
+  }
+
+  public playSecretPassageSlide(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || this.sfxVolume <= 0.01) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const filt = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(78, now);
+    osc.frequency.linearRampToValueAtTime(52, now + 0.9);
+    filt.type = 'lowpass';
+    filt.frequency.setValueAtTime(190, now);
+    gain.gain.setValueAtTime(0.26 * this.sfxVolume, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.95);
+    osc.connect(filt);
+    filt.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.98);
+  }
+
+  public playTapePlay(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || this.sfxVolume <= 0.01) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(980, now);
+    osc.frequency.setValueAtTime(540, now + 0.045);
+    gain.gain.setValueAtTime(0.16 * this.sfxVolume, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.11);
+  }
+
   public dispose(): void {
     this.stopVoice();
     this.stopAmbience();

@@ -25,5 +25,15 @@
     "noEmit": true
   },
   "include": ["src/**/*", "server.ts", "vite.config.ts"],
-  "exclude": ["dist", "node_modules", "android", "app", "build", "release-assets", "src/server"]
+  "exclude": [
+    "dist",
+    "node_modules",
+    "android",
+    "app",
+    "build",
+    "release-assets",
+    "src/server",
+    "src/game/firebase",
+    "src/game/network"
+  ]
 }

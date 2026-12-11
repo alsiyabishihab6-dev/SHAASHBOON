@@ -681,14 +681,48 @@ export type JafaritoAnimName =
   | 'stop'
   | 'doorInteract';
 
+export type JafaritoEndingType = 'car' | 'main_door';
+
+export type JafaritoToolId =
+  | 'wrench'
+  | 'bolt_cutters'
+  | 'gear_part'
+  | 'storage_key'
+  | 'library_book'
+  | 'brass_key'
+  | 'basement_valve';
+
+export type JafaritoCarPartId =
+  | 'car_battery'
+  | 'car_key'
+  | 'engine_part'
+  | 'spare_wheel'
+  | 'fuel_can';
+
+export type JafaritoLockId =
+  | 'storage_door'
+  | 'secret_library'
+  | 'main_chain_lock'
+  | 'main_brass_lock'
+  | 'main_gear_lock'
+  | 'main_cipher_lock'
+  | 'garage_shutter';
+
+export type JafaritoPuzzleId =
+  | 'symbol_cipher'
+  | 'gear_mechanism'
+  | 'surveillance_panel'
+  | 'library_passage'
+  | 'basement_valve_puzzle';
+
 export interface JafaritoCheckpointData {
   difficulty: JafaritoDifficulty;
-  fusesPlaced: number;
-  breakerFixed: boolean;
-  hasStudyKey: boolean;
-  hasMasterKey: boolean;
-  hasCrowbar: boolean;
-  foundKeypadCode: boolean;
+  collectedTools: JafaritoToolId[];
+  collectedCarParts: JafaritoCarPartId[];
+  installedCarParts: JafaritoCarPartId[];
+  unlockedLocks: JafaritoLockId[];
+  solvedPuzzles: JafaritoPuzzleId[];
+  discoveredClues: string[];
   savedAtIso: string;
 }
 
@@ -699,6 +733,7 @@ export interface JafaritoSaveData {
   bestEscapeSecByDifficulty: Partial<Record<JafaritoDifficulty, number>>;
   totalCaptures: number;
   totalEscapes: number;
+  escapesByEnding?: { car: number; main_door: number };
   highestCheckpoint: JafaritoCheckpointData | null;
 }
 
