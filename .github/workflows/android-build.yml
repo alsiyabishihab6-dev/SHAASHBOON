@@ -71,8 +71,14 @@ jobs:
 
       - name: Typecheck and build web bundle
         run: |
+          node -v
+          npm -v
+          echo "::group::TypeScript Check (npm run lint)"
           npm run lint
+          echo "::endgroup::"
+          echo "::group::Vite Web Build (npm run build)"
           npm run build
+          echo "::endgroup::"
 
       - name: Sync Capacitor Android project
         run: npx cap sync android
