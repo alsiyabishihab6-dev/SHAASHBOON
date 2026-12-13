@@ -1,24 +1,11 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { gamepadManager } from '../input/gamepadManager';
-import { getGraphicsPreset } from '../systems/graphicsConfig';
-import {
-  buildSafeRoomEnvironment,
-  createSafeWebGLRenderer,
-  detectSoftwareWebGL,
-  getSafeMountSize,
-  isConstrainedMobileGpu,
-} from '../systems/webglSupport';
 import {
   GameSettings,
   JafaritoAnimName,
-  JafaritoCarPartId,
   JafaritoCheckpointData,
   JafaritoDifficulty,
-  JafaritoEndingType,
-  JafaritoLockId,
-  JafaritoPuzzleId,
-  JafaritoToolId,
 } from '../types';
 import {
   buildHauntedHouseWorld,
@@ -26,17 +13,13 @@ import {
   HauntedHouseWorld,
   HidingSpotDef,
   HousePickupItem,
-  InteractiveStationDef,
 } from './hauntedHouse3d';
 import { jafaritoAudio } from './jafaritoAudio';
 import { createJafaritoRig, JafaritoRigController } from './jafaritoRig3d';
 import {
-  ESTATE_DISCOVERIES,
-  EstateSymbolId,
   GAMEPLAY_STORY_BEATS,
   JafaritoStoryBeat,
   JafaritoStoryBeatId,
-  MAIN_CIPHER_SOLUTION,
 } from './jafaritoStory';
 
 export interface JafaritoHudSnapshot {
@@ -50,16 +33,17 @@ export interface JafaritoHudSnapshot {
   monsterState: 'patrol' | 'listen' | 'search' | 'chase' | 'doorInteract';
   monsterDistance: number;
   elapsedSec: number;
-  collectedTools: JafaritoToolId[];
-  collectedCarParts: JafaritoCarPartId[];
-  installedCarParts: JafaritoCarPartId[];
-  unlockedLocks: JafaritoLockId[];
-  solvedPuzzles: JafaritoPuzzleId[];
-  discoveredClues: string[];
-  carStarted: boolean;
+  fusesCollected: number;
+  fusesPlaced: number;
+  breakerFixed: boolean;
+  hasCrowbar: boolean;
+  shedCrateOpened: boolean;
+  hasStudyKey: boolean;
+  hasMasterKey: boolean;
+  keypadCode: string | null;
   frontDoorUnlocked: boolean;
   promptTextAr: string | null;
-  promptAction: 'door' | 'pickup' | 'hide' | 'station' | 'none';
+  promptAction: 'door' | 'pickup' | 'hide' | 'breaker' | 'crate' | 'front_door' | 'none';
   objectiveAr: string;
   alertToastAr: string | null;
 }
@@ -79,15 +63,15 @@ export interface JafaritoDifficultyTuning {
 
 const DIFFICULTY_TUNING: Record<JafaritoDifficulty, JafaritoDifficultyTuning> = {
   easy: {
-    patrolSpeed: 1.35,
-    chaseSpeed: 2.45,
-    visionRange: 9.2,
+    patrolSpeed: 1.3,
+    chaseSpeed: 2.35,
+    visionRange: 8.8,
     visionCos: 0.56,
-    hearingMultiplier: 0.48,
-    doorOpenDelay: 2.4,
-    searchDuration: 3.8,
+    hearingMultiplier: 0.42,
+    doorOpenDelay: 2.5,
+    searchDuration: 3.6,
     detectsFlashlight: false,
-    staminaDrainPerSec: 5.0,
+    staminaDrainPerSec: 4.8,
     staminaRegenPerSec: 32,
   },
   medium: {
@@ -99,8 +83,8 @@ const DIFFICULTY_TUNING: Record<JafaritoDifficulty, JafaritoDifficultyTuning> = 
     doorOpenDelay: 1.05,
     searchDuration: 8.0,
     detectsFlashlight: false,
-    staminaDrainPerSec: 22,
-    staminaRegenPerSec: 15,
+    staminaDrainPerSec: 24,
+    staminaRegenPerSec: 14,
   },
   hard: {
     patrolSpeed: 3.15,
@@ -111,7 +95,7 @@ const DIFFICULTY_TUNING: Record<JafaritoDifficulty, JafaritoDifficultyTuning> = 
     doorOpenDelay: 0.68,
     searchDuration: 11.5,
     detectsFlashlight: true,
-    staminaDrainPerSec: 23,
+    staminaDrainPerSec: 24,
     staminaRegenPerSec: 14,
   },
   impossible: {
@@ -128,21 +112,6 @@ const DIFFICULTY_TUNING: Record<JafaritoDifficulty, JafaritoDifficultyTuning> = 
   },
 };
 
-const ALL_CAR_PARTS: JafaritoCarPartId[] = [
-  'car_battery',
-  'car_key',
-  'engine_part',
-  'spare_wheel',
-  'fuel_can',
-];
-
-const ALL_MAIN_DOOR_LOCKS: JafaritoLockId[] = [
-  'main_chain_lock',
-  'main_brass_lock',
-  'main_gear_lock',
-  'main_cipher_lock',
-];
-
 interface RemoteSurvivorVisual {
   group: THREE.Group;
   light: THREE.SpotLight;
@@ -156,16 +125,12 @@ interface RemoteSurvivorVisual {
 export interface JafaritoEngineCallbacks {
   onHudUpdate: (hud: JafaritoHudSnapshot) => void;
   onStoryBeat?: (beat: JafaritoStoryBeat) => void;
-  onOpenDiscovery?: (clueId: string) => void;
-  onOpenSurveillancePuzzle: () => void;
-  onOpenGearPuzzle: () => void;
-  onOpenCarAssemblyModal: () => void;
-  onOpenMainDoorLocksModal: () => void;
-  onOpenSymbolCipherModal: () => void;
+  onOpenBreakerPuzzle: () => void;
+  onOpenKeypadModal: () => void;
   onRequestPause: () => void;
   onCheckpointUpdate?: (cp: JafaritoCheckpointData) => void;
   onGameOver: (reasonAr: string, elapsedSec: number) => void;
-  onVictory: (elapsedSec: number, endingType: JafaritoEndingType) => void;
+  onVictory: (elapsedSec: number) => void;
   onEmitPlayerState?: (st: {
     x: number;
     y: number;
@@ -190,6 +155,7 @@ export interface JafaritoEngineOptions {
   settings: GameSettings;
   isOnlineCoop?: boolean;
   isCoopHost?: boolean;
+  keypadSecretCode?: string;
   initialCheckpoint?: JafaritoCheckpointData | null;
   callbacks: JafaritoEngineCallbacks;
 }
@@ -201,6 +167,7 @@ export class JafaritoEngine {
   private tuning: JafaritoDifficultyTuning;
   private isOnlineCoop: boolean;
   private isCoopHost: boolean;
+  private keypadSecret: string;
   private callbacks: JafaritoEngineCallbacks;
 
   private renderer: THREE.WebGLRenderer;
@@ -220,12 +187,12 @@ export class JafaritoEngine {
   private flashlightMeshGeoms: THREE.BufferGeometry[] = [];
 
   // Player state & smooth movement kinematics
-  private playerPos = new THREE.Vector3(0, 0, 10.6);
+  private playerPos = new THREE.Vector3(0, 0, 9.6);
   private velX = 0;
   private velZ = 0;
-  private yaw = 0; // Facing North into the High-Ceiling Main Hall (-Z is forward at yaw=0)
+  private yaw = Math.PI; // Facing into grand marble foyer initially (toward -Z)
   private pitch = 0;
-  private smoothYaw = 0;
+  private smoothYaw = Math.PI;
   private smoothPitch = 0;
   private smoothEyeHeight = 1.62;
   private strideClock = 0;
@@ -237,19 +204,19 @@ export class JafaritoEngine {
   private activeHidingSpot: HidingSpotDef | null = null;
   private witnessedHidingSpotId: string | null = null;
 
-  // Estate Inventory, Puzzles & Dual-Ending Progression
-  private collectedTools = new Set<JafaritoToolId>();
-  private collectedCarParts = new Set<JafaritoCarPartId>();
-  private installedCarParts = new Set<JafaritoCarPartId>();
-  private unlockedLocks = new Set<JafaritoLockId>();
-  private solvedPuzzles = new Set<JafaritoPuzzleId>();
-  private discoveredClues = new Set<string>();
-  private carStarted = false;
-  private carEscapeTimer = 0;
+  // Inventory & Progression
+  private fusesCollected = 0;
+  private fusesPlaced = 0;
+  private breakerFixed = false;
+  private hasCrowbar = false;
+  private shedCrateOpened = false;
+  private hasStudyKey = false;
+  private hasMasterKey = false;
+  private foundKeypadNote = false;
   private frontDoorUnlocked = false;
 
   // Monster AI state
-  private monsterPos = new THREE.Vector3(-10.5, 4.25, -3.0);
+  private monsterPos = new THREE.Vector3(-6.4, 0, -5.0);
   private monsterYaw = 0;
   private monsterState: 'patrol' | 'listen' | 'search' | 'chase' | 'doorInteract' = 'patrol';
   private monsterAnim: JafaritoAnimName = 'walk';
@@ -263,17 +230,10 @@ export class JafaritoEngine {
   private lastSawPlayerAt = -99;
   private lastHeardAt = -99;
 
-  // Scratch vectors to avoid per-frame allocations inside AI loops
-  private readonly tmpDir = new THREE.Vector3();
-  private readonly tmpFwd = new THREE.Vector3();
-  private readonly tmpMid = new THREE.Vector3();
-  private readonly tmpSegMid = new THREE.Vector3();
-  private readonly tmpLook = new THREE.Vector3();
-
   // Remote co-op survivors
   private remoteSurvivors = new Map<string, RemoteSurvivorVisual>();
 
-  // Input flags & timers
+  // Input flags
   private keys = new Set<string>();
   private touchMoveX = 0;
   private touchMoveY = 0;
@@ -283,7 +243,6 @@ export class JafaritoEngine {
   private captureSequenceTimer = 0;
   private elapsedSec = 0;
   private footstepTimer = 0;
-  private woodCreakCooldown = 0;
   private monsterStepTimer = 0.6;
   private heartbeatTimer = 0;
   private thunderTimer = 18;
@@ -298,8 +257,6 @@ export class JafaritoEngine {
   private rafId = 0;
   private lastFrameMs = performance.now();
   private disposed = false;
-  private isSoftwareGl: boolean;
-  private resizeObserver: ResizeObserver | null = null;
 
   constructor(container: HTMLElement, options: JafaritoEngineOptions) {
     this.container = container;
@@ -308,31 +265,21 @@ export class JafaritoEngine {
     this.settings = options.settings;
     this.isOnlineCoop = Boolean(options.isOnlineCoop);
     this.isCoopHost = options.isCoopHost ?? true;
+    this.keypadSecret = options.keypadSecretCode || '4729';
     this.callbacks = options.callbacks;
-    this.isSoftwareGl = detectSoftwareWebGL();
-    const constrainedGpu = isConstrainedMobileGpu();
 
-    const { width: w, height: h } = getSafeMountSize(container);
+    const w = Math.max(320, container.clientWidth || window.innerWidth);
+    const h = Math.max(240, container.clientHeight || window.innerHeight);
 
-    const preset = getGraphicsPreset(this.settings.graphicsQuality, this.isSoftwareGl);
-    this.renderer = createSafeWebGLRenderer({
-      antialias: !this.isSoftwareGl && !constrainedGpu && preset.antialias,
-    });
-    const dpr = Math.min(window.devicePixelRatio || 1, preset.dprCap);
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    const dpr = Math.min(window.devicePixelRatio || 1, this.settings.graphicsQuality === 'low' ? 1 : 2);
     this.renderer.setPixelRatio(dpr * (this.settings.renderScale ?? 1));
     this.renderer.setSize(w, h);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl && !constrainedGpu && preset.shadowEnabled;
+    this.renderer.shadowMap.enabled = this.settings.graphicsQuality !== 'low';
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure =
-      options.difficulty === 'easy'
-        ? 1.28
-        : options.difficulty === 'medium'
-        ? 1.18
-        : options.difficulty === 'hard'
-        ? 0.96
-        : 0.86;
+    this.renderer.toneMappingExposure = options.difficulty === 'impossible' ? 0.95 : 1.15;
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
@@ -340,88 +287,61 @@ export class JafaritoEngine {
     container.appendChild(this.renderer.domElement);
 
     const isImpossible = options.difficulty === 'impossible';
-    const isLitMode = options.difficulty === 'easy' || options.difficulty === 'medium';
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(
-      options.difficulty === 'easy'
-        ? '#111622'
-        : options.difficulty === 'medium'
-        ? '#0c101a'
-        : isImpossible
-        ? '#010102'
-        : '#050608'
-    );
+    this.scene.background = new THREE.Color(isImpossible ? '#010102' : '#080709');
     const fogDensity =
       options.difficulty === 'easy'
-        ? 0.008
+        ? 0.02
         : options.difficulty === 'medium'
-        ? 0.014
+        ? 0.03
         : options.difficulty === 'hard'
-        ? 0.048
-        : 0.088;
-    this.scene.fog = new THREE.FogExp2(
-      isLitMode ? '#0e1118' : isImpossible ? '#010103' : '#08090c',
-      fogDensity
-    );
+        ? 0.044
+        : 0.095;
+    this.scene.fog = new THREE.FogExp2(isImpossible ? '#010103' : '#0b090a', fogDensity);
 
-    if (!this.isSoftwareGl && !constrainedGpu) {
-      const builtEnv = buildSafeRoomEnvironment(this.renderer, new RoomEnvironment(), 0.04);
-      if (builtEnv) {
-        this.pmremGen = builtEnv.pmrem;
-        this.envRT = builtEnv.envRT;
-        this.scene.environment = builtEnv.envRT.texture;
-        this.scene.environmentIntensity =
-          options.difficulty === 'easy'
-            ? 0.78
-            : options.difficulty === 'medium'
-            ? 0.58
-            : options.difficulty === 'hard'
-            ? 0.15
-            : 0.03;
-      }
-    }
+    // Subtle PBR studio reflections for metallic keys, cornea, wet gore & wood polish
+    this.pmremGen = new THREE.PMREMGenerator(this.renderer);
+    this.envRT = this.pmremGen.fromScene(new RoomEnvironment(), 0.04);
+    this.scene.environment = this.envRT.texture;
+    this.scene.environmentIntensity =
+      options.difficulty === 'easy'
+        ? 0.42
+        : options.difficulty === 'medium'
+        ? 0.3
+        : options.difficulty === 'hard'
+        ? 0.18
+        : 0.02;
 
-    this.camera = new THREE.PerspectiveCamera(this.settings.fov ?? 72, w / h, 0.08, 120);
+    this.camera = new THREE.PerspectiveCamera(this.settings.fov ?? 72, w / h, 0.08, 88);
     this.scene.add(this.camera);
 
+    // House ambient light strictly matched to difficulty (pitch-black in impossible)
     const hemiIntensity =
       options.difficulty === 'easy'
-        ? 1.35
+        ? 0.62
         : options.difficulty === 'medium'
-        ? 1.0
+        ? 0.46
         : options.difficulty === 'hard'
-        ? 0.22
-        : 0.05;
+        ? 0.28
+        : 0.02;
     this.hemiLight = new THREE.HemisphereLight(
-      options.difficulty === 'easy'
-        ? '#fff3db'
-        : options.difficulty === 'medium'
-        ? '#e7decb'
-        : isImpossible
-        ? '#090a10'
-        : '#524c47',
-      options.difficulty === 'easy'
-        ? '#574637'
-        : options.difficulty === 'medium'
-        ? '#44362b'
-        : isImpossible
-        ? '#020203'
-        : '#17120e',
+      isImpossible ? '#05060a' : '#78716c',
+      isImpossible ? '#010102' : '#261a14',
       hemiIntensity
     );
     this.scene.add(this.hemiLight);
 
-    // Build The Abandoned Estate & apply lighting difficulty
+    // Build 3-story Haunted House & apply lighting mode
     this.world = buildHauntedHouseWorld();
-    this.world.setLightingDifficulty(options.difficulty);
+    this.world.setLightingDifficulty(options.difficulty, false);
     this.scene.add(this.world.group);
 
     // Build Bone-Rigged Jafarito Monster
     this.jafarito = createJafaritoRig();
     if (options.difficulty === 'impossible') {
-      this.monsterPos.set(0, 0, -5.5);
+      this.monsterPos.set(0, 0, -6.5);
     } else {
-      this.monsterPos.set(-10.5, 4.25, -3.0);
+      this.monsterPos.set(-9.2, 4.0, -6.2);
     }
     this.jafarito.root.position.copy(this.monsterPos);
     this.scene.add(this.jafarito.root);
@@ -450,6 +370,7 @@ export class JafaritoEngine {
     lensMesh.position.z = -0.142;
     this.flashlightGroup.add(lensMesh);
 
+    // Positioned cleanly in bottom-left hand view
     this.flashlightGroup.position.set(-0.26, -0.22, -0.38);
     this.flashlightGroup.rotation.set(0.05, 0.08, 0);
     this.camera.add(this.flashlightGroup);
@@ -458,26 +379,23 @@ export class JafaritoEngine {
     this.flashlightTarget.position.set(0, 0, -10);
     this.camera.add(this.flashlightTarget);
 
-    this.flashlightSpot = new THREE.SpotLight('#fff7db', 5.4, 28, Math.PI * 0.22, 0.45, 1.35);
+    this.flashlightSpot = new THREE.SpotLight('#fff7db', 5.2, 28, Math.PI * 0.22, 0.45, 1.35);
     this.flashlightSpot.position.set(-0.24, -0.18, -0.42);
     this.flashlightSpot.target = this.flashlightTarget;
-    this.flashlightSpot.castShadow = !this.isSoftwareGl && !constrainedGpu && preset.shadowEnabled;
-    this.flashlightSpot.shadow.mapSize.set(preset.shadowMapSize, preset.shadowMapSize);
+    this.flashlightSpot.castShadow = this.settings.graphicsQuality !== 'low';
+    this.flashlightSpot.shadow.mapSize.set(1024, 1024);
     this.flashlightSpot.shadow.bias = -0.0005;
     this.flashlightSpot.shadow.normalBias = 0.02;
     this.camera.add(this.flashlightSpot);
 
+    // Restore optional checkpoint progress if resuming
     if (options.initialCheckpoint) {
       this.applyCheckpointState(options.initialCheckpoint);
     }
+    this.world.setLightingDifficulty(options.difficulty, this.breakerFixed);
 
+    // Spawn house listeners
     window.addEventListener('resize', this.handleResize);
-    if (typeof ResizeObserver !== 'undefined') {
-      this.resizeObserver = new ResizeObserver(() => this.handleResize());
-      this.resizeObserver.observe(container);
-    }
-    this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
-    this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('mousemove', this.handleMouseMove);
@@ -491,41 +409,20 @@ export class JafaritoEngine {
   }
 
   private applyCheckpointState(cp: JafaritoCheckpointData): void {
-    this.collectedTools = new Set(cp.collectedTools ?? []);
-    this.collectedCarParts = new Set(cp.collectedCarParts ?? []);
-    this.installedCarParts = new Set(cp.installedCarParts ?? []);
-    this.unlockedLocks = new Set(cp.unlockedLocks ?? []);
-    this.solvedPuzzles = new Set(cp.solvedPuzzles ?? []);
-    this.discoveredClues = new Set(cp.discoveredClues ?? []);
-
-    // Mark matching world pickups as collected
-    for (const p of this.world.pickups) {
-      if (p.kind.category === 'tool' && this.collectedTools.has(p.kind.toolId)) {
-        p.collected = true;
-      } else if (p.kind.category === 'car_part' && this.collectedCarParts.has(p.kind.partId)) {
-        p.collected = true;
-      } else if (p.kind.category === 'clue' && this.discoveredClues.has(p.kind.clueId)) {
-        p.collected = true;
-      }
+    this.fusesPlaced = cp.fusesPlaced;
+    this.breakerFixed = cp.breakerFixed;
+    this.hasStudyKey = cp.hasStudyKey;
+    this.hasMasterKey = cp.hasMasterKey;
+    this.hasCrowbar = cp.hasCrowbar;
+    this.foundKeypadNote = cp.foundKeypadCode;
+    if (cp.breakerFixed) {
+      this.fusesCollected = 3;
     }
-
-    if (this.unlockedLocks.has('storage_door')) {
-      const storageDoor = this.world.doors.find((d) => d.id === 'door_storage_room');
-      if (storageDoor) storageDoor.lockedKey = 'none';
-    }
-    if (this.unlockedLocks.has('secret_library')) {
-      const secretDoor = this.world.doors.find((d) => d.id === 'secret_library_door');
-      if (secretDoor) {
-        secretDoor.lockedKey = 'none';
-        secretDoor.isOpen = true;
-      }
-    }
-    this.checkMainDoorFullUnlock(false);
   }
 
   private showToast(msg: string): void {
     this.alertToastAr = msg;
-    this.alertToastTimer = 3.4;
+    this.alertToastTimer = 3.2;
   }
 
   private triggerStoryBeat(id: JafaritoStoryBeatId): void {
@@ -534,31 +431,10 @@ export class JafaritoEngine {
     this.callbacks.onStoryBeat?.(GAMEPLAY_STORY_BEATS[id]);
   }
 
-  private alertMonsterTo(pos: THREE.Vector3, noiseSpike: number): void {
-    this.noiseLevel = Math.min(100, Math.max(this.noiseLevel, noiseSpike));
-    if (!this.isOnlineCoop || this.isCoopHost) {
-      if (this.monsterState !== 'chase') {
-        this.monsterState = 'listen';
-        this.monsterListenTimer = 0.85;
-        this.monsterInvestigatePos = pos.clone();
-        this.monsterPath = this.world.findPathWaypoints(this.monsterPos, pos);
-        this.monsterPathIdx = 0;
-        jafaritoAudio.playVoiceLine('house_intruder');
-      }
-    }
-  }
-
-  private handleContextLost = (e: Event) => {
-    e.preventDefault();
-  };
-
-  private handleContextRestored = () => {
-    this.handleResize();
-  };
-
   private handleResize = () => {
     if (this.disposed) return;
-    const { width: w, height: h } = getSafeMountSize(this.container);
+    const w = Math.max(320, this.container.clientWidth || window.innerWidth);
+    const h = Math.max(240, this.container.clientHeight || window.innerHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
@@ -577,7 +453,7 @@ export class JafaritoEngine {
   };
 
   private handleMouseMove = (e: MouseEvent) => {
-    if (this.paused || this.gameEnded || this.captureSequenceTimer > 0 || this.carEscapeTimer > 0) return;
+    if (this.paused || this.gameEnded || this.captureSequenceTimer > 0) return;
     if (document.pointerLockElement !== this.renderer.domElement) return;
     const sens = 0.0022 * (this.settings.cameraSensitivity || 1);
     this.yaw -= e.movementX * sens;
@@ -592,7 +468,7 @@ export class JafaritoEngine {
       this.callbacks.onRequestPause();
       return;
     }
-    if (this.paused || this.gameEnded || this.captureSequenceTimer > 0 || this.carEscapeTimer > 0) return;
+    if (this.paused || this.gameEnded || this.captureSequenceTimer > 0) return;
     if (e.code === 'KeyF') {
       this.toggleFlashlight();
     } else if (e.code === 'KeyE') {
@@ -611,14 +487,11 @@ export class JafaritoEngine {
   public applySettings(settings: GameSettings): void {
     this.settings = settings;
     jafaritoAudio.applySettings(settings);
-    const constrainedGpu = isConstrainedMobileGpu();
-    const preset = getGraphicsPreset(settings.graphicsQuality, this.isSoftwareGl);
     this.camera.fov = settings.fov ?? 72;
     this.camera.updateProjectionMatrix();
-    const dpr = Math.min(window.devicePixelRatio || 1, preset.dprCap);
+    const dpr = Math.min(window.devicePixelRatio || 1, settings.graphicsQuality === 'low' ? 1 : 1.75);
     this.renderer.setPixelRatio(dpr * (settings.renderScale ?? 1));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl && !constrainedGpu && preset.shadowEnabled;
-    this.flashlightSpot.castShadow = !this.isSoftwareGl && !constrainedGpu && preset.shadowEnabled;
+    this.renderer.shadowMap.enabled = settings.graphicsQuality !== 'low';
   }
 
   public setPaused(p: boolean): void {
@@ -642,7 +515,7 @@ export class JafaritoEngine {
   }
 
   public addLookDelta(dx: number, dy: number): void {
-    if (this.paused || this.gameEnded || this.captureSequenceTimer > 0 || this.carEscapeTimer > 0) return;
+    if (this.paused || this.gameEnded || this.captureSequenceTimer > 0) return;
     const sens = 0.0042 * (this.settings.cameraSensitivity || 1);
     this.yaw -= dx * sens;
     this.pitch = THREE.MathUtils.clamp(this.pitch - dy * sens, -1.25, 1.25);
@@ -680,6 +553,7 @@ export class JafaritoEngine {
     this.yaw = spot.peekYaw;
     this.pitch = 0;
     this.isCrouching = spot.kind !== 'closet';
+    // If Jafarito currently has clear line-of-sight, it remembers seeing you hide!
     if (this.monsterState === 'chase' && this.monsterPos.distanceTo(spot.standPos) < 9.5) {
       this.witnessedHidingSpotId = spot.id;
     } else {
@@ -689,369 +563,170 @@ export class JafaritoEngine {
     this.emitHud();
   }
 
-  // =========================================================================
-  // INTERACTIVE PUZZLES & DUAL-ESCAPE HANDLERS (called by PlayView modals)
-  // =========================================================================
-  public completeSurveillancePuzzle(): void {
-    if (this.solvedPuzzles.has('surveillance_panel')) return;
-    this.solvedPuzzles.add('surveillance_panel');
-    this.collectedTools.add('storage_key');
-    jafaritoAudio.playLockClick(true);
-    this.showToast('تمت مزامنة كاميرات المراقبة! حصلتَ على مفتاح غرفة التخزين.');
-    this.triggerStoryBeat('surveillance_truth');
-    this.callbacks.onEmitWorldEvent?.('puzzle_solved', 'surveillance_panel', true);
+  public completeBreakerPuzzle(): void {
+    if (this.breakerFixed) return;
+    this.breakerFixed = true;
+    this.fusesPlaced = 3;
+    this.world.setLightingDifficulty(this.difficulty, true);
+    jafaritoAudio.playBreakerSpark();
+    this.showToast('تم تشغيل الكهرباء ولوحة الباب الرئيسي!');
+    this.triggerStoryBeat('power_restored');
+    this.callbacks.onEmitWorldEvent?.('breaker_fixed', 'breaker_box', true);
     this.saveCheckpoint();
     this.emitHud();
   }
 
-  public completeGearPuzzle(): void {
-    if (this.solvedPuzzles.has('gear_mechanism')) return;
-    this.solvedPuzzles.add('gear_mechanism');
-    this.collectedTools.add('gear_part');
-    this.collectedCarParts.add('engine_part');
-    jafaritoAudio.playCarRepair();
-    this.showToast('أصلحتَ التروس! حصلتَ على قطعة محرك السيارة + ترس ميكانيكي!');
-    this.alertMonsterTo(this.playerPos, 72);
-    this.callbacks.onEmitWorldEvent?.('puzzle_solved', 'gear_mechanism', true);
-    this.saveCheckpoint();
-    this.emitHud();
-  }
-
-  public installCarPart(partId: JafaritoCarPartId): boolean {
-    if (!this.collectedCarParts.has(partId) || this.installedCarParts.has(partId)) {
+  public submitKeypadCode(entered: string): boolean {
+    if (entered.trim() !== this.keypadSecret) {
+      jafaritoAudio.playKeypadTone('error');
+      this.showToast('الرمز السري غير صحيح!');
       return false;
     }
-    this.installedCarParts.add(partId);
-    jafaritoAudio.playCarRepair();
-    this.showToast(`تم تركيب القطعة في السيارة (${this.installedCarParts.size}/5)`);
-    this.triggerStoryBeat('car_repair_progress');
-    this.alertMonsterTo(this.world.garageCarPos, 76);
-    this.callbacks.onEmitWorldEvent?.('car_part_installed', partId, true);
-    this.saveCheckpoint();
-    this.emitHud();
-    return true;
-  }
-
-  public startCarAndEscape(): boolean {
-    if (this.carStarted || this.gameEnded) return false;
-    const ready = ALL_CAR_PARTS.every((p) => this.installedCarParts.has(p));
-    if (!ready) {
-      jafaritoAudio.playLockClick(false);
-      this.showToast(`السيارة غير جاهزة! (${this.installedCarParts.size}/5 قطع مثبّتة)`);
+    if (!this.hasMasterKey) {
+      jafaritoAudio.playKeypadTone('error');
+      this.showToast('الكود صحيح لكنك تحتاج المفتاح الرئيسي لفتح القفل!');
       return false;
     }
-    this.carStarted = true;
-    this.unlockedLocks.add('garage_shutter');
-    const shutter = this.world.doors.find((d) => d.id === 'garage_shutter_door');
-    if (shutter) {
-      shutter.lockedKey = 'none';
-      shutter.isOpen = true;
-    }
-    jafaritoAudio.playCarEngineStart();
-    jafaritoAudio.playEscapeCarHorn();
-    this.triggerStoryBeat('escape_ready');
-    this.showToast('اشتعل المحرك! بوابة المرآب تفتح الآن...');
-    this.callbacks.onEmitWorldEvent?.('car_started', 'garage_car', true);
-    this.carEscapeTimer = 1.65;
-    this.emitHud();
-    return true;
-  }
-
-  public unlockMainDoorStage(
-    lockId: 'main_chain_lock' | 'main_brass_lock' | 'main_gear_lock' | 'main_cipher_lock'
-  ): boolean {
-    if (this.unlockedLocks.has(lockId)) return true;
-
-    if (lockId === 'main_chain_lock') {
-      if (!this.collectedTools.has('bolt_cutters')) {
-        jafaritoAudio.playLockClick(false);
-        this.showToast('تحتاج قطّاعة الأقفال الحديدية (من غرفة التخزين)!');
-        return false;
-      }
-      this.unlockedLocks.add('main_chain_lock');
-      jafaritoAudio.playLockClick(true);
-      this.showToast('تم قص السلاسل الحديدية عن البوابة!');
-      this.alertMonsterTo(this.world.frontDoorPos, 85);
-    } else if (lockId === 'main_brass_lock') {
-      if (!this.collectedTools.has('brass_key')) {
-        jafaritoAudio.playLockClick(false);
-        this.showToast('تحتاج مفتاح النحاس العتيق (وراء الممر السري للمكتبة)!');
-        return false;
-      }
-      this.unlockedLocks.add('main_brass_lock');
-      jafaritoAudio.playLockClick(true);
-      this.showToast('انفتح القفل النحاسي العتيق!');
-    } else if (lockId === 'main_gear_lock') {
-      if (!this.collectedTools.has('gear_part') || !this.collectedTools.has('wrench')) {
-        jafaritoAudio.playLockClick(false);
-        this.showToast('تحتاج الترس الميكانيكي ومفتاح الربط لإصلاح ترس البوابة!');
-        return false;
-      }
-      this.unlockedLocks.add('main_gear_lock');
-      jafaritoAudio.playCarRepair();
-      this.showToast('تم تركيب ترس آلية البوابة الرئيسية!');
-    } else if (lockId === 'main_cipher_lock') {
-      this.callbacks.onOpenSymbolCipherModal();
-      return false;
-    }
-
-    this.triggerStoryBeat('main_door_progress');
-    this.callbacks.onEmitWorldEvent?.('lock_unlocked', lockId, true);
-    this.checkMainDoorFullUnlock(true);
-    this.saveCheckpoint();
-    this.emitHud();
-    return true;
-  }
-
-  public solveSymbolCipher(sequence: EstateSymbolId[]): boolean {
-    const ok =
-      sequence.length === MAIN_CIPHER_SOLUTION.length &&
-      sequence.every((sym, idx) => sym === MAIN_CIPHER_SOLUTION[idx]);
-    if (!ok) {
-      jafaritoAudio.playLockClick(false);
-      this.showToast('ترتيب الرموز غير صحيح! راجع الملاحظات الأربعة في حقيبتك.');
-      return false;
-    }
-    this.solvedPuzzles.add('symbol_cipher');
-    this.unlockedLocks.add('main_cipher_lock');
-    jafaritoAudio.playLockClick(true);
-    this.showToast('تم فك قفل الرموز الأثري بنجاح!');
-    this.triggerStoryBeat('main_door_progress');
-    this.callbacks.onEmitWorldEvent?.('lock_unlocked', 'main_cipher_lock', true);
-    this.checkMainDoorFullUnlock(true);
-    this.saveCheckpoint();
-    this.emitHud();
-    return true;
-  }
-
-  private checkMainDoorFullUnlock(emitSound: boolean): void {
-    if (!ALL_MAIN_DOOR_LOCKS.every((id) => this.unlockedLocks.has(id))) return;
+    jafaritoAudio.playKeypadTone('success');
     this.frontDoorUnlocked = true;
     const front = this.world.doors.find((d) => d.id === 'front_exit_door');
     if (front) {
       front.lockedKey = 'none';
       front.isOpen = true;
     }
-    const gate = this.world.doors.find((d) => d.id === 'yard_main_gate');
-    if (gate) {
-      gate.lockedKey = 'none';
-      gate.isOpen = true;
-    }
-    if (emitSound) {
-      jafaritoAudio.playDoorSound('open');
-      this.triggerStoryBeat('escape_ready');
-      this.showToast('فُتحت البوابة الرئيسية! اركض عبر الساحة إلى المخرج الآن!');
-    }
+    this.showToast('تم فتح الباب الرئيسي! اهرب عبر ممر الحديقة الآن!');
+    this.triggerStoryBeat('final_sprint');
+    this.callbacks.onEmitWorldEvent?.('front_door_unlocked', 'front_exit_door', true);
+    this.emitHud();
+    return true;
   }
 
   public triggerInteract(): void {
-    if (this.paused || this.gameEnded || this.captureSequenceTimer > 0 || this.carEscapeTimer > 0) return;
+    if (this.paused || this.gameEnded || this.captureSequenceTimer > 0) return;
 
+    // If hiding, exit hiding spot
     if (this.activeHidingSpot) {
       this.toggleHide();
       return;
     }
 
-    // 1. Check nearby Collectible Item or Clue
+    // 1. Check nearby Pickup Item
     const pickup = this.findNearestPickup(2.35);
     if (pickup) {
       this.collectPickup(pickup, true);
       return;
     }
 
-    // 2. Check Nearby Interactive Station
-    const station = this.findNearestStation();
-    if (station) {
-      this.interactWithStation(station);
+    // 2. Check Shed Wooden Crate (requires Crowbar)
+    if (!this.shedCrateOpened && this.playerPos.distanceTo(this.world.shedCratePos) < 2.6) {
+      if (!this.hasCrowbar) {
+        jafaritoAudio.playDoorSound('locked');
+        this.showToast('الصندوق مغلق بمسامير — تحتاج العتلة الحديدية (Crowbar)!');
+      } else {
+        this.shedCrateOpened = true;
+        jafaritoAudio.playDoorSound('slam');
+        this.showToast('تم فتح الصندوق! خذ مفتاح مكتب جعفريتو من داخله.');
+        this.triggerStoryBeat('shed_opened');
+        this.callbacks.onEmitWorldEvent?.('shed_crate_opened', 'shed_crate', true);
+      }
+      this.emitHud();
       return;
     }
 
-    // 3. Check Nearby Hinged / Secret Door
+    // 3. Check Breaker Box in Basement
+    if (this.playerPos.distanceTo(this.world.breakerPos) < 2.5) {
+      if (this.breakerFixed) {
+        this.showToast('لوحة الكهرباء تعمل بالفعل.');
+      } else if (this.fusesCollected < 3) {
+        jafaritoAudio.playDoorSound('locked');
+        this.showToast(`تحتاج ${3 - this.fusesCollected} فيوزات إضافية لإصلاح لوحة الكهرباء!`);
+      } else {
+        if (document.pointerLockElement === this.renderer.domElement) {
+          document.exitPointerLock?.();
+        }
+        this.callbacks.onOpenBreakerPuzzle();
+      }
+      return;
+    }
+
+    // 4. Check Front Escape Door
+    const frontDoor = this.world.doors.find((d) => d.id === 'front_exit_door');
+    if (frontDoor && this.playerPos.distanceTo(this.world.frontDoorPos) < 2.6) {
+      if (!this.breakerFixed) {
+        jafaritoAudio.playDoorSound('locked');
+        this.showToast('لوحة الباب مفصولة! أصلح لوحة الكهرباء في القبو أولاً.');
+      } else if (!this.frontDoorUnlocked) {
+        if (document.pointerLockElement === this.renderer.domElement) {
+          document.exitPointerLock?.();
+        }
+        this.callbacks.onOpenKeypadModal();
+      } else {
+        frontDoor.isOpen = true;
+        jafaritoAudio.playDoorSound('open');
+      }
+      return;
+    }
+
+    // 5. Check Nearby Hinged Door
     const door = this.findNearestDoor(2.55);
     if (door) {
-      this.interactWithDoor(door);
+      if (door.lockedKey === 'study_key' && !this.hasStudyKey) {
+        jafaritoAudio.playDoorSound('locked');
+        this.showToast('باب المكتب مقفل! ابحث عن مفتاح المكتب داخل صندوق المخزن.');
+        return;
+      }
+      if (door.lockedKey === 'study_key' && this.hasStudyKey) {
+        door.lockedKey = 'none';
+        this.showToast('تم فتح قفل مكتب جعفريتو!');
+        this.triggerStoryBeat('study_unlocked');
+      }
+      door.isOpen = !door.isOpen;
+      jafaritoAudio.playDoorSound(door.isOpen ? 'open' : 'close');
+      this.noiseLevel = Math.min(100, this.noiseLevel + 26);
+      this.callbacks.onEmitWorldEvent?.('door_toggle', door.id, door.isOpen);
+      this.emitHud();
       return;
     }
 
-    // 4. Check Nearby Hiding Spot
+    // 6. Check Nearby Hiding Spot
     const hideSpot = this.findNearestHidingSpot(2.35);
     if (hideSpot) {
       this.enterHidingSpot(hideSpot);
     }
   }
 
-  private interactWithStation(st: InteractiveStationDef): void {
-    if (st.id === 'surveillance_panel') {
-      if (this.solvedPuzzles.has('surveillance_panel')) {
-        this.showToast('شاشات المراقبة تمت مزامنتها بالفعل — مفتاح التخزين معك.');
-        return;
-      }
-      this.exitPointerLockIfActive();
-      this.callbacks.onOpenSurveillancePuzzle();
-      return;
-    }
-
-    if (st.id === 'gear_mechanism') {
-      if (this.solvedPuzzles.has('gear_mechanism')) {
-        this.showToast('آلية التروس مفكوكة بالفعل.');
-        return;
-      }
-      if (!this.collectedTools.has('wrench')) {
-        jafaritoAudio.playLockClick(false);
-        this.showToast('البراغي صدئة جداً! ابحث عن مفتاح الربط في المطبخ أولاً.');
-        return;
-      }
-      this.exitPointerLockIfActive();
-      this.callbacks.onOpenGearPuzzle();
-      return;
-    }
-
-    if (st.id === 'basement_valve') {
-      if (this.solvedPuzzles.has('basement_valve_puzzle')) {
-        this.showToast('تم إغلاق البخار وأخذتَ بطارية السيارة.');
-        return;
-      }
-      if (!this.collectedTools.has('basement_valve')) {
-        jafaritoAudio.playLockClick(false);
-        this.showToast('ينقصك صمام الحديد الثقيل! (تفقّد غرفة الحارس في الطابق العلوي)');
-        return;
-      }
-      this.solvedPuzzles.add('basement_valve_puzzle');
-      this.collectedCarParts.add('car_battery');
-      jafaritoAudio.playSecretPassageSlide();
-      this.showToast('أوقفتَ البخار الساخن وحرّرتَ بطارية السيارة!');
-      this.triggerStoryBeat('basement_red_light');
-      this.alertMonsterTo(st.pos, 65);
-      this.callbacks.onEmitWorldEvent?.('puzzle_solved', 'basement_valve_puzzle', true);
-      this.saveCheckpoint();
-      this.emitHud();
-      return;
-    }
-
-    if (st.id === 'library_bookshelf') {
-      const secretDoor = this.world.doors.find((d) => d.id === 'secret_library_door');
-      if (!secretDoor) return;
-      if (this.unlockedLocks.has('secret_library')) {
-        secretDoor.isOpen = !secretDoor.isOpen;
-        jafaritoAudio.playSecretPassageSlide();
-        this.callbacks.onEmitWorldEvent?.('door_toggle', secretDoor.id, secretDoor.isOpen);
-        this.emitHud();
-        return;
-      }
-      if (!this.collectedTools.has('library_book')) {
-        jafaritoAudio.playLockClick(false);
-        this.showToast('توجد فجوة لكتاب في الخزانة! ابحث عن «المجلد الأحمر المشقوق» في غرفة الضيوف العلوية.');
-        return;
-      }
-      this.unlockedLocks.add('secret_library');
-      this.solvedPuzzles.add('library_passage');
-      secretDoor.lockedKey = 'none';
-      secretDoor.isOpen = true;
-      jafaritoAudio.playSecretPassageSlide();
-      this.showToast('انزلقت الخزانة! تم كشف الممر السري للمكتبة!');
-      this.triggerStoryBeat('secret_library_opened');
-      this.alertMonsterTo(st.pos, 82);
-      this.callbacks.onEmitWorldEvent?.('door_toggle', secretDoor.id, true);
-      this.saveCheckpoint();
-      this.emitHud();
-      return;
-    }
-
-    if (st.id === 'garage_car') {
-      this.exitPointerLockIfActive();
-      this.callbacks.onOpenCarAssemblyModal();
-      return;
-    }
-
-    if (st.id === 'garage_shutter') {
-      this.exitPointerLockIfActive();
-      this.callbacks.onOpenCarAssemblyModal();
-      return;
-    }
-
-    if (st.id === 'front_exit_door') {
-      if (this.frontDoorUnlocked) {
-        const front = this.world.doors.find((d) => d.id === 'front_exit_door');
-        if (front) front.isOpen = true;
-        jafaritoAudio.playDoorSound('open');
-        this.emitHud();
-      } else {
-        this.exitPointerLockIfActive();
-        this.callbacks.onOpenMainDoorLocksModal();
-      }
-    }
-  }
-
-  private interactWithDoor(door: DoorRuntime): void {
-    if (door.id === 'front_exit_door') {
-      if (!this.frontDoorUnlocked) {
-        this.exitPointerLockIfActive();
-        this.callbacks.onOpenMainDoorLocksModal();
-        return;
-      }
-    }
-    if (door.id === 'garage_shutter_door' && !this.carStarted) {
-      jafaritoAudio.playLockClick(false);
-      this.showToast('بوابة المرآب لا تفتح إلا بتشغيل سيارة الهروب بعد تركيب القطع الخمس.');
-      return;
-    }
-    if (door.id === 'secret_library_door') {
-      const station = this.world.stations.find((s) => s.id === 'library_bookshelf');
-      if (station) this.interactWithStation(station);
-      return;
-    }
-    if (door.id === 'door_storage_room' && door.lockedKey === 'storage_door') {
-      if (!this.collectedTools.has('storage_key')) {
-        jafaritoAudio.playLockClick(false);
-        this.showToast('غرفة التخزين مقفلة! شغّل وحدة كاميرات المراقبة للحصول على المفتاح.');
-        return;
-      }
-      door.lockedKey = 'none';
-      this.unlockedLocks.add('storage_door');
-      jafaritoAudio.playLockClick(true);
-      this.triggerStoryBeat('storage_breached');
-      this.showToast('فتحتَ باب غرفة التخزين!');
-    }
-
-    door.isOpen = !door.isOpen;
-    jafaritoAudio.playDoorSound(door.isOpen ? 'open' : 'close');
-    this.noiseLevel = Math.min(100, this.noiseLevel + 24);
-    this.callbacks.onEmitWorldEvent?.('door_toggle', door.id, door.isOpen);
-    this.saveCheckpoint();
-    this.emitHud();
-  }
-
   private collectPickup(item: HousePickupItem, emitNet: boolean): void {
     if (item.collected) return;
     item.collected = true;
+    jafaritoAudio.playPickup();
 
-    if (item.kind.category === 'tool') {
-      jafaritoAudio.playPickup();
-      this.collectedTools.add(item.kind.toolId);
-      this.showToast(`تم التقاط أداة: ${item.labelAr}`);
-    } else if (item.kind.category === 'car_part') {
-      jafaritoAudio.playPickup();
-      this.collectedCarParts.add(item.kind.partId);
-      this.showToast(`تم العثور على قطعة سيارة: ${item.labelAr} (${this.collectedCarParts.size}/5)`);
-    } else if (item.kind.category === 'battery') {
-      jafaritoAudio.playPickup();
-      this.battery = Math.min(100, this.battery + 45);
-      this.showToast('تم شحن الكشاف (+45% بطارية)!');
-    } else if (item.kind.category === 'clue') {
-      const clueId = item.kind.clueId;
-      const clue = ESTATE_DISCOVERIES[clueId];
-      if (clue?.kind === 'recording') {
-        jafaritoAudio.playTapePlay();
-      } else {
-        jafaritoAudio.playPickup();
-      }
-      this.discoveredClues.add(clueId);
-      if (this.discoveredClues.size === 1) this.triggerStoryBeat('first_clue');
-      this.showToast(`اكتشاف جديد: ${clue?.titleAr ?? item.labelAr}`);
-      if (emitNet) {
-        this.exitPointerLockIfActive();
-        this.callbacks.onOpenDiscovery?.(clueId);
-      }
+    switch (item.kind) {
+      case 'fuse':
+        this.fusesCollected = Math.min(3, this.fusesCollected + 1);
+        this.showToast(`تم التقاط فيوز كهربائي (${this.fusesCollected}/3)`);
+        if (this.fusesCollected === 1) this.triggerStoryBeat('first_fuse');
+        break;
+      case 'crowbar':
+        this.hasCrowbar = true;
+        this.showToast('تم التقاط العتلة الحديدية (Crowbar)!');
+        break;
+      case 'study_key':
+        this.hasStudyKey = true;
+        this.showToast('تم التقاط مفتاح مكتب جعفريتو!');
+        break;
+      case 'master_key':
+        this.hasMasterKey = true;
+        this.showToast('تم التقاط المفتاح الرئيسي للهروب!');
+        break;
+      case 'keypad_note':
+        this.foundKeypadNote = true;
+        this.showToast(`الرمز السري للباب الرئيسي: ${this.keypadSecret}`);
+        this.triggerStoryBeat('study_unlocked');
+        break;
+      case 'battery':
+        this.battery = Math.min(100, this.battery + 45);
+        this.showToast('تم شحن الكشاف (+45% بطارية)!');
+        break;
     }
 
     if (emitNet) {
@@ -1061,21 +736,15 @@ export class JafaritoEngine {
     this.emitHud();
   }
 
-  private exitPointerLockIfActive(): void {
-    if (document.pointerLockElement === this.renderer.domElement) {
-      document.exitPointerLock?.();
-    }
-  }
-
   private saveCheckpoint(): void {
     this.callbacks.onCheckpointUpdate?.({
       difficulty: this.difficulty,
-      collectedTools: Array.from(this.collectedTools),
-      collectedCarParts: Array.from(this.collectedCarParts),
-      installedCarParts: Array.from(this.installedCarParts),
-      unlockedLocks: Array.from(this.unlockedLocks),
-      solvedPuzzles: Array.from(this.solvedPuzzles),
-      discoveredClues: Array.from(this.discoveredClues),
+      fusesPlaced: this.fusesPlaced,
+      breakerFixed: this.breakerFixed,
+      hasStudyKey: this.hasStudyKey,
+      hasMasterKey: this.hasMasterKey,
+      hasCrowbar: this.hasCrowbar,
+      foundKeypadCode: this.foundKeypadNote,
       savedAtIso: new Date().toISOString(),
     });
   }
@@ -1090,32 +759,21 @@ export class JafaritoEngine {
         door.isOpen = Boolean(value);
         if (door.isOpen) door.lockedKey = 'none';
       }
-    } else if (kind === 'puzzle_solved') {
-      const pid = targetId as JafaritoPuzzleId;
-      this.solvedPuzzles.add(pid);
-      if (pid === 'surveillance_panel') this.collectedTools.add('storage_key');
-      if (pid === 'gear_mechanism') {
-        this.collectedTools.add('gear_part');
-        this.collectedCarParts.add('engine_part');
-      }
-      if (pid === 'basement_valve_puzzle') {
-        this.collectedCarParts.add('car_battery');
-      }
-    } else if (kind === 'car_part_installed') {
-      this.installedCarParts.add(targetId as JafaritoCarPartId);
-    } else if (kind === 'lock_unlocked') {
-      this.unlockedLocks.add(targetId as JafaritoLockId);
-      if (targetId === 'main_cipher_lock') this.solvedPuzzles.add('symbol_cipher');
-      this.checkMainDoorFullUnlock(false);
-    } else if (kind === 'car_started') {
-      this.carStarted = true;
-      const shutter = this.world.doors.find((d) => d.id === 'garage_shutter_door');
-      if (shutter) {
-        shutter.lockedKey = 'none';
-        shutter.isOpen = true;
+    } else if (kind === 'breaker_fixed') {
+      this.breakerFixed = true;
+      this.fusesPlaced = 3;
+      this.fusesCollected = 3;
+      this.world.setLightingDifficulty(this.difficulty, true);
+    } else if (kind === 'shed_crate_opened') {
+      this.shedCrateOpened = true;
+    } else if (kind === 'front_door_unlocked') {
+      this.frontDoorUnlocked = true;
+      const front = this.world.doors.find((d) => d.id === 'front_exit_door');
+      if (front) {
+        front.lockedKey = 'none';
+        front.isOpen = true;
       }
     }
-    this.emitHud();
   }
 
   public applyRemoteMonsterState(st: {
@@ -1235,6 +893,7 @@ export class JafaritoEngine {
     let bestD = maxDist;
     for (const p of this.world.pickups) {
       if (p.collected) continue;
+      if (p.id === 'study_key' && !this.shedCrateOpened) continue;
       const d = this.playerPos.distanceTo(p.pos);
       if (d < bestD) {
         bestD = d;
@@ -1244,29 +903,13 @@ export class JafaritoEngine {
     return best;
   }
 
-  private findNearestStation(): InteractiveStationDef | null {
-    let best: InteractiveStationDef | null = null;
-    let bestD = Infinity;
-    for (const s of this.world.stations) {
-      const dy = Math.abs(this.playerPos.y - (s.pos.y - 1.0));
-      const d = Math.hypot(this.playerPos.x - s.pos.x, this.playerPos.z - s.pos.z) + dy * 1.1;
-      if (d <= s.radius && d < bestD) {
-        bestD = d;
-        best = s;
-      }
-    }
-    return best;
-  }
-
   private findNearestDoor(maxDist: number): DoorRuntime | null {
     let best: DoorRuntime | null = null;
     let bestD = maxDist;
     for (const d of this.world.doors) {
-      const midX = d.hingePos.x;
-      const midZ = d.hingePos.z;
-      const dist =
-        Math.hypot(this.playerPos.x - midX, this.playerPos.z - midZ) +
-        Math.abs(this.playerPos.y - d.hingePos.y) * 1.4;
+      const midX = d.axis === 'x' ? d.hingePos.x + d.width * 0.5 : d.hingePos.x;
+      const midZ = d.axis === 'z' ? d.hingePos.z + d.width * 0.5 : d.hingePos.z;
+      const dist = Math.hypot(this.playerPos.x - midX, this.playerPos.z - midZ) + Math.abs(this.playerPos.y - d.hingePos.y) * 1.4;
       if (dist < bestD) {
         bestD = dist;
         best = d;
@@ -1279,9 +922,7 @@ export class JafaritoEngine {
     let best: HidingSpotDef | null = null;
     let bestD = maxDist;
     for (const h of this.world.hidingSpots) {
-      const dist =
-        Math.hypot(this.playerPos.x - h.standPos.x, this.playerPos.z - h.standPos.z) +
-        Math.abs(this.playerPos.y - h.floorY) * 1.6;
+      const dist = Math.hypot(this.playerPos.x - h.standPos.x, this.playerPos.z - h.standPos.z) + Math.abs(this.playerPos.y - h.floorY) * 1.6;
       if (dist < bestD) {
         bestD = dist;
         best = h;
@@ -1290,7 +931,7 @@ export class JafaritoEngine {
     return best;
   }
 
-  private collidesAt(x: number, y: number, z: number, radius = 0.38): boolean {
+  private collidesAt(x: number, y: number, z: number, radius = 0.42): boolean {
     const bodyMinY = y + 0.25;
     const bodyMaxY = y + (this.isCrouching ? 1.1 : 1.72);
     for (const box of this.world.wallColliders) {
@@ -1314,10 +955,7 @@ export class JafaritoEngine {
   private pickNextPatrolPath(): void {
     const keys = Array.from(this.world.waypoints.keys());
     const goal = keys[Math.floor(Math.random() * keys.length)];
-    this.monsterPath = this.world.findPathWaypoints(
-      this.monsterPos,
-      this.world.waypoints.get(goal)!.pos
-    );
+    this.monsterPath = this.world.findPathWaypoints(this.monsterPos, this.world.waypoints.get(goal)!.pos);
     this.monsterPathIdx = 0;
   }
 
@@ -1325,30 +963,32 @@ export class JafaritoEngine {
     const distToPlayer = this.monsterPos.distanceTo(this.playerPos);
     const sameFloor = Math.abs(this.monsterPos.y - this.playerPos.y) < 1.9;
 
+    // Vision detection (blocked if player cleanly hidden and unwitnessed)
     const playerHiddenSafe =
       this.activeHidingSpot !== null &&
       this.witnessedHidingSpotId !== this.activeHidingSpot.id;
 
     let canSeePlayer = false;
     if (!playerHiddenSafe && distToPlayer < this.tuning.visionRange && sameFloor) {
-      this.tmpDir.subVectors(this.playerPos, this.monsterPos);
-      this.tmpDir.y = 0;
-      this.tmpDir.normalize();
-      this.tmpFwd.set(Math.sin(this.monsterYaw), 0, Math.cos(this.monsterYaw));
-      const dot = this.tmpFwd.dot(this.tmpDir);
+      const dirToP = new THREE.Vector3().subVectors(this.playerPos, this.monsterPos);
+      dirToP.y = 0;
+      dirToP.normalize();
+      const fwd = new THREE.Vector3(Math.sin(this.monsterYaw), 0, Math.cos(this.monsterYaw));
+      const dot = fwd.dot(dirToP);
       const beamSpotted =
         this.tuning.detectsFlashlight && this.flashlightOn && distToPlayer < 13.5;
       if (dot > this.tuning.visionCos || distToPlayer < 3.4 || beamSpotted) {
+        // Check closed doors along sightline
         let blocked = false;
-        this.tmpSegMid.lerpVectors(this.monsterPos, this.playerPos, 0.5);
         for (const d of this.world.doors) {
           if (d.isOpen) continue;
-          const midX = d.hingePos.x;
-          const midZ = d.hingePos.z;
-          this.tmpMid.set(midX, d.hingePos.y, midZ);
+          const midX = d.axis === 'x' ? d.hingePos.x + d.width * 0.5 : d.hingePos.x;
+          const midZ = d.axis === 'z' ? d.hingePos.z + d.width * 0.5 : d.hingePos.z;
           if (
             Math.abs(this.monsterPos.y - d.hingePos.y) < 1.5 &&
-            this.tmpMid.distanceTo(this.tmpSegMid) < 1.65
+            new THREE.Vector3(midX, d.hingePos.y, midZ).distanceTo(
+              this.monsterPos.clone().lerp(this.playerPos, 0.5)
+            ) < 1.65
           ) {
             blocked = true;
             break;
@@ -1370,13 +1010,13 @@ export class JafaritoEngine {
       this.monsterSearchTimer = this.tuning.searchDuration;
     } else if (
       this.noiseLevel * this.tuning.hearingMultiplier > 36 &&
-      distToPlayer < 18.5 &&
+      distToPlayer < 17.5 &&
       this.elapsedSec - this.lastHeardAt > 2.2
     ) {
       this.lastHeardAt = this.elapsedSec;
       if (this.monsterState !== 'chase') {
         this.monsterState = 'listen';
-        this.monsterListenTimer = 1.0;
+        this.monsterListenTimer = 1.1;
         this.monsterInvestigatePos = this.playerPos.clone();
         this.monsterPath = this.world.findPathWaypoints(this.monsterPos, this.playerPos);
         this.monsterPathIdx = 0;
@@ -1386,6 +1026,7 @@ export class JafaritoEngine {
       }
     }
 
+    // Periodic spooky stalking voice & heavy spider-step thuds
     if (!this.introVoicePlayed && this.elapsedSec > 3.2) {
       this.introVoicePlayed = true;
       jafaritoAudio.playVoiceLine('house_intruder');
@@ -1398,7 +1039,7 @@ export class JafaritoEngine {
       jafaritoAudio.playVoiceLine(Math.random() < 0.65 ? 'laugh_taunt' : 'monologue_forever');
     }
 
-    // Check capture
+    // Check lethal capture!
     if (
       distToPlayer < 1.48 &&
       Math.abs(this.monsterPos.y - this.playerPos.y) < 1.7 &&
@@ -1408,11 +1049,13 @@ export class JafaritoEngine {
       return;
     }
 
+    // Handle active door interaction state
     if (this.monsterState === 'doorInteract' && this.monsterInteractingDoor) {
       this.monsterAnim = 'doorInteract';
       this.monsterDoorWaitTimer -= dt;
       if (this.monsterDoorWaitTimer <= 0) {
         const door = this.monsterInteractingDoor;
+        door.lockedKey = 'none';
         door.isOpen = true;
         jafaritoAudio.playDoorSound('slam');
         this.callbacks.onEmitWorldEvent?.('door_toggle', door.id, true);
@@ -1437,6 +1080,7 @@ export class JafaritoEngine {
       return;
     }
 
+    // Determine target position & speed
     let targetPos: THREE.Vector3 | null = null;
     let speed = this.tuning.patrolSpeed;
 
@@ -1444,7 +1088,7 @@ export class JafaritoEngine {
       speed = this.tuning.chaseSpeed;
       this.monsterAnim = 'chase';
       if (canSeePlayer) {
-        targetPos = this.playerPos;
+        targetPos = this.playerPos.clone();
       } else if (this.monsterInvestigatePos) {
         this.monsterPath = this.world.findPathWaypoints(
           this.monsterPos,
@@ -1476,7 +1120,7 @@ export class JafaritoEngine {
         if (this.monsterPos.distanceTo(wp.pos) < 1.15) {
           this.monsterPathIdx += 1;
         }
-        targetPos = wp.pos;
+        targetPos = wp.pos.clone();
       }
     }
 
@@ -1496,18 +1140,11 @@ export class JafaritoEngine {
         const nx = this.monsterPos.x + (dx / horizDist) * step;
         const nz = this.monsterPos.z + (dz / horizDist) * step;
 
+        // Check if blocked by a closed hinged Door -> enter doorInteract!
         for (const d of this.world.doors) {
-          if (
-            d.isOpen ||
-            d.lockedKey === 'storage_door' ||
-            d.lockedKey === 'secret_library' ||
-            d.lockedKey === 'front_exit' ||
-            d.lockedKey === 'garage_shutter'
-          ) {
-            continue;
-          }
-          const midX = d.hingePos.x;
-          const midZ = d.hingePos.z;
+          if (d.isOpen) continue;
+          const midX = d.axis === 'x' ? d.hingePos.x + d.width * 0.5 : d.hingePos.x;
+          const midZ = d.axis === 'z' ? d.hingePos.z + d.width * 0.5 : d.hingePos.z;
           if (
             Math.abs(this.monsterPos.y - d.hingePos.y) < 1.4 &&
             Math.hypot(nx - midX, nz - midZ) < 1.35
@@ -1536,8 +1173,7 @@ export class JafaritoEngine {
     this.jafarito.root.position.copy(this.monsterPos);
     this.jafarito.root.rotation.y = this.monsterYaw;
     if (canSeePlayer || distToPlayer < 9) {
-      this.tmpLook.set(this.playerPos.x, this.playerPos.y + 1.5, this.playerPos.z);
-      this.jafarito.lookAtWorld(this.tmpLook);
+      this.jafarito.lookAtWorld(new THREE.Vector3(this.playerPos.x, this.playerPos.y + 1.5, this.playerPos.z));
     }
     this.jafarito.setSpeaking(jafaritoAudio.isVoicePlaying());
     this.jafarito.setAnimation(this.monsterAnim);
@@ -1553,12 +1189,15 @@ export class JafaritoEngine {
   }
 
   private triggerCaptureSequence(reasonAr: string): void {
-    if (this.captureSequenceTimer > 0 || this.gameEnded || this.carEscapeTimer > 0) return;
+    if (this.captureSequenceTimer > 0 || this.gameEnded) return;
     this.captureSequenceTimer = 1.45;
     jafaritoAudio.playCaptureSting();
     jafaritoAudio.playVoiceLine('caught_laugh', { force: true });
     gamepadManager.rumble(0.9, 0.9, 420);
-    this.exitPointerLockIfActive();
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock?.();
+    }
+    // Snap dramatic lighting onto Jafarito's face
     this.flashlightOn = true;
     this.flashlightSpot.intensity = 6.5;
     this.showToast(reasonAr);
@@ -1572,27 +1211,32 @@ export class JafaritoEngine {
       return { text: 'اضغط [E / H] للخروج من المخبأ', action: 'hide' };
     }
     const p = this.findNearestPickup(2.35);
-    if (p) return { text: `التقاط / فحص: ${p.labelAr}`, action: 'pickup' };
+    if (p) return { text: `التقاط: ${p.labelAr}`, action: 'pickup' };
 
-    const st = this.findNearestStation();
-    if (st) {
-      if (st.id === 'garage_car') {
-        return {
-          text: `فحص / تجهيز السيارة (${this.installedCarParts.size}/5) [E]`,
-          action: 'station',
-        };
-      }
-      if (st.id === 'front_exit_door') {
-        return {
-          text: this.frontDoorUnlocked
-            ? 'اخرج عبر الساحة إلى البوابة الحديدية!'
-            : `البوابة الرئيسية (${this.unlockedLocks.size >= 4 ? 'جاهزة' : `${ALL_MAIN_DOOR_LOCKS.filter((l) => this.unlockedLocks.has(l)).length}/4 أقفال`}) [E]`,
-          action: 'station',
-        };
-      }
-      return { text: `${st.labelAr} [E]`, action: 'station' };
+    if (!this.shedCrateOpened && this.playerPos.distanceTo(this.world.shedCratePos) < 2.6) {
+      return {
+        text: this.hasCrowbar
+          ? 'كسر صندوق المخزن بالعتلة [E]'
+          : 'صندوق مقفل — يحتاج العتلة الحديدية',
+        action: 'crate',
+      };
     }
-
+    if (this.playerPos.distanceTo(this.world.breakerPos) < 2.5) {
+      return {
+        text: this.breakerFixed
+          ? 'لوحة الكهرباء تعمل ✓'
+          : `فحص لوحة الكهرباء (${this.fusesCollected}/3 فيوز)`,
+        action: 'breaker',
+      };
+    }
+    if (this.playerPos.distanceTo(this.world.frontDoorPos) < 2.6) {
+      return {
+        text: this.frontDoorUnlocked
+          ? 'اخرج إلى الحديقة للهروب!'
+          : 'لوحة الباب الرئيسي للهروب [E]',
+        action: 'front_door',
+      };
+    }
     const d = this.findNearestDoor(2.55);
     if (d) {
       return {
@@ -1600,24 +1244,32 @@ export class JafaritoEngine {
         action: 'door',
       };
     }
-
     const h = this.findNearestHidingSpot(2.35);
     if (h) {
-      return { text: `اختبئ: ${h.labelAr}`, action: 'hide' };
+      return { text: h.labelAr, action: 'hide' };
     }
     return { text: null, action: 'none' };
   }
 
   private computeObjective(): string {
-    if (this.carStarted) {
-      return 'انطلق بالسيارة خارج المرآب عبر الساحة الآن!';
+    if (!this.breakerFixed && this.fusesCollected < 3) {
+      return `ابحث عن الفيوزات الكهربائية (${this.fusesCollected}/3) لإعادة الطاقة في القبو.`;
     }
-    if (this.frontDoorUnlocked) {
-      return 'البوابة الرئيسية مفتوحة! اركض للخارج عبر الساحة إلى البوابة الحديدية!';
+    if (!this.breakerFixed) {
+      return 'توجه إلى لوحة الكهرباء في القبو وركّب الفيوزات الثلاثة!';
     }
-    const carPct = this.installedCarParts.size;
-    const doorLocksOpen = ALL_MAIN_DOOR_LOCKS.filter((id) => this.unlockedLocks.has(id)).length;
-    return `اهرب بأحد مسارين: إصلاح سيارة المرآب (${carPct}/5 قطع) أو فتح البوابة الرئيسية (${doorLocksOpen}/4 أقفال).`;
+    if (!this.hasStudyKey) {
+      return this.hasCrowbar
+        ? 'استخدم العتلة على صندوق المخزن في الحديقة للحصول على مفتاح المكتب.'
+        : 'ابحث عن العتلة الحديدية (في الصالة) لفتح صندوق المخزن بالحديقة.';
+    }
+    if (!this.foundKeypadNote || !this.hasMasterKey) {
+      return 'افتح مكتب جعفريتو للحصول على الرمز السري + المفتاح الرئيسي من الطابق العلوي.';
+    }
+    if (!this.frontDoorUnlocked) {
+      return `عُد للباب الرئيسي وأدخل الكود (${this.keypadSecret}) + المفتاح الرئيسي!`;
+    }
+    return 'الباب مفتوح! اركض للخارج عبر ممر الحديقة إلى البوابة الحديدية للهروب!';
   }
 
   private emitHud(): void {
@@ -1633,13 +1285,14 @@ export class JafaritoEngine {
       monsterState: this.monsterState,
       monsterDistance: Math.round(this.monsterPos.distanceTo(this.playerPos) * 10) / 10,
       elapsedSec: Math.floor(this.elapsedSec),
-      collectedTools: Array.from(this.collectedTools),
-      collectedCarParts: Array.from(this.collectedCarParts),
-      installedCarParts: Array.from(this.installedCarParts),
-      unlockedLocks: Array.from(this.unlockedLocks),
-      solvedPuzzles: Array.from(this.solvedPuzzles),
-      discoveredClues: Array.from(this.discoveredClues),
-      carStarted: this.carStarted,
+      fusesCollected: this.fusesCollected,
+      fusesPlaced: this.fusesPlaced,
+      breakerFixed: this.breakerFixed,
+      hasCrowbar: this.hasCrowbar,
+      shedCrateOpened: this.shedCrateOpened,
+      hasStudyKey: this.hasStudyKey,
+      hasMasterKey: this.hasMasterKey,
+      keypadCode: this.foundKeypadNote ? this.keypadSecret : null,
       frontDoorUnlocked: this.frontDoorUnlocked,
       promptTextAr: prompt.text,
       promptAction: prompt.action,
@@ -1656,6 +1309,7 @@ export class JafaritoEngine {
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameMs) / 1000));
     this.lastFrameMs = now;
 
+    // Poll 14-button PlayStation Controller
     const pad = gamepadManager.poll(this.settings.psBindings);
     if (pad.optionsJustPressed || pad.actions.pause.justPressed) {
       this.callbacks.onRequestPause();
@@ -1666,37 +1320,7 @@ export class JafaritoEngine {
       return;
     }
 
-    // Handle Car Escape Takeoff Sequence
-    if (this.carEscapeTimer > 0) {
-      this.carEscapeTimer -= dt;
-      this.world.updateVisuals(
-        dt,
-        this.elapsedSec,
-        {
-          installedCarParts: Array.from(this.installedCarParts),
-          unlockedLocks: Array.from(this.unlockedLocks),
-          solvedPuzzles: Array.from(this.solvedPuzzles),
-          carStarted: true,
-        },
-        this.playerPos
-      );
-      this.camera.position.lerp(
-        this.tmpLook.set(this.world.garageCarPos.x, 1.35, this.world.garageCarPos.z + 3.2),
-        1 - Math.exp(-5 * dt)
-      );
-      this.camera.lookAt(this.world.garageCarPos.x, 0.9, this.world.garageCarPos.z + 12);
-      this.renderer.render(this.scene, this.camera);
-      if (this.carEscapeTimer <= 0) {
-        this.gameEnded = true;
-        this.exitPointerLockIfActive();
-        jafaritoAudio.stopAmbience();
-        jafaritoAudio.playVictoryDrone();
-        this.callbacks.onVictory(Math.floor(this.elapsedSec), 'car');
-      }
-      return;
-    }
-
-    // Handle Capture Dramatic Sequence
+    // Handle Capture Dramatic Sequence (face lock + voice before Game Over)
     if (this.captureSequenceTimer > 0) {
       this.captureSequenceTimer -= dt;
       const headLook = new THREE.Vector3(this.monsterPos.x, this.monsterPos.y + 2.0, this.monsterPos.z);
@@ -1712,17 +1336,17 @@ export class JafaritoEngine {
       if (this.captureSequenceTimer <= 0) {
         this.gameEnded = true;
         jafaritoAudio.stopAmbience();
-        this.callbacks.onGameOver('أمسك بك السفاح جعفريتو داخل العقار!', Math.floor(this.elapsedSec));
+        this.callbacks.onGameOver('أمسك بك السفاح جعفريتو داخل المنزل!', Math.floor(this.elapsedSec));
       }
       return;
     }
 
     this.elapsedSec += dt;
-    if (this.elapsedSec > 1.0 && !this.triggeredStoryBeats.has('enter_estate')) {
-      this.triggerStoryBeat('enter_estate');
+    if (this.elapsedSec > 1.0 && !this.triggeredStoryBeats.has('enter_mansion')) {
+      this.triggerStoryBeat('enter_mansion');
     }
-    if (this.playerPos.y < -1.8 && !this.triggeredStoryBeats.has('basement_red_light')) {
-      this.triggerStoryBeat('basement_red_light');
+    if (this.playerPos.y < -1.8 && !this.triggeredStoryBeats.has('basement_descent')) {
+      this.triggerStoryBeat('basement_descent');
     }
     this.thunderTimer -= dt;
     if (this.thunderTimer <= 0) {
@@ -1768,8 +1392,6 @@ export class JafaritoEngine {
 
     let targetVelX = 0;
     let targetVelZ = 0;
-    this.woodCreakCooldown = Math.max(0, this.woodCreakCooldown - dt);
-
     if (moving) {
       const len = Math.hypot(inX, inY);
       const nx = inX / Math.max(1, len);
@@ -1787,20 +1409,13 @@ export class JafaritoEngine {
         jafaritoAudio.playFootstep(wantSprint);
       }
 
-      const onCreak = this.world.isOnCreakingWood(this.playerPos.x, this.playerPos.y, this.playerPos.z);
-      if (onCreak && !this.isCrouching && this.woodCreakCooldown <= 0) {
-        this.woodCreakCooldown = wantSprint ? 0.65 : 1.15;
-        jafaritoAudio.playWoodCreak();
-      }
-
-      const targetNoise =
-        (wantSprint ? 88 : this.isCrouching ? 10 : 38) +
-        (onCreak && !this.isCrouching ? 24 : 0);
-      this.noiseLevel = THREE.MathUtils.damp(this.noiseLevel, Math.min(100, targetNoise), 8, dt);
+      const targetNoise = wantSprint ? 88 : this.isCrouching ? 10 : 38;
+      this.noiseLevel = THREE.MathUtils.damp(this.noiseLevel, targetNoise, 8, dt);
     } else {
       this.noiseLevel = THREE.MathUtils.damp(this.noiseLevel, 0, 7, dt);
     }
 
+    // Silky-smooth acceleration & deceleration damping
     this.velX = THREE.MathUtils.damp(this.velX, targetVelX, 15, dt);
     this.velZ = THREE.MathUtils.damp(this.velZ, targetVelZ, 15, dt);
 
@@ -1828,26 +1443,28 @@ export class JafaritoEngine {
     const actualSpeed = Math.hypot(this.velX, this.velZ);
     this.strideClock += dt * (actualSpeed > 0.25 ? actualSpeed * 2.3 : 1.4);
 
-    // Main Exit Door Escape Victory check past Courtyard Perimeter Gate (z > 29)
-    if (this.frontDoorUnlocked && this.playerPos.z > 29.0 && Math.abs(this.playerPos.x) < 5.0) {
+    // Escape Victory check outside front yard wrought-iron gate
+    if (this.frontDoorUnlocked && this.playerPos.z > 25.0 && Math.abs(this.playerPos.x) < 4.5) {
       this.gameEnded = true;
-      this.exitPointerLockIfActive();
+      if (document.pointerLockElement === this.renderer.domElement) {
+        document.exitPointerLock?.();
+      }
       jafaritoAudio.stopAmbience();
       jafaritoAudio.playVictoryDrone();
-      this.callbacks.onVictory(Math.floor(this.elapsedSec), 'main_door');
+      this.callbacks.onVictory(Math.floor(this.elapsedSec));
       return;
     }
 
     // Left-hand Flashlight battery & flicker
     if (this.flashlightOn) {
-      this.battery = Math.max(0, this.battery - 0.95 * dt);
+      this.battery = Math.max(0, this.battery - 1.05 * dt);
       if (this.battery <= 0) {
         this.flashlightOn = false;
         jafaritoAudio.playFlashlightToggle();
         this.showToast('نفدت بطارية الكشاف!');
       }
     }
-    let spotIntensity = this.flashlightOn ? 5.4 : 0;
+    let spotIntensity = this.flashlightOn ? 5.2 : 0;
     if (this.flashlightOn && this.battery < 16) {
       spotIntensity = Math.sin(this.elapsedSec * 29) > 0 ? 3.4 : 0.4;
     }
@@ -1866,6 +1483,7 @@ export class JafaritoEngine {
       dt
     );
 
+    // Camera Placement with smooth crouch/head-bob/look damping
     const targetEyeHeight = this.activeHidingSpot
       ? this.activeHidingSpot.kind === 'closet'
         ? 1.48
@@ -1887,19 +1505,10 @@ export class JafaritoEngine {
     this.camera.rotation.y = this.smoothYaw;
     this.camera.rotation.x = this.smoothPitch;
 
-    this.world.updateVisuals(
-      dt,
-      this.elapsedSec,
-      {
-        installedCarParts: Array.from(this.installedCarParts),
-        unlockedLocks: Array.from(this.unlockedLocks),
-        solvedPuzzles: Array.from(this.solvedPuzzles),
-        carStarted: this.carStarted,
-      },
-      this.playerPos,
-      () => jafaritoAudio.playLightBuzz(0.58)
-    );
+    // Update Haunted House + Doors + Pickups
+    this.world.updateVisuals(dt, this.elapsedSec, this.breakerFixed, this.shedCrateOpened);
 
+    // Update Monster (Authoritative if solo or co-op host; interpolated if guest)
     if (!this.isOnlineCoop || this.isCoopHost) {
       this.updateMonsterAI(dt);
     } else {
@@ -1909,6 +1518,7 @@ export class JafaritoEngine {
       this.jafarito.update(dt, this.elapsedSec, 3);
     }
 
+    // Heartbeat proximity pulse
     const mDist = this.jafarito.root.position.distanceTo(this.playerPos);
     if (mDist < 12) {
       this.heartbeatTimer -= dt;
@@ -1919,11 +1529,13 @@ export class JafaritoEngine {
       }
     }
 
+    // Interpolate Remote Co-op Survivors
     for (const vis of this.remoteSurvivors.values()) {
       vis.group.position.lerp(vis.targetPos, 1 - Math.exp(-12 * dt));
       vis.group.rotation.y = vis.targetYaw;
     }
 
+    // Network sync (~12Hz)
     if (this.isOnlineCoop) {
       this.netSyncTimer -= dt;
       if (this.netSyncTimer <= 0) {
@@ -1949,6 +1561,7 @@ export class JafaritoEngine {
       }
     }
 
+    // HUD throttled update (~10Hz)
     this.hudSyncTimer -= dt;
     if (this.hudSyncTimer <= 0) {
       this.hudSyncTimer = 0.1;
@@ -1961,16 +1574,14 @@ export class JafaritoEngine {
   public dispose(): void {
     this.disposed = true;
     window.cancelAnimationFrame(this.rafId);
-    this.resizeObserver?.disconnect();
-    this.resizeObserver = null;
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('mousemove', this.handleMouseMove);
     this.renderer.domElement.removeEventListener('click', this.handleCanvasClick);
-    this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
-    this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
-    this.exitPointerLockIfActive();
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock?.();
+    }
     jafaritoAudio.stopAmbience();
     this.jafarito.dispose();
     this.world.dispose();

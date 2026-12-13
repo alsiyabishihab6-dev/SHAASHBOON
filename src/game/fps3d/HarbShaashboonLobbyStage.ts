@@ -1,14 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { getCharacterById } from '../characters/characterRegistry';
-import { getGraphicsPreset, getSharedProceduralPbrMaps } from '../systems/graphicsConfig';
-import {
-  buildSafeRoomEnvironment,
-  createSafeWebGLRenderer,
-  detectSoftwareWebGL,
-  getSafeMountSize,
-  isConstrainedMobileGpu,
-} from '../systems/webglSupport';
 import { FpsDanceId, FpsSquadSlot, FpsWeaponId, GameSettings } from '../types';
 import {
   animateRobloxRig3D,
@@ -73,6 +65,19 @@ const PEDESTAL_LAYOUT: ReadonlyArray<{
   { slotIndex: 2, x: 0.74, y: 0.02, z: 0.05, radius: 0.84, defaultYaw: -0.18 },
   { slotIndex: 3, x: 1.88, y: 0.08, z: -0.78, radius: 0.84, defaultYaw: -0.32 },
 ];
+
+function detectSoftwareWebGL(): boolean {
+  try {
+    const probe = document.createElement('canvas');
+    const gl = probe.getContext('webgl2') || probe.getContext('webgl');
+    if (!gl) return true;
+    const dbg = gl.getExtension('WEBGL_DEBUG_RENDERER_INFO');
+    const str = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : '';
+    return /SwiftShader|llvmpipe|Software/i.test(str);
+  } catch {
+    return true;
+  }
+}
 
 function makeLobbyScreenTexture(bannerColor: string): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -196,7 +201,6 @@ interface PedestalRuntime {
 export class HarbShaashboonLobbyStage {
   private mountEl: HTMLElement;
   private isSoftwareGl: boolean;
-  private isConstrainedGpu: boolean;
   private renderer!: THREE.WebGLRenderer;
   private scene!: THREE.Scene;
   private camera!: THREE.PerspectiveCamera;
@@ -251,7 +255,6 @@ export class HarbShaashboonLobbyStage {
     this.bgId = opts.bgId;
     this.onFriendPedestalClick = opts.onFriendPedestalClick;
     this.isSoftwareGl = detectSoftwareWebGL();
-    this.isConstrainedGpu = isConstrainedMobileGpu();
 
     this.initScene(opts.settings);
     this.buildStage();
@@ -274,42 +277,41 @@ export class HarbShaashboonLobbyStage {
   }
 
   private initScene(settings: GameSettings): void {
-    const { width: w, height: h } = getSafeMountSize(this.mountEl);
-    const preset = getGraphicsPreset(settings.graphicsQuality, this.isSoftwareGl);
+    const w = Math.max(320, this.mountEl.clientWidth || window.innerWidth);
+    const h = Math.max(240, this.mountEl.clientHeight || window.innerHeight);
 
-    this.renderer = createSafeWebGLRenderer({
-      antialias: !this.isSoftwareGl && !this.isConstrainedGpu && preset.antialias,
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl && settings.graphicsQuality !== 'low',
+      powerPreference: 'high-performance',
     });
-    const dpr = Math.min(
-      window.devicePixelRatio || 1,
-      this.isConstrainedGpu ? Math.min(1.25, preset.dprCap) : preset.dprCap
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.75)
     );
-    this.renderer.setPixelRatio(dpr * (settings.renderScale ?? 1));
     this.renderer.setSize(w, h);
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
-    this.renderer.shadowMap.enabled =
-      !this.isSoftwareGl && !this.isConstrainedGpu && preset.shadowEnabled;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.mountEl.innerHTML = '';
     this.mountEl.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0b0509);
-    this.scene.fog = new THREE.FogExp2(0x0b0509, 0.036 * preset.fogScale);
+    this.scene.fog = new THREE.FogExp2(0x0b0509, 0.036);
 
     this.camera = new THREE.PerspectiveCamera(46, w / h, 0.1, 80);
     this.camera.position.set(0, 1.85, 5.75);
     this.camera.lookAt(0, 1.25, 0);
 
-    if (!this.isSoftwareGl && !this.isConstrainedGpu) {
-      const builtEnv = buildSafeRoomEnvironment(this.renderer, new RoomEnvironment(), 0.04);
-      if (builtEnv) {
-        this.pmremGen = builtEnv.pmrem;
-        this.envRT = builtEnv.envRT;
-        this.scene.environment = builtEnv.envRT.texture;
-        this.scene.environmentIntensity = 0.72 * preset.envIntensity;
+    if (!this.isSoftwareGl) {
+      try {
+        this.pmremGen = new THREE.PMREMGenerator(this.renderer);
+        const env = new RoomEnvironment();
+        this.envRT = this.pmremGen.fromScene(env, 0.04);
+        this.scene.environment = this.envRT.texture;
+        this.scene.environmentIntensity = 0.72;
+        env.dispose();
+      } catch {
+        // Fallback lighting still illuminates cleanly
       }
     }
 
@@ -319,10 +321,8 @@ export class HarbShaashboonLobbyStage {
     this.spotLight = new THREE.SpotLight(0xfff1f2, 44, 24, 0.72, 0.55, 1.15);
     this.spotLight.position.set(1.5, 6.0, 4.4);
     this.spotLight.target.position.set(0, 1.1, 0);
-    if (this.renderer.shadowMap.enabled && preset.shadowEnabled) {
+    if (this.renderer.shadowMap.enabled) {
       this.spotLight.castShadow = true;
-      this.spotLight.shadow.mapSize.set(preset.shadowMapSize, preset.shadowMapSize);
-      this.spotLight.shadow.bias = -0.0005;
     }
     this.scene.add(this.spotLight);
     this.scene.add(this.spotLight.target);
@@ -333,16 +333,8 @@ export class HarbShaashboonLobbyStage {
   }
 
   private buildStage(): void {
-    const pbrMaps = getSharedProceduralPbrMaps();
     const floorMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x161219,
-        bumpMap: pbrMaps.bumpMap,
-        bumpScale: 0.02,
-        roughnessMap: pbrMaps.roughnessMap,
-        roughness: 0.35,
-        metalness: 0.48,
-      })
+      new THREE.MeshStandardMaterial({ color: 0x161219, roughness: 0.35, metalness: 0.48 })
     );
     this.floorMesh = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(38, 30)), floorMat);
     this.floorMesh.rotation.x = -Math.PI / 2;
@@ -350,13 +342,7 @@ export class HarbShaashboonLobbyStage {
     this.scene.add(this.floorMesh);
 
     const pedestalMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x0f172a,
-        bumpMap: pbrMaps.bumpMap,
-        bumpScale: 0.015,
-        roughness: 0.42,
-        metalness: 0.65,
-      })
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.42, metalness: 0.65 })
     );
     const hitMat = this.trackMat(
       new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
@@ -588,13 +574,11 @@ export class HarbShaashboonLobbyStage {
   }
 
   public applySettings(settings: GameSettings): void {
-    const preset = getGraphicsPreset(settings.graphicsQuality, this.isSoftwareGl);
-    const baseDpr = Math.min(window.devicePixelRatio || 1, preset.dprCap);
+    const baseDpr = this.isSoftwareGl
+      ? 1
+      : Math.min(window.devicePixelRatio || 1, settings.graphicsQuality === 'low' ? 1 : 1.75);
     this.renderer.setPixelRatio(baseDpr * (settings.renderScale ?? 1));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl && preset.shadowEnabled;
-    if (this.spotLight) {
-      this.spotLight.castShadow = !this.isSoftwareGl && preset.shadowEnabled;
-    }
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && settings.graphicsQuality !== 'low';
   }
 
   public applyBackdrop(bgId: LobbyBgId): void {
@@ -625,22 +609,12 @@ export class HarbShaashboonLobbyStage {
 
   private resizeObserver: ResizeObserver | null = null;
 
-  private onContextLost = (e: Event): void => {
-    e.preventDefault();
-  };
-
-  private onContextRestored = (): void => {
-    this.handleResize();
-  };
-
   private bindEvents(): void {
     window.addEventListener('resize', this.handleResize);
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => this.handleResize());
       this.resizeObserver.observe(this.mountEl);
     }
-    this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost);
-    this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestored);
     this.renderer.domElement.addEventListener('pointerdown', this.onDown);
     window.addEventListener('pointermove', this.onMove);
     window.addEventListener('pointerup', this.onUp);
@@ -650,8 +624,6 @@ export class HarbShaashboonLobbyStage {
     window.removeEventListener('resize', this.handleResize);
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
-    this.renderer?.domElement?.removeEventListener('webglcontextlost', this.onContextLost);
-    this.renderer?.domElement?.removeEventListener('webglcontextrestored', this.onContextRestored);
     this.renderer?.domElement?.removeEventListener('pointerdown', this.onDown);
     window.removeEventListener('pointermove', this.onMove);
     window.removeEventListener('pointerup', this.onUp);
@@ -659,7 +631,8 @@ export class HarbShaashboonLobbyStage {
 
   private handleResize = (): void => {
     if (this.disposed) return;
-    const { width: w, height: h } = getSafeMountSize(this.mountEl);
+    const w = Math.max(320, this.mountEl.clientWidth || window.innerWidth);
+    const h = Math.max(240, this.mountEl.clientHeight || window.innerHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);

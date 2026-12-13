@@ -9,7 +9,6 @@ import {
 } from '../fps3d/robloxRig3d';
 import { gamepadManager } from '../input/gamepadManager';
 import { getLevel2DDefinition } from '../levels/levelGenerator2D';
-import { getGraphicsPreset } from '../systems/graphicsConfig';
 import {
   CharacterAnimState,
   CharacterDef,
@@ -281,14 +280,13 @@ export class Play25DScene implements AssetTracker25D {
     this.camY = pxTo3dY(this.playerY - 60);
     this.applyCameraTransform(0);
 
-    const preset = getGraphicsPreset(opts.settings.graphicsQuality, opts.isSoftwareGl);
     if (!opts.isSoftwareGl) {
       try {
         this.pmrem = new THREE.PMREMGenerator(opts.renderer);
         const env = new RoomEnvironment();
         this.envRT = this.pmrem.fromScene(env, 0.04);
         this.scene.environment = this.envRT.texture;
-        this.scene.environmentIntensity = 0.65 * preset.envIntensity;
+        this.scene.environmentIntensity = 0.65;
         env.dispose();
       } catch {
         // Fallback directional + hemi lighting handles illumination cleanly
@@ -299,10 +297,9 @@ export class Play25DScene implements AssetTracker25D {
     this.scene.add(hemi);
     const sun = new THREE.DirectionalLight(0xfffbeb, 1.85);
     sun.position.set(16, 18, 18);
-    if (opts.renderer.shadowMap.enabled && preset.shadowEnabled) {
+    if (opts.renderer.shadowMap.enabled) {
       sun.castShadow = true;
-      sun.shadow.mapSize.set(preset.shadowMapSize, preset.shadowMapSize);
-      sun.shadow.bias = -0.0005;
+      sun.shadow.mapSize.set(1024, 1024);
     }
     this.scene.add(sun);
 

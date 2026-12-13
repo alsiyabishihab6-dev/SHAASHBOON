@@ -1,5 +1,4 @@
-export type ActiveGameApp = 'shaashboon' | 'harb' | 'chains' | 'jafarito';
-export type EcosystemGameId = 'shaashboon' | 'harb' | 'chains' | 'jafarito';
+export type ActiveGameApp = 'shaashboon' | 'harb' | 'jafarito';
 
 export type GameScreen =
   | 'menu'
@@ -13,63 +12,6 @@ export type GameScreen =
   | 'fps_3d'
   | 'jafarito_app'
   | 'chains_3d';
-
-export interface PublicPlayerPreview {
-  uid: string;
-  playerId: string;
-  displayName: string;
-  avatarId: string;
-  friendsCount: number;
-  highestUnlockedLevel: number;
-  totalEnemiesDefeated: number;
-  totalBossesDefeated: number;
-  createdAtIso?: string;
-}
-
-export interface UnifiedRoomParticipant {
-  uid: string;
-  playerId: string;
-  displayName: string;
-  avatarId: string;
-  isHost: boolean;
-  ready: boolean;
-  connectionState: 'connected' | 'reconnecting' | 'disconnected';
-  connected?: boolean;
-  transport?: 'online' | 'nearby';
-  endpointId?: string;
-}
-
-export interface UnifiedRoomState {
-  roomCode: string;
-  hostUid: string;
-  gameId: EcosystemGameId;
-  transport: 'online' | 'nearby';
-  isPrivate: boolean;
-  status: 'lobby' | 'launching' | 'in_match';
-  launchRoomCode: string | null;
-  matchCode?: string | null;
-  maxPlayers: number;
-  difficulty?: JafaritoDifficulty;
-  harbMode?: FpsGameMode;
-  harbMapId?: FpsMapId;
-  shaashboonMode?: OnlineGameMode;
-  participants: UnifiedRoomParticipant[];
-}
-
-export interface UnifiedGameInvite {
-  inviteId: string;
-  id?: string;
-  roomCode: string;
-  gameId: EcosystemGameId;
-  fromUid: string;
-  fromPlayerId?: string;
-  fromDisplayName: string;
-  fromUsername?: string;
-  fromAvatarId?: string;
-  toUid?: string;
-  transport?: 'online' | 'nearby';
-  createdAtMs: number;
-}
 
 export type FpsWeaponCategory =
   | 'assault'
@@ -172,7 +114,6 @@ export type FpsDanceId = 'none' | 'victory_spin' | 'flame_groove' | 'moon_hop' |
 
 export interface FpsFriendEntry {
   uid: string;
-  playerId?: string;
   username: string;
   addedAt: string;
 }
@@ -180,10 +121,8 @@ export interface FpsFriendEntry {
 export interface FpsFriendRequest {
   id: string;
   fromUid: string;
-  fromPlayerId?: string;
   fromUsername: string;
   toUid: string;
-  toPlayerId?: string;
   toUsername: string;
   status: 'pending' | 'accepted' | 'declined';
   createdAtMs: number;
@@ -563,17 +502,7 @@ export interface SaveData {
   totalBossesDefeated: number;
   totalSecretsFound: number;
   settings: GameSettings;
-  shaashboonAccount?: {
-    uid: string;
-    playerId: string;
-    displayName: string;
-    avatarId: string;
-    createdAtIso: string;
-    onboardingCompleted: boolean;
-    recoveryLinked: boolean;
-    friendsCount: number;
-  };
-  googleProfile?: {
+  googleProfile: {
     connected: boolean;
     playerName: string;
     lastSyncedAt: string | null;
@@ -681,48 +610,14 @@ export type JafaritoAnimName =
   | 'stop'
   | 'doorInteract';
 
-export type JafaritoEndingType = 'car' | 'main_door';
-
-export type JafaritoToolId =
-  | 'wrench'
-  | 'bolt_cutters'
-  | 'gear_part'
-  | 'storage_key'
-  | 'library_book'
-  | 'brass_key'
-  | 'basement_valve';
-
-export type JafaritoCarPartId =
-  | 'car_battery'
-  | 'car_key'
-  | 'engine_part'
-  | 'spare_wheel'
-  | 'fuel_can';
-
-export type JafaritoLockId =
-  | 'storage_door'
-  | 'secret_library'
-  | 'main_chain_lock'
-  | 'main_brass_lock'
-  | 'main_gear_lock'
-  | 'main_cipher_lock'
-  | 'garage_shutter';
-
-export type JafaritoPuzzleId =
-  | 'symbol_cipher'
-  | 'gear_mechanism'
-  | 'surveillance_panel'
-  | 'library_passage'
-  | 'basement_valve_puzzle';
-
 export interface JafaritoCheckpointData {
   difficulty: JafaritoDifficulty;
-  collectedTools: JafaritoToolId[];
-  collectedCarParts: JafaritoCarPartId[];
-  installedCarParts: JafaritoCarPartId[];
-  unlockedLocks: JafaritoLockId[];
-  solvedPuzzles: JafaritoPuzzleId[];
-  discoveredClues: string[];
+  fusesPlaced: number;
+  breakerFixed: boolean;
+  hasStudyKey: boolean;
+  hasMasterKey: boolean;
+  hasCrowbar: boolean;
+  foundKeypadCode: boolean;
   savedAtIso: string;
 }
 
@@ -733,7 +628,6 @@ export interface JafaritoSaveData {
   bestEscapeSecByDifficulty: Partial<Record<JafaritoDifficulty, number>>;
   totalCaptures: number;
   totalEscapes: number;
-  escapesByEnding?: { car: number; main_door: number };
   highestCheckpoint: JafaritoCheckpointData | null;
 }
 

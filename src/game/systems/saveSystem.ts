@@ -126,7 +126,7 @@ export function createInitialSave(): SaveData {
     settings: { ...DEFAULT_SETTINGS },
     googleProfile: {
       connected: false,
-      playerName: 'لاعب شعشبون',
+      playerName: 'SHIHAB AL SIYABI',
       lastSyncedAt: null,
     },
   };
@@ -232,11 +232,6 @@ export function loadSaveData(): SaveData {
     const safeSelected = validIds.has(migratedSelected) ? migratedSelected : 'mc_flame_hood';
     const migratedAvatar = migrateCharId(parsed.accountAvatarId ?? safeSelected);
     const safeAvatar = validIds.has(migratedAvatar) ? migratedAvatar : safeSelected;
-    const rawGraphics = parsed.settings?.graphicsQuality;
-    const normalizedGraphics =
-      rawGraphics === 'low' || rawGraphics === 'medium' || rawGraphics === 'high'
-        ? rawGraphics
-        : 'high';
 
     return {
       ...base,
@@ -253,40 +248,15 @@ export function loadSaveData(): SaveData {
       settings: {
         ...DEFAULT_SETTINGS,
         ...(parsed.settings ?? {}),
-        graphicsQuality: normalizedGraphics,
         touchLayout: {
           ...DEFAULT_SETTINGS.touchLayout!,
           ...(parsed.settings?.touchLayout ?? {}),
         },
         psBindings: normalizePsBindings(parsed.settings?.psBindings),
       },
-      shaashboonAccount: parsed.shaashboonAccount
-        ? {
-            uid: String(parsed.shaashboonAccount.uid ?? ''),
-            playerId: String(parsed.shaashboonAccount.playerId ?? ''),
-            displayName: String(
-              parsed.shaashboonAccount.displayName ??
-                parsed.googleProfile?.playerName ??
-                'لاعب شعشبون'
-            ),
-            avatarId: migrateCharId(parsed.shaashboonAccount.avatarId ?? safeAvatar),
-            createdAtIso: String(
-              parsed.shaashboonAccount.createdAtIso ?? new Date().toISOString()
-            ),
-            onboardingCompleted: Boolean(parsed.shaashboonAccount.onboardingCompleted),
-            recoveryLinked: Boolean(parsed.shaashboonAccount.recoveryLinked),
-            friendsCount: Math.max(0, Number(parsed.shaashboonAccount.friendsCount ?? 0)),
-          }
-        : undefined,
       googleProfile: {
-        connected: Boolean(parsed.googleProfile?.connected ?? false),
-        playerName: String(
-          parsed.googleProfile?.playerName ??
-            parsed.shaashboonAccount?.displayName ??
-            base.googleProfile?.playerName ??
-            'لاعب شعشبون'
-        ),
-        lastSyncedAt: parsed.googleProfile?.lastSyncedAt ?? null,
+        ...base.googleProfile,
+        ...(parsed.googleProfile ?? {}),
       },
       completedLevels: parsed.completedLevels ?? {},
       unlockedCharacters: unlocked,
@@ -351,13 +321,12 @@ export function evaluateAchievements(save: SaveData): {
 
 export function createInitialJafaritoSave(): JafaritoSaveData {
   return {
-    version: 2,
+    version: 1,
     lastDifficulty: 'medium',
     winsByDifficulty: { easy: 0, medium: 0, hard: 0, impossible: 0 },
     bestEscapeSecByDifficulty: {},
     totalCaptures: 0,
     totalEscapes: 0,
-    escapesByEnding: { car: 0, main_door: 0 },
     highestCheckpoint: null,
   };
 }
@@ -368,22 +337,9 @@ export function loadJafaritoSave(): JafaritoSaveData {
     if (!raw) return createInitialJafaritoSave();
     const parsed = JSON.parse(raw) as Partial<JafaritoSaveData>;
     const base = createInitialJafaritoSave();
-    const rawCp = parsed.highestCheckpoint as unknown as Record<string, unknown> | null | undefined;
-    const validCp =
-      rawCp &&
-      typeof rawCp === 'object' &&
-      Array.isArray(rawCp.collectedTools) &&
-      Array.isArray(rawCp.collectedCarParts) &&
-      Array.isArray(rawCp.installedCarParts) &&
-      Array.isArray(rawCp.unlockedLocks) &&
-      Array.isArray(rawCp.solvedPuzzles) &&
-      Array.isArray(rawCp.discoveredClues)
-        ? (rawCp as unknown as JafaritoSaveData['highestCheckpoint'])
-        : null;
     return {
       ...base,
       ...parsed,
-      version: 2,
       winsByDifficulty: {
         ...base.winsByDifficulty,
         ...(parsed.winsByDifficulty ?? {}),
@@ -391,11 +347,6 @@ export function loadJafaritoSave(): JafaritoSaveData {
       bestEscapeSecByDifficulty: {
         ...(parsed.bestEscapeSecByDifficulty ?? {}),
       },
-      escapesByEnding: {
-        car: parsed.escapesByEnding?.car ?? 0,
-        main_door: parsed.escapesByEnding?.main_door ?? 0,
-      },
-      highestCheckpoint: validCp,
     };
   } catch {
     return createInitialJafaritoSave();

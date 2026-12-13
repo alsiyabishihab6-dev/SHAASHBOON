@@ -1,13 +1,11 @@
+import {Capacitor} from '@capacitor/core';
 import {createRoot} from 'react-dom/client';
+import {registerSW} from 'virtual:pwa-register';
 import App from './App.tsx';
-import { GameErrorBoundary } from './components/GameErrorBoundary';
 import './index.css';
 
-createRoot(document.getElementById('root')!).render(
-  <GameErrorBoundary
-    titleAr="تعذر تشغيل منصة شعشبون"
-    onExitToHub={() => window.location.reload()}
-  >
-    <App />
-  </GameErrorBoundary>
-);
+if (!Capacitor.isNativePlatform()) {
+  registerSW({immediate: true});
+}
+
+createRoot(document.getElementById('root')!).render(<App />);

@@ -3,14 +3,6 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { CHARACTERS, getCharacterById } from '../characters/characterRegistry';
 import { soundEngine } from '../audio/soundEngine';
 import { gamepadManager } from '../input/gamepadManager';
-import { getGraphicsPreset } from '../systems/graphicsConfig';
-import {
-  buildSafeRoomEnvironment,
-  createSafeWebGLRenderer,
-  detectSoftwareWebGL,
-  getSafeMountSize,
-  isConstrainedMobileGpu,
-} from '../systems/webglSupport';
 import {
   CharacterDef,
   FpsBrDropPhase,
@@ -373,6 +365,19 @@ const BOT_NAMES = [
   'ذئب_[BOT]',
 ];
 
+function detectSoftwareWebGL(): boolean {
+  try {
+    const probe = document.createElement('canvas');
+    const gl = probe.getContext('webgl2') || probe.getContext('webgl');
+    if (!gl) return true;
+    const dbg = gl.getExtension('WEBGL_DEBUG_RENDERER_INFO');
+    const str = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : '';
+    return /SwiftShader|llvmpipe|Software/i.test(str);
+  } catch {
+    return true;
+  }
+}
+
 export class HarbShaashboonEngine {
   private mountEl: HTMLElement;
   private settings: GameSettings;
@@ -408,8 +413,6 @@ export class HarbShaashboonEngine {
   ) => void;
 
   private isSoftwareGl: boolean;
-  private isConstrainedGpu: boolean;
-  private resizeObserver: ResizeObserver | null = null;
   private renderer!: THREE.WebGLRenderer;
   private scene!: THREE.Scene;
   private camera!: THREE.PerspectiveCamera;
@@ -619,7 +622,6 @@ export class HarbShaashboonEngine {
     this.onEmitLocalState = opts.onEmitLocalState;
     this.onHitRemotePlayer = opts.onHitRemotePlayer;
     this.isSoftwareGl = detectSoftwareWebGL();
-    this.isConstrainedGpu = isConstrainedMobileGpu();
 
     if (this.mode === 'battle_royale') {
       this.arenaMinX = -232;
@@ -662,22 +664,18 @@ export class HarbShaashboonEngine {
   }
 
   private initScene(): void {
-    const { width: w, height: h } = getSafeMountSize(this.mountEl);
+    const w = Math.max(320, this.mountEl.clientWidth || window.innerWidth);
+    const h = Math.max(240, this.mountEl.clientHeight || window.innerHeight);
 
-    const preset = getGraphicsPreset(this.settings.graphicsQuality, this.isSoftwareGl);
-    this.renderer = createSafeWebGLRenderer({
-      antialias:
-        !this.isSoftwareGl &&
-        !this.isConstrainedGpu &&
-        (this.settings.antiAliasing ?? preset.antialias),
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl && this.settings.graphicsQuality !== 'low',
+      powerPreference: 'high-performance',
     });
     this.applyRendererQuality();
     this.renderer.setSize(w, h);
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    this.renderer.shadowMap.enabled =
-      !this.isSoftwareGl && !this.isConstrainedGpu && preset.shadowEnabled;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && this.settings.graphicsQuality !== 'low';
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.mountEl.innerHTML = '';
     this.mountEl.appendChild(this.renderer.domElement);
@@ -802,10 +800,10 @@ export class HarbShaashboonEngine {
         }
       : mapAtmos[this.mapId];
     this.scene.background = new THREE.Color(atmos.bg);
-    this.scene.fog = new THREE.FogExp2(atmos.fog, atmos.fogDensity * preset.fogScale);
+    this.scene.fog = new THREE.FogExp2(atmos.fog, atmos.fogDensity);
 
     this.camera = new THREE.PerspectiveCamera(
-      this.settings.fov ?? preset.fovDefault,
+      this.settings.fov ?? 74,
       w / h,
       0.08,
       isOpenBr ? 900 : 260
@@ -813,13 +811,16 @@ export class HarbShaashboonEngine {
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
 
-    if (!this.isSoftwareGl && !this.isConstrainedGpu) {
-      const builtEnv = buildSafeRoomEnvironment(this.renderer, new RoomEnvironment(), 0.04);
-      if (builtEnv) {
-        this.pmremGen = builtEnv.pmrem;
-        this.envRT = builtEnv.envRT;
-        this.scene.environment = builtEnv.envRT.texture;
-        this.scene.environmentIntensity = atmos.envInt * preset.envIntensity;
+    if (!this.isSoftwareGl) {
+      try {
+        this.pmremGen = new THREE.PMREMGenerator(this.renderer);
+        const roomEnv = new RoomEnvironment();
+        this.envRT = this.pmremGen.fromScene(roomEnv, 0.04);
+        this.scene.environment = this.envRT.texture;
+        this.scene.environmentIntensity = atmos.envInt;
+        roomEnv.dispose();
+      } catch {
+        // fallback lighting below
       }
     }
 
@@ -828,9 +829,9 @@ export class HarbShaashboonEngine {
 
     const sun = new THREE.DirectionalLight(atmos.sunCol, atmos.sunInt);
     sun.position.set(isOpenBr ? -95 : -24, isOpenBr ? 150 : 42, isOpenBr ? 95 : 28);
-    if (this.renderer.shadowMap.enabled && preset.shadowEnabled) {
+    if (this.renderer.shadowMap.enabled) {
       sun.castShadow = true;
-      sun.shadow.mapSize.set(preset.shadowMapSize, preset.shadowMapSize);
+      sun.shadow.mapSize.set(1024, 1024);
       sun.shadow.camera.near = 2;
       sun.shadow.camera.far = isOpenBr ? 420 : 120;
       const d = isOpenBr ? 180 : 48;
@@ -845,16 +846,18 @@ export class HarbShaashboonEngine {
 
   private applyRendererQuality(): void {
     if (!this.renderer) return;
-    const preset = getGraphicsPreset(this.settings.graphicsQuality, this.isSoftwareGl);
     if (this.isSoftwareGl) {
-      this.renderer.setPixelRatio(Math.min(1.2, preset.dprCap));
-      this.renderer.shadowMap.enabled = false;
+      this.renderer.setPixelRatio(1);
       return;
     }
+    const baseCap =
+      this.settings.graphicsQuality === 'high'
+        ? 1.8
+        : this.settings.graphicsQuality === 'low'
+        ? 0.9
+        : 1.3;
     const scale = THREE.MathUtils.clamp(this.settings.renderScale ?? 1, 0.6, 1.5);
-    const dprCap = this.isConstrainedGpu ? Math.min(1.25, preset.dprCap) : preset.dprCap;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap) * scale);
-    this.renderer.shadowMap.enabled = !this.isConstrainedGpu && preset.shadowEnabled;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, baseCap) * scale);
   }
 
   private addSolidBox(
@@ -3230,23 +3233,8 @@ export class HarbShaashboonEngine {
     this.pushHud(true);
   }
 
-  private onContextLost = (e: Event): void => {
-    e.preventDefault();
-  };
-
-  private onContextRestored = (): void => {
-    this.applyRendererQuality();
-    this.handleResize();
-  };
-
   private bindEvents(): void {
     window.addEventListener('resize', this.handleResize);
-    if (typeof ResizeObserver !== 'undefined') {
-      this.resizeObserver = new ResizeObserver(() => this.handleResize());
-      this.resizeObserver.observe(this.mountEl);
-    }
-    this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost);
-    this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestored);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('mousemove', this.handleMouseMove);
@@ -3258,10 +3246,6 @@ export class HarbShaashboonEngine {
 
   private unbindEvents(): void {
     window.removeEventListener('resize', this.handleResize);
-    this.resizeObserver?.disconnect();
-    this.resizeObserver = null;
-    this.renderer?.domElement?.removeEventListener('webglcontextlost', this.onContextLost);
-    this.renderer?.domElement?.removeEventListener('webglcontextrestored', this.onContextRestored);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('mousemove', this.handleMouseMove);
@@ -3273,7 +3257,8 @@ export class HarbShaashboonEngine {
 
   private handleResize = (): void => {
     if (this.disposed) return;
-    const { width: w, height: h } = getSafeMountSize(this.mountEl);
+    const w = Math.max(320, this.mountEl.clientWidth || window.innerWidth);
+    const h = Math.max(240, this.mountEl.clientHeight || window.innerHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);

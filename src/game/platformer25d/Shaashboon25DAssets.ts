@@ -1,6 +1,4 @@
 import * as THREE from 'three';
-import { getSharedProceduralPbrMaps } from '../systems/graphicsConfig';
-import { detectSoftwareWebGL } from '../systems/webglSupport';
 import {
   Checkpoint2DDef,
   Coin2DDef,
@@ -26,7 +24,16 @@ export function pxTo3dY(py: number): number {
 }
 
 export function detectSoftwareWebGL25D(): boolean {
-  return detectSoftwareWebGL();
+  try {
+    const probe = document.createElement('canvas');
+    const gl = probe.getContext('webgl2') || probe.getContext('webgl');
+    if (!gl) return true;
+    const dbg = gl.getExtension('WEBGL_DEBUG_RENDERER_INFO');
+    const str = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : '';
+    return /SwiftShader|llvmpipe|Software/i.test(str);
+  } catch {
+    return true;
+  }
 }
 
 export function makeSkyBackdropTexture(skyTop: string, skyBottom: string): THREE.CanvasTexture {
@@ -191,8 +198,6 @@ export function buildPlatform3D(
     return g;
   }
 
-  const pbrMaps = getSharedProceduralPbrMaps();
-
   if (plat.kind === 'brick' || plat.kind === 'moving') {
     const color =
       plat.accentColor ?? (plat.kind === 'moving' ? theme.accentNum : parseInt(theme.soilLight.replace('#', ''), 16));
@@ -200,10 +205,7 @@ export function buildPlatform3D(
       new THREE.MeshStandardMaterial({
         color,
         map: plat.kind === 'brick' ? brickTex : undefined,
-        bumpMap: pbrMaps.bumpMap,
-        bumpScale: 0.035,
-        roughnessMap: pbrMaps.roughnessMap,
-        roughness: 0.58,
+        roughness: 0.55,
         metalness: plat.kind === 'moving' ? 0.35 : 0.08,
       })
     );
@@ -231,18 +233,13 @@ export function buildPlatform3D(
   const soilMat = tracker.trackMat(
     new THREE.MeshStandardMaterial({
       color: theme.soilDark,
-      bumpMap: pbrMaps.bumpMap,
-      bumpScale: 0.045,
-      roughnessMap: pbrMaps.roughnessMap,
-      roughness: 0.86,
+      roughness: 0.85,
       metalness: 0.04,
     })
   );
   const capMat = tracker.trackMat(
     new THREE.MeshStandardMaterial({
       color: plat.accentColor ?? theme.grassTop,
-      bumpMap: pbrMaps.bumpMap,
-      bumpScale: 0.025,
       roughness: 0.52,
       metalness: 0.06,
     })

@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
+import { User } from 'firebase/auth';
 import {
   Check,
   Copy,
   Link2,
-  Pencil,
+  LogOut,
   RefreshCw,
   Search,
   Send,
@@ -16,15 +17,15 @@ import {
 import {
   cancelOutgoingFriendRequest,
   FriendWithAvatar,
-  GuestSessionUser,
   lookupPlayerByIdOrUsername,
   removeFriendRecord,
   respondFriendRequest,
   sendFriendRequest,
-} from '../../game/platform/guestClient';
+} from '../../game/firebase/firebaseClient';
 import { FpsFriendRequest } from '../../game/types';
 import { getCharacterById } from '../../game/characters/characterRegistry';
 import { CharacterAvatar } from '../CharacterAvatar';
+import { UnifiedAuthCard } from '../UnifiedAuthCard';
 import { IncomingChainsInvite } from './ChainsMenuView';
 
 export interface OnlineUserPresence {
@@ -35,7 +36,7 @@ export interface OnlineUserPresence {
 }
 
 interface ChainsFriendsModalProps {
-  authUser: GuestSessionUser | null;
+  authUser: User | null;
   username: string;
   playerId: string | null;
   selectedCharacterId: string;
@@ -48,7 +49,9 @@ interface ChainsFriendsModalProps {
   activeRoomCode: string | null;
   incomingInvite: IncomingChainsInvite | null;
   inviteFeedback: string | null;
-  onBootstrapSession?: () => Promise<void>;
+  onLoginWithUsername: (username: string, password: string) => Promise<void>;
+  onRegisterWithUsername: (username: string, password: string) => Promise<void>;
+  onSignOut: () => Promise<void>;
   onSaveUsername: (name: string) => Promise<void>;
   onRefreshOnline: () => void;
   onInviteFriendToMap: (friendUid: string, friendUsername: string) => void;
@@ -71,7 +74,9 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
   activeRoomCode,
   incomingInvite,
   inviteFeedback,
-  onBootstrapSession,
+  onLoginWithUsername,
+  onRegisterWithUsername,
+  onSignOut,
   onSaveUsername,
   onRefreshOnline,
   onInviteFriendToMap,
@@ -81,7 +86,6 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
 }) => {
   const [tab, setTab] = useState<'friends' | 'requests' | 'add'>('friends');
   const [nameInput, setNameInput] = useState(username || '');
-  const [editingName, setEditingName] = useState(false);
   const [searchInput, setSearchInput] = useState('');
   const [searchResult, setSearchResult] = useState<{
     uid: string;
@@ -93,10 +97,6 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
   const [errMsg, setErrMsg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState(false);
 
-  useEffect(() => {
-    setNameInput(username || '');
-  }, [username]);
-
   const onlineMap = new Map(onlineUsers.map((u) => [u.uid, u]));
   const onlineFriendsCount = friends.filter((f) => onlineMap.has(f.uid)).length;
 
@@ -106,7 +106,7 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
     setSearchResult(null);
     const q = searchInput.trim();
     if (q.length < 2) {
-      setErrMsg('أدخل اسم اللاعب أو معرّف SHA-XXXXXX للبحث.');
+      setErrMsg('أدخل اسم اللاعب أو معرّف JAF-XXXXXX للبحث.');
       return;
     }
     setBusy(true);
@@ -115,11 +115,7 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
       if (!found) {
         setErrMsg('لم يتم العثور على لاعب مسجل بهذا الاسم أو المعرّف.');
       } else {
-        setSearchResult({
-          uid: found.uid,
-          username: found.displayName,
-          playerId: found.playerId,
-        });
+        setSearchResult(found);
       }
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : 'تعذر إتمام البحث.');
@@ -138,8 +134,7 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
         authUser,
         username,
         selectedCharacterId,
-        targetInput,
-        playerId ?? undefined
+        targetInput
       );
       setStatusMsg(`تم إرسال طلب الصداقة إلى ${res.toUsername}`);
       setSearchInput('');
@@ -155,7 +150,7 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
     setErrMsg(null);
     setBusy(true);
     try {
-      await respondFriendRequest(req, accept, username, selectedCharacterId, playerId ?? undefined);
+      await respondFriendRequest(req, accept, username, selectedCharacterId);
       setStatusMsg(accept ? `تمت إضافة ${req.fromUsername} إلى قائمة أصدقائك!` : 'تم رفض الطلب.');
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : 'تعذر معالجة الطلب.');
@@ -184,18 +179,31 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
               </h2>
               <p className="text-xs text-slate-400">
                 {authUser
-                  ? `ملف SHAASHBOON ID المحلي: ${username}${playerId ? ` (${playerId})` : ''}`
-                  : 'جاري تفعيل جلسة SHAASHBOON ID التلقائية للأصدقاء'}
+                  ? `متصل بالحساب: ${username}${playerId ? ` (${playerId})` : ''}`
+                  : 'سجّل الدخول باسم المستخدم وكلمة المرور لتفعيل قائمة الأصدقاء والدعوات'}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            {authUser && (
+              <button
+                type="button"
+                onClick={() => void onSignOut()}
+                className="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-rose-700 text-slate-300 hover:text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+                title="تسجيل الخروج"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>خروج</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Incoming Map Invite inside Friends panel */}
@@ -230,34 +238,21 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
 
         {/* Auth / Username Setup Gate if needed */}
         {!authUser ? (
-          <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 text-center space-y-3">
-            <UserPlus className="w-10 h-10 text-sky-400 mx-auto" />
-            <div className="text-sm font-black text-white">
-              تفعيل جلسة SHAASHBOON ID لإضافة الأصدقاء ودعوتهم للماب
-            </div>
-            <p className="text-xs text-slate-400">
-              لا يلزم Google أو بريد إلكتروني — يتم التفعيل تلقائياً عبر حسابك الموحّد.
-            </p>
-            {authError && (
-              <div className="text-xs font-bold text-rose-300 bg-rose-950 border border-rose-500/60 rounded-xl px-3 py-2">
-                {authError}
-              </div>
-            )}
-            <button
-              type="button"
-              disabled={authBusy}
-              onClick={() => void onBootstrapSession?.()}
-              className="bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-black text-sm px-6 py-3 rounded-2xl cursor-pointer"
-            >
-              {authBusy ? 'جاري التفعيل...' : 'إعادة تفعيل الحساب التلقائي'}
-            </button>
-          </div>
+          <UnifiedAuthCard
+            authBusy={authBusy}
+            authError={authError}
+            onLogin={onLoginWithUsername}
+            onRegister={onRegisterWithUsername}
+            accentColor="emerald"
+            title="تسجيل الدخول لسلاسل شعشبون"
+            subtitle="سجّل دخولك باسم المستخدم وكلمة المرور لإضافة الأصدقاء ودعوتهم مباشرة إلى عالم سلاسل شعشبون."
+          />
         ) : (
           <>
             {/* Player ID & Active Room Quick Bar */}
             <div className="bg-slate-950/90 border border-slate-800 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2">
-                <span className="text-slate-400 font-bold">معرّفك الثابت لإرساله لأصدقائك:</span>
+                <span className="text-slate-400 font-bold">معرّفك لإرساله لأصدقائك:</span>
                 <span className="font-black text-amber-300 tabular-nums">
                   {playerId || username}
                 </span>
@@ -273,14 +268,6 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
                 )}
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setEditingName((v) => !v)}
-                  className="bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold px-2.5 py-1 rounded-lg flex items-center gap-1 cursor-pointer"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                  <span>تعديل الاسم</span>
-                </button>
                 {activeRoomCode && (
                   <span className="bg-emerald-950 border border-emerald-500/50 text-emerald-300 font-black px-2.5 py-1 rounded-lg flex items-center gap-1 tabular-nums">
                     <Link2 className="w-3.5 h-3.5" />
@@ -293,13 +280,13 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
                   className="bg-slate-800 hover:bg-slate-700 text-sky-300 font-bold px-2.5 py-1 rounded-lg flex items-center gap-1 cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  <span>تحديث القريبين</span>
+                  <span>تحديث المتصلين</span>
                 </button>
               </div>
             </div>
 
-            {/* Guest Display Name Editor */}
-            {(!username || editingName) && (
+            {/* Optional quick username registration if user has no saved cloud username */}
+            {!username && (
               <div className="bg-amber-950/60 border border-amber-500/50 rounded-2xl p-3 flex flex-wrap items-center gap-2">
                 <input
                   type="text"
@@ -312,18 +299,7 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
                 <button
                   type="button"
                   disabled={authBusy}
-                  onClick={() => {
-                    setErrMsg(null);
-                    setStatusMsg(null);
-                    void onSaveUsername(nameInput)
-                      .then(() => {
-                        setEditingName(false);
-                        setStatusMsg('تم حفظ اسم اللاعب الجديد ومزامنته!');
-                      })
-                      .catch((e: unknown) => {
-                        setErrMsg(e instanceof Error ? e.message : 'تعذر حفظ الاسم.');
-                      });
-                  }}
+                  onClick={() => void onSaveUsername(nameInput)}
                   className="bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs px-4 py-2 rounded-xl cursor-pointer"
                 >
                   حفظ الاسم
@@ -352,7 +328,7 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
                   tab === 'friends' ? 'bg-sky-500 text-white' : 'text-slate-300 hover:text-white'
                 }`}
               >
-                الأصدقاء ({friends.length}) · قريب {onlineFriendsCount}
+                الأصدقاء ({friends.length}) · متصل {onlineFriendsCount}
               </button>
               <button
                 type="button"
@@ -379,7 +355,7 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
               <div className="space-y-2 max-h-72 overflow-y-auto">
                 {friends.length === 0 ? (
                   <div className="text-center py-8 text-xs text-slate-400">
-                    لا يوجد أصدقاء مضافون بعد — افتح تبويب «إضافة والبحث عن صديق» للبحث بالاسم أو معرّف SHA-XXXXXX.
+                    لا يوجد أصدقاء مضافون بعد — افتح تبويب «إضافة والبحث عن صديق» للبحث بالاسم أو معرّف JAF.
                   </div>
                 ) : (
                   friends.map((fr) => {
@@ -399,7 +375,7 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
                                 pres ? 'text-emerald-400' : 'text-slate-500'
                               }`}
                             >
-                              {pres ? `قريب بالبلوتوث · ${pres.status}` : 'محفوظ محلياً'}
+                              {pres ? `متصل الآن · ${pres.status}` : 'غير متصل'}
                             </div>
                           </div>
                         </div>
@@ -501,7 +477,7 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
                     type="text"
                     value={searchInput}
                     onChange={(e) => setSearchInput(e.target.value)}
-                    placeholder="ابحث باسم اللاعب أو معرّف SHA-XXXXXX..."
+                    placeholder="ابحث باسم اللاعب أو معرّف JAF-XXXXXX..."
                     maxLength={32}
                     className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm font-bold text-white placeholder:text-slate-500 outline-none focus:border-sky-400"
                   />

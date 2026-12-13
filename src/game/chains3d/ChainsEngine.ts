@@ -2,14 +2,6 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { getCharacterById } from '../characters/characterRegistry';
 import { gamepadManager } from '../input/gamepadManager';
-import { getGraphicsPreset } from '../systems/graphicsConfig';
-import {
-  buildSafeRoomEnvironment,
-  createSafeWebGLRenderer,
-  detectSoftwareWebGL,
-  getSafeMountSize,
-  isConstrainedMobileGpu,
-} from '../systems/webglSupport';
 import {
   ChainsAnimState,
   ChainsHudSnapshot,
@@ -87,8 +79,6 @@ export class ChainsEngine {
   private sunLight!: THREE.DirectionalLight;
   private fog!: THREE.FogExp2;
   private isSoftwareGl = false;
-  private isConstrainedGpu = false;
-  private resizeObserver: ResizeObserver | null = null;
 
   private layout: ChainsWorldLayout;
   private worldBuild!: ChainsWorldSceneBuild;
@@ -228,17 +218,21 @@ export class ChainsEngine {
   }
 
   private initScene(): void {
-    const { width: w, height: h } = getSafeMountSize(this.container);
-    this.isSoftwareGl = detectSoftwareWebGL();
-    this.isConstrainedGpu = isConstrainedMobileGpu();
+    const w = Math.max(320, this.container.clientWidth || window.innerWidth);
+    const h = Math.max(240, this.container.clientHeight || window.innerHeight);
 
-    const preset = getGraphicsPreset(this.settings.graphicsQuality, this.isSoftwareGl);
-    const useAA =
-      !this.isSoftwareGl &&
-      !this.isConstrainedGpu &&
-      (this.settings.antiAliasing ?? preset.antialias);
-    this.renderer = createSafeWebGLRenderer({
+    const probeCanvas = document.createElement('canvas');
+    const probeGl = probeCanvas.getContext('webgl2') || probeCanvas.getContext('webgl');
+    if (probeGl) {
+      const dbg = probeGl.getExtension('WEBGL_debug_renderer_info');
+      const rStr = dbg ? String(probeGl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
+      this.isSoftwareGl = /swiftshader|llvmpipe|software/i.test(rStr);
+    }
+
+    const useAA = !this.isSoftwareGl && (this.settings.antiAliasing ?? this.settings.graphicsQuality !== 'low');
+    this.renderer = new THREE.WebGLRenderer({
       antialias: useAA,
+      powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -253,17 +247,15 @@ export class ChainsEngine {
     this.fog = new THREE.FogExp2(CHAINS_BIOMES[0].fogHex, CHAINS_BIOMES[0].fogDensity);
     this.scene.fog = this.fog;
 
-    if (!this.isSoftwareGl && !this.isConstrainedGpu) {
-      const builtEnv = buildSafeRoomEnvironment(this.renderer, new RoomEnvironment(), 0.04);
-      if (builtEnv) {
-        this.pmremGenerator = builtEnv.pmrem;
-        this.envRT = builtEnv.envRT;
-        this.scene.environment = builtEnv.envRT.texture;
-        this.scene.environmentIntensity = 0.72 * preset.envIntensity;
-      }
+    if (!this.isSoftwareGl) {
+      this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+      const roomEnv = new RoomEnvironment();
+      this.envRT = this.pmremGenerator.fromScene(roomEnv, 0.04);
+      this.scene.environment = this.envRT.texture;
+      roomEnv.dispose();
     }
 
-    this.camera = new THREE.PerspectiveCamera(this.settings.fov ?? preset.fovDefault, w / h, 0.12, 280);
+    this.camera = new THREE.PerspectiveCamera(this.settings.fov ?? 74, w / h, 0.12, 280);
 
     this.hemiLight = new THREE.HemisphereLight(0xcbe8ff, 0x334155, 0.85);
     this.scene.add(this.hemiLight);
@@ -279,7 +271,7 @@ export class ChainsEngine {
         : this.settings.textureQuality === 'medium'
         ? 128
         : 256;
-    this.worldBuild = buildChainsWorldScene(this.layout, texSize, 4, preset.anisotropy);
+    this.worldBuild = buildChainsWorldScene(this.layout, texSize, 4);
     this.scene.add(this.worldBuild.root);
 
     const ch = getCharacterById(this.localCharacterId);
@@ -317,10 +309,6 @@ export class ChainsEngine {
     window.addEventListener('mousemove', this.boundMouseMove);
     document.addEventListener('pointerlockchange', this.boundPointerLockChange);
     window.addEventListener('resize', this.boundResize);
-    if (typeof ResizeObserver !== 'undefined') {
-      this.resizeObserver = new ResizeObserver(() => this.handleResize());
-      this.resizeObserver.observe(this.container);
-    }
     this.renderer.domElement.addEventListener('webglcontextlost', this.boundContextLost);
     this.renderer.domElement.addEventListener('webglcontextrestored', this.boundContextRestored);
     this.renderer.domElement.addEventListener('click', () => {
@@ -447,26 +435,20 @@ export class ChainsEngine {
 
   private applyGraphicsSettings(s: GameSettings): void {
     if (!this.renderer) return;
-    const preset = getGraphicsPreset(s.graphicsQuality, this.isSoftwareGl);
+    const q = s.graphicsQuality;
+    const baseMaxDpr = q === 'low' ? 1.0 : q === 'medium' ? 1.35 : q === 'high' ? 1.75 : 2.0;
     const scale = Math.max(0.5, Math.min(1.5, s.renderScale ?? 1.0)) * this.autoAdaptScale;
-    const dpr = Math.min(preset.dprCap, (window.devicePixelRatio || 1) * scale);
+    const dpr = this.isSoftwareGl
+      ? Math.min(1.0, scale)
+      : Math.min(baseMaxDpr, (window.devicePixelRatio || 1) * scale);
     this.renderer.setPixelRatio(Math.max(0.5, dpr));
 
-    const shadowSetting = s.shadowQuality ?? (preset.quality === 'low' ? 'off' : preset.quality === 'medium' ? 'low' : 'medium');
-    const shadowsEnabled =
-      !this.isSoftwareGl &&
-      !this.isConstrainedGpu &&
-      preset.shadowEnabled &&
-      shadowSetting !== 'off';
+    const shadowSetting = s.shadowQuality ?? (q === 'low' ? 'off' : q === 'medium' ? 'low' : q === 'high' ? 'medium' : 'high');
+    const shadowsEnabled = !this.isSoftwareGl && shadowSetting !== 'off';
     this.renderer.shadowMap.enabled = shadowsEnabled;
     this.sunLight.castShadow = shadowsEnabled;
     if (shadowsEnabled) {
-      const mapSz =
-        shadowSetting === 'high'
-          ? Math.max(1024, preset.shadowMapSize)
-          : shadowSetting === 'medium'
-            ? 1024
-            : 512;
+      const mapSz = shadowSetting === 'high' ? 2048 : shadowSetting === 'medium' ? 1024 : 512;
       if (this.sunLight.shadow.mapSize.width !== mapSz) {
         this.sunLight.shadow.mapSize.set(mapSz, mapSz);
         this.sunLight.shadow.map?.dispose();
@@ -481,12 +463,8 @@ export class ChainsEngine {
       this.sunLight.shadow.bias = -0.0006;
     }
 
-    if (this.scene && !this.isSoftwareGl && !this.isConstrainedGpu) {
-      this.scene.environmentIntensity = 0.72 * preset.envIntensity;
-    }
-
     if (this.camera) {
-      this.camera.fov = s.fov ?? preset.fovDefault;
+      this.camera.fov = s.fov ?? 74;
       this.camera.updateProjectionMatrix();
     }
   }
@@ -707,7 +685,8 @@ export class ChainsEngine {
 
   private handleResize(): void {
     if (!this.renderer || !this.camera) return;
-    const { width: w, height: h } = getSafeMountSize(this.container);
+    const w = Math.max(320, this.container.clientWidth || window.innerWidth);
+    const h = Math.max(240, this.container.clientHeight || window.innerHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
@@ -1208,8 +1187,6 @@ export class ChainsEngine {
     window.removeEventListener('mousemove', this.boundMouseMove);
     document.removeEventListener('pointerlockchange', this.boundPointerLockChange);
     window.removeEventListener('resize', this.boundResize);
-    this.resizeObserver?.disconnect();
-    this.resizeObserver = null;
     this.renderer.domElement.removeEventListener('webglcontextlost', this.boundContextLost);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.boundContextRestored);
 

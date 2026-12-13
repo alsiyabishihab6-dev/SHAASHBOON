@@ -1,8 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import {
-  GuestSessionUser,
-  recordMatchResultOnline,
-} from '../../game/platform/guestClient';
+import type { User } from 'firebase/auth';
+import { ensurePlayerIdClaim } from '../../game/firebase/firebaseClient';
 import { jafaritoAudio } from '../../game/jafarito3d/jafaritoAudio';
 import { loadJafaritoSave, persistJafaritoSave } from '../../game/systems/saveSystem';
 import {
@@ -21,18 +19,13 @@ interface JafaritoAppProps {
   settings: GameSettings;
   psConnected: boolean;
   isCoarsePointer: boolean;
-  authUser: GuestSessionUser | null;
+  authUser: User | null;
   onlineUsername: string | null;
-  playerIdOverride?: string | null;
-  autoLaunchCoop?: {
-    roomCode: string;
-    difficulty: JafaritoDifficulty;
-    isHost: boolean;
-    transport: 'online' | 'nearby';
-  } | null;
   authBusy: boolean;
   authError: string | null;
-  onBootstrapSession?: () => Promise<void>;
+  onLoginWithUsername: (username: string, password: string) => Promise<void>;
+  onRegisterWithUsername: (username: string, password: string) => Promise<void>;
+  onSignOut: () => Promise<void>;
   onSaveUsername: (name: string) => Promise<void>;
   onUpdateSettings: (next: GameSettings) => void;
   onExitToHub: () => void;
@@ -48,52 +41,51 @@ export const JafaritoApp: React.FC<JafaritoAppProps> = ({
   isCoarsePointer,
   authUser,
   onlineUsername,
-  playerIdOverride = null,
-  autoLaunchCoop = null,
   authBusy,
   authError,
-  onBootstrapSession,
+  onLoginWithUsername,
+  onRegisterWithUsername,
+  onSignOut,
   onSaveUsername,
   onUpdateSettings,
   onExitToHub,
 }) => {
-  const [stage, setStage] = useState<'splash' | 'menu' | 'story_intro' | 'play'>(
-    autoLaunchCoop ? 'play' : 'splash'
-  );
+  const [stage, setStage] = useState<'splash' | 'menu' | 'story_intro' | 'play'>('splash');
   const [storyIntroMode, setStoryIntroMode] = useState<'before_play' | 'replay'>('before_play');
   const [jafaritoSave, setJafaritoSave] = useState<JafaritoSaveData>(() => loadJafaritoSave());
   const [activeDifficulty, setActiveDifficulty] = useState<JafaritoDifficulty>(
-    () => autoLaunchCoop?.difficulty || loadJafaritoSave().lastDifficulty || 'medium'
+    () => loadJafaritoSave().lastDifficulty || 'medium'
   );
   const [activeCheckpoint, setActiveCheckpoint] = useState<JafaritoCheckpointData | null>(null);
   const [showOnlineModal, setShowOnlineModal] = useState(false);
-  const [playerId, setPlayerId] = useState<string | null>(playerIdOverride);
+  const [playerId, setPlayerId] = useState<string | null>(null);
   const [coopSession, setCoopSession] = useState<{
     roomCode: string;
     isHost: boolean;
     uid: string;
     username: string;
-    transport?: 'online' | 'nearby';
-  } | null>(() =>
-    autoLaunchCoop
-      ? {
-          roomCode: autoLaunchCoop.roomCode,
-          isHost: autoLaunchCoop.isHost,
-          uid: authUser?.uid || `local_${onlineUsername || 'survivor'}`,
-          username: onlineUsername || 'بطل شعشبون',
-          transport: autoLaunchCoop.transport,
-        }
-      : null
-  );
+  } | null>(null);
 
   useEffect(() => {
     jafaritoAudio.applySettings(settings);
   }, [settings]);
 
-  // Derive immutable SHA-XXXXXX Player ID from active guest account
+  // Claim / fetch immutable JAF-XXXXXX Player ID once signed in with username
   useEffect(() => {
-    setPlayerId(playerIdOverride || authUser?.playerId || null);
-  }, [authUser?.playerId, playerIdOverride]);
+    if (!authUser || !onlineUsername) {
+      setPlayerId(null);
+      return;
+    }
+    let cancelled = false;
+    void ensurePlayerIdClaim(authUser, onlineUsername)
+      .then((pid) => {
+        if (!cancelled) setPlayerId(pid);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [authUser, onlineUsername]);
 
   const commitJafSave = (updater: (prev: JafaritoSaveData) => JafaritoSaveData) => {
     setJafaritoSave((prev) => {
@@ -148,17 +140,12 @@ export const JafaritoApp: React.FC<JafaritoAppProps> = ({
             totalCaptures: prev.totalCaptures + 1,
           }));
         }}
-        onRecordEscape={(elapsedSec, endingType) => {
+        onRecordEscape={(elapsedSec) => {
           commitJafSave((prev) => {
             const prevBest = prev.bestEscapeSecByDifficulty[activeDifficulty];
-            const prevEndings = prev.escapesByEnding ?? { car: 0, main_door: 0 };
             return {
               ...prev,
               totalEscapes: prev.totalEscapes + 1,
-              escapesByEnding: {
-                ...prevEndings,
-                [endingType]: (prevEndings[endingType] || 0) + 1,
-              },
               highestCheckpoint: null,
               winsByDifficulty: {
                 ...prev.winsByDifficulty,
@@ -171,18 +158,6 @@ export const JafaritoApp: React.FC<JafaritoAppProps> = ({
               },
             };
           });
-          if (!coopSession || coopSession.transport === 'nearby') {
-            void recordMatchResultOnline({
-              gameId: 'jafarito',
-              roomCode: coopSession?.roomCode || `SOLO_${activeDifficulty.toUpperCase()}`,
-              mode: activeDifficulty,
-              won: true,
-              participants: authUser
-                ? [{ uid: authUser.uid, displayName: onlineUsername || authUser.displayName, playerId: playerId ?? undefined }]
-                : [],
-              summary: { elapsedSec: Math.max(0, Math.floor(elapsedSec)), endingType },
-            }).catch(() => {});
-          }
         }}
         onExitToMenu={() => {
           setCoopSession(null);
@@ -231,18 +206,20 @@ export const JafaritoApp: React.FC<JafaritoAppProps> = ({
           playerId={playerId}
           authBusy={authBusy}
           authError={authError}
-          onBootstrapSession={onBootstrapSession}
+          onLoginWithUsername={onLoginWithUsername}
+          onRegisterWithUsername={onRegisterWithUsername}
+          onSignOut={onSignOut}
           onSaveUsername={onSaveUsername}
-          onLaunchCoopMatch={({ roomCode, difficulty, isHost, transport }) => {
+          onLaunchCoopMatch={({ roomCode, difficulty, isHost }) => {
+            if (!authUser || !onlineUsername) return;
             setShowOnlineModal(false);
             setActiveDifficulty(difficulty);
             setActiveCheckpoint(null);
             setCoopSession({
               roomCode,
               isHost,
-              uid: authUser?.uid || `local_${onlineUsername || 'survivor'}`,
-              username: onlineUsername || 'لاعب شعشبون',
-              transport: transport ?? 'nearby',
+              uid: authUser.uid,
+              username: onlineUsername,
             });
             setStage('play');
           }}
