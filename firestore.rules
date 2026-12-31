@@ -13,6 +13,10 @@ service cloud.firestore {
       return pid is string && pid.size() == 10 && pid.matches('^JAF-[A-Z0-9]{6}$');
     }
 
+    function isValidGameId(game) {
+      return game is string && game in ['shaashboon_25d', 'harb_fps', 'jafarito_3d', 'chains_3d'];
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -75,7 +79,7 @@ service cloud.firestore {
       && data.coins <= 10000000
       && data.highestUnlockedLevel is number
       && data.highestUnlockedLevel >= 1
-      && data.highestUnlockedLevel <= 100
+      && data.highestUnlockedLevel <= 120
       && data.selectedCharacterId is string
       && data.selectedCharacterId.size() >= 1
       && data.selectedCharacterId.size() <= 40
@@ -83,7 +87,7 @@ service cloud.firestore {
       && (!('accountAvatarId' in data) || (data.accountAvatarId is string && data.accountAvatarId.size() >= 1 && data.accountAvatarId.size() <= 40 && data.accountAvatarId.matches('^[a-zA-Z0-9_\\-]+$')))
       && data.purchasedCharacters is list
       && data.purchasedCharacters.size() >= 1
-      && data.purchasedCharacters.size() <= 60
+      && data.purchasedCharacters.size() <= 150
       && data.purchasedCharacters[0] is string
       && data.totalEnemiesDefeated is number
       && data.totalEnemiesDefeated >= 0
@@ -179,6 +183,171 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
+    function isValidOnlineRoom(data) {
+      return data.keys().hasAll([
+        'roomCode',
+        'game',
+        'hostUid',
+        'status',
+        'maxPlayers',
+        'transport',
+        'meta',
+        'players',
+        'createdAtMs',
+        'updatedAtMs'
+      ])
+      && data.keys().hasOnly([
+        'roomCode',
+        'game',
+        'hostUid',
+        'status',
+        'maxPlayers',
+        'transport',
+        'meta',
+        'players',
+        'latestEvent',
+        'createdAtMs',
+        'updatedAtMs'
+      ])
+      && data.roomCode is string
+      && data.roomCode.size() >= 3
+      && data.roomCode.size() <= 18
+      && isValidGameId(data.game)
+      && isValidId(data.hostUid)
+      && data.status is string
+      && data.status in ['waiting', 'playing', 'finished']
+      && data.maxPlayers is number
+      && data.maxPlayers >= 1
+      && data.maxPlayers <= 20
+      && data.transport is string
+      && data.transport in ['firestore', 'rtdb', 'bluetooth']
+      && data.meta is map
+      && data.players is map
+      && data.players.size() <= 20
+      && (!('latestEvent' in data) || (
+        data.latestEvent is map
+        && data.latestEvent.senderUid is string
+        && data.latestEvent.senderUid.size() >= 1
+        && data.latestEvent.senderUid.size() <= 128
+        && data.latestEvent.type is string
+        && data.latestEvent.type.size() >= 1
+        && data.latestEvent.type.size() <= 64
+        && data.latestEvent.ts is number
+      ))
+      && data.createdAtMs is number
+      && data.updatedAtMs is number;
+    }
+
+    function isValidRoomInvite(data, inviteId) {
+      return data.keys().hasAll([
+        'id',
+        'toUid',
+        'fromUid',
+        'fromUsername',
+        'game',
+        'roomCode',
+        'meta',
+        'createdAtMs'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'toUid',
+        'fromUid',
+        'fromUsername',
+        'game',
+        'roomCode',
+        'meta',
+        'createdAtMs'
+      ])
+      && isValidId(data.id)
+      && data.id == inviteId
+      && isValidId(data.toUid)
+      && isValidId(data.fromUid)
+      && data.fromUid == request.auth.uid
+      && data.fromUid != data.toUid
+      && data.fromUsername is string
+      && data.fromUsername.size() >= 1
+      && data.fromUsername.size() <= 24
+      && isValidGameId(data.game)
+      && data.roomCode is string
+      && data.roomCode.size() >= 3
+      && data.roomCode.size() <= 18
+      && data.meta is map
+      && data.createdAtMs is number;
+    }
+
+    function isValidOnlinePresence(data, uid) {
+      return data.keys().hasAll(['uid', 'username', 'game', 'updatedAtMs'])
+      && data.keys().hasOnly(['uid', 'username', 'game', 'roomCode', 'updatedAtMs'])
+      && isValidId(data.uid)
+      && data.uid == uid
+      && data.uid == request.auth.uid
+      && data.username is string
+      && data.username.size() >= 1
+      && data.username.size() <= 24
+      && isValidGameId(data.game)
+      && (!('roomCode' in data) || (data.roomCode is string && data.roomCode.size() <= 18))
+      && data.updatedAtMs is number;
+    }
+
+    function isValidCustomMap(data, userId, mapId) {
+      return data.keys().hasAll([
+        'id',
+        'name',
+        'ownerUid',
+        'ownerName',
+        'theme',
+        'groundSize',
+        'blueSpawn',
+        'redSpawn',
+        'objectsJson',
+        'updatedAtMs',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'name',
+        'ownerUid',
+        'ownerName',
+        'theme',
+        'groundSize',
+        'blueSpawn',
+        'redSpawn',
+        'objectsJson',
+        'updatedAtMs',
+        'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.id == mapId
+      && isValidId(data.ownerUid)
+      && data.ownerUid == userId
+      && data.ownerUid == request.auth.uid
+      && data.name is string
+      && data.name.size() >= 1
+      && data.name.size() <= 40
+      && data.ownerName is string
+      && data.ownerName.size() >= 1
+      && data.ownerName.size() <= 24
+      && data.theme is string
+      && data.theme in ['city_day', 'desert', 'cyber_night', 'snow', 'island']
+      && data.groundSize is number
+      && data.groundSize >= 80
+      && data.groundSize <= 360
+      && data.blueSpawn is map
+      && data.blueSpawn.keys().hasOnly(['x', 'z'])
+      && data.blueSpawn.x is number
+      && data.blueSpawn.z is number
+      && data.redSpawn is map
+      && data.redSpawn.keys().hasOnly(['x', 'z'])
+      && data.redSpawn.x is number
+      && data.redSpawn.z is number
+      && data.objectsJson is string
+      && data.objectsJson.size() >= 2
+      && data.objectsJson.size() <= 180000
+      && data.updatedAtMs is number
+      && data.updatedAt is timestamp;
+    }
+
     match /test/connection {
       allow get: if true;
       allow list, write: if false;
@@ -246,6 +415,37 @@ service cloud.firestore {
           && isSignedIn()
           && (request.auth.uid == userId || request.auth.uid == friendUid);
       }
+
+      match /customMaps/{mapId} {
+        allow get: if isValidId(userId) && isValidId(mapId) && isOwner(userId);
+        allow list: if isOwner(userId)
+          && request.query.limit <= 24
+          && existing().ownerUid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(mapId)
+          && isOwner(userId)
+          && isValidCustomMap(incoming(), userId, mapId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(mapId)
+          && isOwner(userId)
+          && isValidCustomMap(incoming(), userId, mapId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().id == existing().id
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'ownerName',
+            'theme',
+            'groundSize',
+            'blueSpawn',
+            'redSpawn',
+            'objectsJson',
+            'updatedAtMs',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(mapId) && isOwner(userId);
+      }
     }
 
     match /usernames/{usernameKey} {
@@ -261,9 +461,16 @@ service cloud.firestore {
         && existing().uid == request.auth.uid
         && isValidUsernameClaim(incoming())
         && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'updatedAt']);
+        && (
+          (('createdAt' in existing())
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'updatedAt']))
+          ||
+          (!('createdAt' in existing())
+            && incoming().createdAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'createdAt', 'updatedAt']))
+        );
       allow delete: if false;
     }
 
@@ -290,7 +497,20 @@ service cloud.firestore {
     match /friendRequests/{requestId} {
       allow get: if isValidId(requestId)
         && isSignedIn()
-        && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+        && isValidId(request.auth.uid)
+        && (
+          (
+            resource == null
+            && (
+              requestId.matches('^' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$')
+              || requestId.matches('^[a-zA-Z0-9_\\-]+_' + request.auth.uid + '$')
+            )
+          )
+          || (
+            resource != null
+            && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid)
+          )
+        );
       allow list: if isSignedIn()
         && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
       allow create: if isValidId(requestId)
@@ -325,6 +545,147 @@ service cloud.firestore {
       allow delete: if isValidId(requestId)
         && isSignedIn()
         && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+    }
+
+    match /onlineRooms/{roomDocId} {
+      allow get: if isSignedIn() && isValidId(roomDocId);
+      allow list: if isSignedIn()
+        && request.query.limit <= 25
+        && isValidGameId(existing().game);
+      allow create: if isSignedIn()
+        && isValidId(roomDocId)
+        && isValidOnlineRoom(incoming())
+        && incoming().hostUid == request.auth.uid
+        && incoming().players.size() == 1
+        && request.auth.uid in incoming().players
+        && incoming().players[request.auth.uid].uid == request.auth.uid;
+      allow update: if isSignedIn()
+        && isValidId(roomDocId)
+        && isValidOnlineRoom(incoming())
+        && incoming().game == existing().game
+        && incoming().roomCode == existing().roomCode
+        && incoming().createdAtMs == existing().createdAtMs
+        && (
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['hostUid', 'players', 'updatedAtMs'])
+            && incoming().players.diff(existing().players).affectedKeys().hasOnly([request.auth.uid])
+            && request.auth.uid in incoming().players
+            && incoming().players[request.auth.uid].uid == request.auth.uid
+            && (request.auth.uid in existing().players || existing().players.size() < existing().maxPlayers)
+            && (
+              incoming().hostUid == existing().hostUid
+              || (
+                (
+                  !(existing().hostUid in existing().players)
+                  || existing().players[existing().hostUid].updatedAtMs < request.time.toMillis() - 85000
+                )
+                && incoming().hostUid == request.auth.uid
+              )
+            )
+          )
+          ||
+          (
+            request.auth.uid in existing().players
+            && (
+              existing().hostUid == request.auth.uid
+              || !(existing().hostUid in existing().players)
+              || existing().players[existing().hostUid].updatedAtMs < request.time.toMillis() - 85000
+            )
+            && incoming().hostUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['hostUid', 'players', 'updatedAtMs'])
+            && incoming().players.keys().hasOnly(existing().players.keys())
+            && request.auth.uid in incoming().players
+            && incoming().players[request.auth.uid].uid == request.auth.uid
+          )
+          ||
+          (
+            existing().updatedAtMs < request.time.toMillis() - 90000
+            && incoming().hostUid == request.auth.uid
+            && incoming().players.size() == 1
+            && request.auth.uid in incoming().players
+            && incoming().players[request.auth.uid].uid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['hostUid', 'players', 'status', 'meta', 'maxPlayers', 'updatedAtMs'])
+          )
+          ||
+          (
+            request.auth.uid in existing().players
+            && incoming().diff(existing()).affectedKeys().hasOnly(['players', 'updatedAtMs'])
+            && incoming().players.diff(existing().players).affectedKeys().hasOnly([request.auth.uid])
+            && request.auth.uid in incoming().players
+            && incoming().players[request.auth.uid].uid == request.auth.uid
+          )
+          ||
+          (
+            request.auth.uid in existing().players
+            && incoming().diff(existing()).affectedKeys().hasOnly(['players', 'updatedAtMs'])
+            && incoming().players.diff(existing().players).affectedKeys().hasOnly([request.auth.uid])
+            && !(request.auth.uid in incoming().players)
+          )
+          ||
+          (
+            request.auth.uid in existing().players
+            && (
+              existing().hostUid == request.auth.uid
+              || !(existing().hostUid in existing().players)
+              || existing().players[existing().hostUid].updatedAtMs < request.time.toMillis() - 85000
+            )
+            && incoming().hostUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['hostUid', 'players'])
+            && incoming().players.diff(existing().players).affectedKeys().hasOnly([request.auth.uid])
+          )
+          ||
+          (
+            request.auth.uid in existing().players
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'meta', 'updatedAtMs'])
+          )
+          ||
+          (
+            request.auth.uid in existing().players
+            && incoming().diff(existing()).affectedKeys().hasOnly(['latestEvent', 'updatedAtMs'])
+            && 'latestEvent' in incoming()
+            && incoming().latestEvent.senderUid == request.auth.uid
+          )
+        );
+      allow delete: if isSignedIn()
+        && isValidId(roomDocId)
+        && (request.auth.uid in existing().players || existing().hostUid == request.auth.uid);
+    }
+
+    match /roomInvites/{inviteId} {
+      allow get: if isValidId(inviteId)
+        && isSignedIn()
+        && resource != null
+        && (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid);
+      allow list: if isSignedIn()
+        && request.query.limit <= 20
+        && (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid);
+      allow create: if isValidId(inviteId)
+        && isSignedIn()
+        && isValidRoomInvite(incoming(), inviteId);
+      allow update: if false;
+      allow delete: if isValidId(inviteId)
+        && isSignedIn()
+        && (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid);
+    }
+
+    match /onlinePresence/{uid} {
+      allow get: if isSignedIn() && isValidId(uid);
+      allow list: if isSignedIn()
+        && request.query.limit <= 30
+        && isValidGameId(existing().game);
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidOnlinePresence(incoming(), uid);
+      allow update: if isSignedIn()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidOnlinePresence(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'game', 'roomCode', 'updatedAtMs']);
+      allow delete: if isSignedIn()
+        && isValidId(uid)
+        && isOwner(uid);
     }
   }
 }

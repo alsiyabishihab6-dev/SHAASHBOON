@@ -39,3 +39,213 @@
   border-radius: 9999px;
 }
 
+/* Cinematic Intro Compositor Animations */
+@keyframes introBeamSweepA {
+  0% {
+    transform: translate3d(-18%, -6%, 0) rotate(-36deg) scaleY(1.1);
+  }
+  50% {
+    transform: translate3d(20%, 4%, 0) rotate(28deg) scaleY(1.25);
+  }
+  100% {
+    transform: translate3d(-18%, -6%, 0) rotate(-36deg) scaleY(1.1);
+  }
+}
+
+@keyframes introBeamSweepB {
+  0% {
+    transform: translate3d(22%, 6%, 0) rotate(38deg) scaleY(1.15);
+  }
+  50% {
+    transform: translate3d(-22%, -4%, 0) rotate(-30deg) scaleY(1.28);
+  }
+  100% {
+    transform: translate3d(22%, 6%, 0) rotate(38deg) scaleY(1.15);
+  }
+}
+
+@keyframes introOrbOrbit {
+  0% {
+    transform: translate3d(-28vw, -18vh, 0) scale(0.95);
+    opacity: 0.72;
+  }
+  25% {
+    transform: translate3d(26vw, -14vh, 0) scale(1.25);
+    opacity: 0.95;
+  }
+  50% {
+    transform: translate3d(22vw, 20vh, 0) scale(1.05);
+    opacity: 0.8;
+  }
+  75% {
+    transform: translate3d(-24vw, 18vh, 0) scale(1.3);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(-28vw, -18vh, 0) scale(0.95);
+    opacity: 0.72;
+  }
+}
+
+@keyframes introStrobePulse {
+  0%,
+  100% {
+    opacity: 0.08;
+  }
+  14% {
+    opacity: 0.62;
+  }
+  24% {
+    opacity: 0.1;
+  }
+  52% {
+    opacity: 0.55;
+  }
+  64% {
+    opacity: 0.12;
+  }
+}
+
+@keyframes introSparkFly {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.4);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(var(--tx, 140px), var(--ty, -120px), 0) scale(1.35);
+    opacity: 0;
+  }
+}
+
+@keyframes introDigitSlam {
+  0% {
+    transform: scale(0.45) translate3d(0, 0, 0);
+    opacity: 0;
+    filter: blur(8px) brightness(1.7);
+  }
+  12% {
+    transform: scale(1.06) translate3d(-4px, 3px, 0);
+    opacity: 1;
+    filter: blur(0px) brightness(1.35);
+  }
+  20% {
+    transform: scale(1.02) translate3d(3px, -2px, 0);
+    opacity: 1;
+    filter: brightness(1.12);
+  }
+  32% {
+    transform: scale(1.06) translate3d(-2px, 2px, 0);
+    opacity: 1;
+  }
+  52% {
+    transform: scale(1.13) translate3d(2px, -1px, 0);
+    opacity: 1;
+  }
+  82% {
+    transform: scale(1.22) translate3d(0, 0, 0);
+    opacity: 1;
+    filter: brightness(1.08);
+  }
+  100% {
+    transform: scale(1.52) translate3d(0, 0, 0);
+    opacity: 0;
+    filter: blur(6px) brightness(1.45);
+  }
+}
+
+@keyframes introFlashBurst {
+  0% {
+    opacity: 0.92;
+  }
+  30% {
+    opacity: 0.28;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes introShockwave {
+  0% {
+    transform: scale(0.35);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(2.8);
+    opacity: 0;
+  }
+}
+
+@keyframes introStageShimmer {
+  0% {
+    opacity: 0.2;
+    transform: scaleY(0.95);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scaleY(1.04);
+  }
+  100% {
+    opacity: 0.2;
+    transform: scaleY(0.95);
+  }
+}
+
+/* Credits Book Page Flip & Ambient Glow Animations */
+@keyframes creditsPageFlipNext {
+  0% {
+    opacity: 0.15;
+    transform: perspective(1600px) translate3d(-44px, 0, 0) rotateY(14deg) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1600px) translate3d(0, 0, 0) rotateY(0deg) scale(1);
+  }
+}
+
+@keyframes creditsPageFlipPrev {
+  0% {
+    opacity: 0.15;
+    transform: perspective(1600px) translate3d(44px, 0, 0) rotateY(-14deg) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1600px) translate3d(0, 0, 0) rotateY(0deg) scale(1);
+  }
+}
+
+@keyframes creditsCardReveal {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes creditsAmbientFloat {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: translate3d(-2%, -2%, 0) scale(1);
+  }
+  50% {
+    opacity: 0.62;
+    transform: translate3d(2%, 2%, 0) scale(1.06);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .credits-animate-flip-next,
+  .credits-animate-flip-prev,
+  .credits-card-reveal,
+  .credits-ambient-float {
+    animation: none !important;
+  }
+}
+

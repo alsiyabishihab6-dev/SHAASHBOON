@@ -182,6 +182,46 @@ export const WORLD_THEMES: Record<WorldBiome, WorldTheme2D> = {
     badgeGradient: 'from-fuchsia-500 to-purple-700',
     descriptionAr: 'المراحل النهائية الساحرة المؤدية إلى ذروة المرحلة 100.',
   },
+  ocean_abyss: {
+    id: 'ocean_abyss',
+    nameAr: 'أعماق المحيط المضيئة',
+    nameEn: 'Ocean Abyss',
+    levelRange: [101, 110],
+    skyTop: '#082f49',
+    skyBottom: '#0e7490',
+    mountainFar: 0x0e7490,
+    mountainNear: 0x06b6d4,
+    hillColor: 0x0891b2,
+    grassTop: '#22d3ee',
+    grassRim: '#0891b2',
+    soilDark: '#0c4a6e',
+    soilLight: '#155e75',
+    accentHex: '#fde047',
+    accentNum: 0xfde047,
+    hazardColor: 0xf43f5e,
+    badgeGradient: 'from-cyan-500 to-blue-800',
+    descriptionAr: 'أعماق بحرية متلألئة بالمرجان والشعب المضيئة وحراس الأعماق.',
+  },
+  sky_paradise: {
+    id: 'sky_paradise',
+    nameAr: 'فردوس السماء الذهبي',
+    nameEn: 'Sky Paradise',
+    levelRange: [111, 120],
+    skyTop: '#0369a1',
+    skyBottom: '#fef3c7',
+    mountainFar: 0xbae6fd,
+    mountainNear: 0xfde68a,
+    hillColor: 0xfbbf24,
+    grassTop: '#fef08a',
+    grassRim: '#f59e0b',
+    soilDark: '#38bdf8',
+    soilLight: '#e0f2fe',
+    accentHex: '#f59e0b',
+    accentNum: 0xf59e0b,
+    hazardColor: 0xe11d48,
+    badgeGradient: 'from-amber-400 to-sky-400',
+    descriptionAr: 'قمم الغيوم الذهبية فوق السماء وصولاً إلى التحدي الأعظم (120).',
+  },
 };
 
 export const WORLD_ORDER: WorldBiome[] = [
@@ -193,6 +233,8 @@ export const WORLD_ORDER: WorldBiome[] = [
   'castles',
   'volcanic',
   'fantasy',
+  'ocean_abyss',
+  'sky_paradise',
 ];
 
 export function getWorldForLevel(levelId: number): WorldBiome {
@@ -200,5 +242,5 @@ export function getWorldForLevel(levelId: number): WorldBiome {
     const [min, max] = WORLD_THEMES[w].levelRange;
     if (levelId >= min && levelId <= max) return w;
   }
-  return 'fantasy';
+  return levelId > 110 ? 'sky_paradise' : 'fantasy';
 }

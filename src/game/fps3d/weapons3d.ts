@@ -25,6 +25,7 @@ export interface WeaponSpec3D {
   range: number;
   speedBonus: number;
   supportsScope?: boolean;
+  unlockFpsLevel?: number;
 }
 
 export interface WeaponSpriteCrop {
@@ -40,7 +41,7 @@ export const WEAPON_CATEGORIES: Array<{
   id: FpsWeaponCategory | 'all' | 'rare_legendary';
   labelAr: string;
 }> = [
-  { id: 'all', labelAr: 'الكل (59)' },
+  { id: 'all', labelAr: 'الكل (64)' },
   { id: 'rare_legendary', labelAr: 'نادرة وأسطورية ✨' },
   { id: 'assault', labelAr: 'هجوم' },
   { id: 'smg', labelAr: 'رشاش خفيف' },
@@ -1173,7 +1174,219 @@ export const FPS_WEAPONS: Record<FpsWeaponId, WeaponSpec3D> = {
     range: 4.5,
     speedBonus: 1.2,
   },
+  // === 5 ULTRA-LEGENDARY LEVEL 100-500 MILESTONE WEAPONS ===
+  solar_phoenix_ar: {
+    id: 'solar_phoenix_ar',
+    nameAr: 'فونيكس الشمس ★Lv.100',
+    category: 'assault',
+    categoryAr: 'أسطوري Lv.100',
+    rarity: 'legendary',
+    accentColor: 0xf59e0b,
+    damage: 52,
+    headshotDamage: 108,
+    fireIntervalSec: 0.086,
+    magSize: 45,
+    reserveMax: 315,
+    reloadSec: 1.15,
+    defaultAdsFov: 42,
+    recoilKick: 0.026,
+    range: 175,
+    speedBonus: 1.07,
+    supportsScope: true,
+    unlockFpsLevel: 100,
+  },
+  void_reaper_sniper: {
+    id: 'void_reaper_sniper',
+    nameAr: 'حاصد الفراغ ★Lv.200',
+    category: 'sniper',
+    categoryAr: 'قناصة أسطورية Lv.200',
+    rarity: 'legendary',
+    accentColor: 0xc084fc,
+    damage: 165,
+    headshotDamage: 350,
+    fireIntervalSec: 0.68,
+    magSize: 8,
+    reserveMax: 72,
+    reloadSec: 1.35,
+    defaultAdsFov: 18,
+    recoilKick: 0.11,
+    range: 260,
+    speedBonus: 1.02,
+    supportsScope: true,
+    unlockFpsLevel: 200,
+  },
+  dragon_emperor_lmg: {
+    id: 'dragon_emperor_lmg',
+    nameAr: 'إمبراطور التنين ★Lv.300',
+    category: 'lmg',
+    categoryAr: 'رشاش أسطوري Lv.300',
+    rarity: 'legendary',
+    accentColor: 0xef4444,
+    damage: 48,
+    headshotDamage: 96,
+    fireIntervalSec: 0.072,
+    magSize: 120,
+    reserveMax: 480,
+    reloadSec: 1.65,
+    defaultAdsFov: 44,
+    recoilKick: 0.03,
+    range: 180,
+    speedBonus: 1.03,
+    supportsScope: true,
+    unlockFpsLevel: 300,
+  },
+  nebula_plasma_smg: {
+    id: 'nebula_plasma_smg',
+    nameAr: 'السديم البلازمي ★Lv.400',
+    category: 'smg',
+    categoryAr: 'سريع أسطوري Lv.400',
+    rarity: 'legendary',
+    accentColor: 0x22d3ee,
+    damage: 38,
+    headshotDamage: 76,
+    fireIntervalSec: 0.048,
+    magSize: 55,
+    reserveMax: 385,
+    reloadSec: 0.95,
+    defaultAdsFov: 48,
+    recoilKick: 0.018,
+    range: 145,
+    speedBonus: 1.15,
+    supportsScope: true,
+    unlockFpsLevel: 400,
+  },
+  celestial_nova_cannon: {
+    id: 'celestial_nova_cannon',
+    nameAr: 'مدفع النوفا السماوي ★Lv.500',
+    category: 'explosive',
+    categoryAr: 'مدفع أسطوري Lv.500',
+    rarity: 'legendary',
+    accentColor: 0xfde047,
+    damage: 170,
+    headshotDamage: 260,
+    fireIntervalSec: 0.62,
+    magSize: 6,
+    reserveMax: 54,
+    reloadSec: 1.45,
+    defaultAdsFov: 46,
+    recoilKick: 0.09,
+    isExplosive: true,
+    aoeRadius: 6.8,
+    range: 190,
+    speedBonus: 1.04,
+    supportsScope: true,
+    unlockFpsLevel: 500,
+  },
+  scar_h: {
+    id: 'scar_h',
+    nameAr: 'بندقية SCAR-H الثقيلة',
+    category: 'assault',
+    categoryAr: 'هجوم ثقيل',
+    rarity: 'rare',
+    accentColor: 0xeab308,
+    damage: 34,
+    headshotDamage: 68,
+    fireIntervalSec: 0.105,
+    magSize: 28,
+    reserveMax: 210,
+    reloadSec: 1.3,
+    defaultAdsFov: 50,
+    recoilKick: 0.032,
+    range: 135,
+    speedBonus: 1.02,
+    supportsScope: true,
+  },
+  kriss_vector_x: {
+    id: 'kriss_vector_x',
+    nameAr: 'فيكتور X الليزري',
+    category: 'smg',
+    categoryAr: 'رشاش سريع',
+    rarity: 'rare',
+    accentColor: 0x06b6d4,
+    damage: 23,
+    headshotDamage: 46,
+    fireIntervalSec: 0.052,
+    magSize: 38,
+    reserveMax: 304,
+    reloadSec: 1.05,
+    defaultAdsFov: 54,
+    recoilKick: 0.017,
+    range: 96,
+    speedBonus: 1.12,
+    supportsScope: true,
+  },
+  barrett_50: {
+    id: 'barrett_50',
+    nameAr: 'قناصة باريت .50 الخارقة',
+    category: 'sniper',
+    categoryAr: 'قناصة ثقيلة',
+    rarity: 'legendary',
+    accentColor: 0xf97316,
+    damage: 140,
+    headshotDamage: 245,
+    fireIntervalSec: 0.88,
+    magSize: 5,
+    reserveMax: 40,
+    reloadSec: 1.85,
+    defaultAdsFov: 20,
+    recoilKick: 0.105,
+    range: 240,
+    speedBonus: 0.94,
+    supportsScope: true,
+  },
+  plasma_launcher: {
+    id: 'plasma_launcher',
+    nameAr: 'قاذف البلازما النووي',
+    category: 'explosive',
+    categoryAr: 'بلازما متفجرة',
+    rarity: 'legendary',
+    accentColor: 0xc084fc,
+    damage: 135,
+    headshotDamage: 190,
+    fireIntervalSec: 0.72,
+    magSize: 4,
+    reserveMax: 28,
+    reloadSec: 1.65,
+    defaultAdsFov: 48,
+    recoilKick: 0.08,
+    isExplosive: true,
+    aoeRadius: 5.8,
+    range: 165,
+    speedBonus: 0.98,
+    supportsScope: true,
+  },
 };
+
+export const MAX_WEAPON_UPGRADE_LEVEL = 5;
+
+export function getWeaponUpgradeCost(currentLevel: number): number {
+  const lvl = Math.max(1, Math.min(MAX_WEAPON_UPGRADE_LEVEL, currentLevel));
+  return lvl * 120;
+}
+
+export function getUpgradedWeaponSpec(weaponId: FpsWeaponId, upgradeLevel = 1): WeaponSpec3D {
+  const base = FPS_WEAPONS[weaponId] ?? FPS_WEAPONS.m416;
+  const lvl = Math.max(1, Math.min(MAX_WEAPON_UPGRADE_LEVEL, Math.round(upgradeLevel)));
+  if (lvl <= 1) return base;
+  const steps = lvl - 1;
+  const dmgMul = 1 + steps * 0.07;
+  const magMul = 1 + steps * 0.14;
+  const reloadMul = Math.max(0.68, 1 - steps * 0.07);
+  return {
+    ...base,
+    damage: Math.round(base.damage * dmgMul),
+    headshotDamage: Math.round(base.headshotDamage * dmgMul),
+    magSize: base.isMelee ? base.magSize : Math.max(base.magSize, Math.round(base.magSize * magMul)),
+    reserveMax: base.isMelee ? base.reserveMax : Math.round(base.reserveMax * magMul),
+    reloadSec: Number((base.reloadSec * reloadMul).toFixed(2)),
+    recoilKick: Number((base.recoilKick * Math.max(0.75, 1 - steps * 0.05)).toFixed(3)),
+  };
+}
+
+export function isWeaponUnlockedForLevel(weaponId: FpsWeaponId, fpsLevel: number): boolean {
+  const req = FPS_WEAPONS[weaponId]?.unlockFpsLevel ?? 0;
+  return req <= 0 || fpsLevel >= req;
+}
 
 export const WEAPON_LIST: WeaponSpec3D[] = Object.values(FPS_WEAPONS);
 
@@ -1398,12 +1611,16 @@ export interface BuiltViewmodels {
   models: Record<FpsWeaponId, THREE.Group>;
   magGroups: Partial<Record<FpsWeaponId, THREE.Group>>;
   boltGroups: Partial<Record<FpsWeaponId, THREE.Group>>;
+  opticGroups: Partial<Record<FpsWeaponId, Record<FpsScopeType, THREE.Group>>>;
+  opticEyeY: Partial<Record<FpsWeaponId, Record<FpsScopeType, number>>>;
   minigunBarrels: THREE.Group | null;
   muzzleFlash: THREE.Mesh;
   skinMat: THREE.MeshStandardMaterial;
   accentMat: THREE.MeshStandardMaterial;
   setSkinHex: (hex: string) => void;
   setAccentHex: (hexNum: number) => void;
+  setScopeType: (scopeType: FpsScopeType) => void;
+  getOpticEyeOffsetY: (weaponId: FpsWeaponId, scopeType: FpsScopeType) => number;
 }
 
 interface WeaponMeshMaterials {
@@ -1447,6 +1664,8 @@ function buildProceduralWeaponAssembly(
   magGroup?: THREE.Group;
   boltGroup?: THREE.Group;
   spinGroup?: THREE.Group;
+  optics?: Record<FpsScopeType, THREE.Group>;
+  opticCenterY?: Record<FpsScopeType, number>;
 } {
   const spec = FPS_WEAPONS[weaponId];
   const gun = new THREE.Group();
@@ -1528,15 +1747,21 @@ function buildProceduralWeaponAssembly(
     return { gun };
   }
 
-  // --- RPG-7 ROCKET LAUNCHER ---
-  if (weaponId === 'rpg7') {
-    const mainTube = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.042, 0.72, 14), mats.darkSteelMat);
+  // --- RPG-7 / CELESTIAL NOVA CANNON LAUNCHER ---
+  if (weaponId === 'rpg7' || weaponId === 'celestial_nova_cannon') {
+    const isNova = weaponId === 'celestial_nova_cannon';
+    const mainMat = isNova ? bodyMat : mats.darkSteelMat;
+    const shieldMat = isNova ? mats.goldMat : mats.woodMat;
+    const mainTube = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.044, 0.74, 14), mainMat);
     mainTube.rotation.x = Math.PI / 2;
     mainTube.position.set(0, 0.02, -0.14);
-    const woodShield = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.24, 12), mats.woodMat);
+    const woodShield = new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.054, 0.24, 12), shieldMat);
     woodShield.rotation.x = Math.PI / 2;
     woodShield.position.set(0, 0.02, -0.12);
-    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.068, 0.19, 12), mats.polyMat);
+    const cone = new THREE.Mesh(
+      new THREE.ConeGeometry(0.072, 0.2, 12),
+      isNova ? coreEmissive : mats.polyMat
+    );
     cone.rotation.x = -Math.PI / 2;
     cone.position.set(0, 0.02, -0.58);
     const flareTail = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.064, 0.14, 12), mats.steelMat);
@@ -1546,6 +1771,13 @@ function buildProceduralWeaponAssembly(
     grip.position.set(0, -0.05, -0.08);
     grip.rotation.x = 0.22;
     gun.add(mainTube, woodShield, cone, flareTail, grip);
+    if (isNova) {
+      const halo1 = new THREE.Mesh(new THREE.TorusGeometry(0.078, 0.008, 8, 20), coreEmissive);
+      halo1.position.set(0, 0.02, -0.44);
+      const halo2 = halo1.clone();
+      halo2.position.set(0, 0.02, -0.28);
+      gun.add(halo1, halo2);
+    }
     return { gun };
   }
 
@@ -1657,7 +1889,7 @@ function buildProceduralWeaponAssembly(
   muzzleBrake.position.set(0, isPistol ? 0.018 : 0.012, barrelZ - barrelLen * 0.5);
   gun.add(muzzleBrake);
 
-  // Sniper Optical Scope / Tactical Rail Sight
+  // Sniper Optical Scope / Selectable Rail Optics (Red Dot, Holo, 4X, 8X)
   const railZ = isPistol ? -0.1 : -0.16;
   const topRail = new THREE.Mesh(
     new THREE.BoxGeometry(0.026, 0.012, recvLen * 0.82),
@@ -1666,7 +1898,79 @@ function buildProceduralWeaponAssembly(
   topRail.position.set(0, 0.046, railZ);
   gun.add(topRail);
 
-  if (isSniper || weaponId === 'aug' || weaponId === 'g11') {
+  let optics: Record<FpsScopeType, THREE.Group> | undefined;
+  let opticCenterY: Record<FpsScopeType, number> | undefined;
+
+  if (spec.supportsScope && forFirstPerson) {
+    const dotMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+    const holoMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
+
+    // 1) Red Dot Reflex Sight
+    const rd = new THREE.Group();
+    rd.position.set(0, 0.074, railZ);
+    const rdBase = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.012, 0.055), mats.darkSteelMat);
+    rdBase.position.y = -0.018;
+    const rdRingL = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.034, 0.028), mats.darkSteelMat);
+    rdRingL.position.x = -0.016;
+    const rdRingR = rdRingL.clone();
+    rdRingR.position.x = 0.016;
+    const rdTop = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.005, 0.028), mats.darkSteelMat);
+    rdTop.position.y = 0.017;
+    const rdDot = new THREE.Mesh(new THREE.SphereGeometry(0.0028, 8, 8), dotMat);
+    rd.add(rdBase, rdRingL, rdRingR, rdTop, rdDot);
+
+    // 2) Holographic Sight
+    const holo = new THREE.Group();
+    holo.position.set(0, 0.077, railZ);
+    const hBase = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.014, 0.068), mats.darkSteelMat);
+    hBase.position.y = -0.019;
+    const hHoodL = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.038, 0.056), mats.steelMat);
+    hHoodL.position.x = -0.018;
+    const hHoodR = hHoodL.clone();
+    hHoodR.position.x = 0.018;
+    const hTop = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.006, 0.056), mats.steelMat);
+    hTop.position.y = 0.019;
+    const hReticle = new THREE.Mesh(new THREE.RingGeometry(0.0055, 0.0075, 16), holoMat);
+    const hCenter = new THREE.Mesh(new THREE.SphereGeometry(0.0022, 8, 8), holoMat);
+    holo.add(hBase, hHoodL, hHoodR, hTop, hReticle, hCenter);
+
+    // 3) 4X Tactical ACOG
+    const x4 = new THREE.Group();
+    x4.position.set(0, 0.081, railZ);
+    const x4Tube = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.14, 14), mats.darkSteelMat);
+    x4Tube.rotation.x = Math.PI / 2;
+    const x4Bell = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.018, 0.045, 14), mats.darkSteelMat);
+    x4Bell.rotation.x = Math.PI / 2;
+    x4Bell.position.z = -0.08;
+    const x4Mount = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.028, 0.06), mats.steelMat);
+    x4Mount.position.y = -0.022;
+    const x4Lens = new THREE.Mesh(new THREE.CircleGeometry(0.017, 14), coreEmissive);
+    x4Lens.position.z = 0.072;
+    x4.add(x4Tube, x4Bell, x4Mount, x4Lens);
+
+    // 4) 8X Long-Range Sniper Optic
+    const x8 = new THREE.Group();
+    x8.position.set(0, 0.084, railZ);
+    const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.24, 14), mats.darkSteelMat);
+    tube.rotation.x = Math.PI / 2;
+    const frontBell = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.021, 0.07, 14), mats.darkSteelMat);
+    frontBell.rotation.x = Math.PI / 2;
+    frontBell.position.z = -0.13;
+    const backBell = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.02, 0.05, 14), mats.darkSteelMat);
+    backBell.rotation.x = Math.PI / 2;
+    backBell.position.z = 0.12;
+    const lens = new THREE.Mesh(new THREE.CircleGeometry(0.022, 14), coreEmissive);
+    lens.position.z = 0.146;
+    const mount1 = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.032, 0.022), mats.steelMat);
+    mount1.position.set(0, -0.024, -0.05);
+    const mount2 = mount1.clone();
+    mount2.position.set(0, -0.024, 0.05);
+    x8.add(tube, frontBell, backBell, lens, mount1, mount2);
+
+    gun.add(rd, holo, x4, x8);
+    optics = { red_dot: rd, holo, x4, x8 };
+    opticCenterY = { red_dot: 0.074, holo: 0.077, x4: 0.081, x8: 0.084 };
+  } else if (isSniper || weaponId === 'aug' || weaponId === 'g11') {
     const scopeGroup = new THREE.Group();
     scopeGroup.position.set(0, 0.082, -0.16);
     const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.24, 14), mats.darkSteelMat);
@@ -1708,11 +2012,23 @@ function buildProceduralWeaponAssembly(
     tubeLeft.scale.x = -1;
     gun.add(tubeRight, tubeLeft);
 
-    if (weaponId === 'chrono_dragon_ak') {
+    if (
+      weaponId === 'chrono_dragon_ak' ||
+      weaponId === 'solar_phoenix_ar' ||
+      weaponId === 'dragon_emperor_lmg' ||
+      weaponId === 'void_reaper_sniper' ||
+      weaponId === 'nebula_plasma_smg'
+    ) {
       const crest = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.08, 5), mats.goldMat);
       crest.rotation.x = -Math.PI * 0.36;
-      crest.position.set(0, 0.068, -0.22);
-      gun.add(crest);
+      crest.position.set(0, 0.068, barrelZ - 0.04);
+      const wingL = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.032, 0.14), coreEmissive);
+      wingL.position.set(-0.034, 0.022, -0.2);
+      wingL.rotation.z = 0.25;
+      const wingR = wingL.clone();
+      wingR.position.x = 0.034;
+      wingR.rotation.z = -0.25;
+      gun.add(crest, wingL, wingR);
     }
   }
 
@@ -1777,7 +2093,7 @@ function buildProceduralWeaponAssembly(
     gun.add(spinGroup);
   }
 
-  return { gun, magGroup, boltGroup, spinGroup };
+  return { gun, magGroup, boltGroup, spinGroup, optics, opticCenterY };
 }
 
 export function buildFpsViewmodels(heroAccentHex: number, skinHex: string): BuiltViewmodels {
@@ -1831,6 +2147,8 @@ export function buildFpsViewmodels(heroAccentHex: number, skinHex: string): Buil
   let minigunBarrels: THREE.Group | null = null;
   const magGroups: Partial<Record<FpsWeaponId, THREE.Group>> = {};
   const boltGroups: Partial<Record<FpsWeaponId, THREE.Group>> = {};
+  const opticGroups: Partial<Record<FpsWeaponId, Record<FpsScopeType, THREE.Group>>> = {};
+  const opticEyeY: Partial<Record<FpsWeaponId, Record<FpsScopeType, number>>> = {};
 
   const buildWeaponView = (weaponId: FpsWeaponId): THREE.Group => {
     const g = new THREE.Group();
@@ -1846,6 +2164,15 @@ export function buildFpsViewmodels(heroAccentHex: number, skinHex: string): Buil
     if (built.magGroup) magGroups[weaponId] = built.magGroup;
     if (built.boltGroup) boltGroups[weaponId] = built.boltGroup;
     if (built.spinGroup) minigunBarrels = built.spinGroup;
+    if (built.optics && built.opticCenterY) {
+      opticGroups[weaponId] = built.optics;
+      opticEyeY[weaponId] = {
+        red_dot: built.opticCenterY.red_dot + 0.01,
+        holo: built.opticCenterY.holo + 0.01,
+        x4: built.opticCenterY.x4 + 0.01,
+        x8: built.opticCenterY.x8 + 0.01,
+      };
+    }
 
     if (isKnife) {
       const rHand = makeGlovedHand(false);
@@ -1880,6 +2207,17 @@ export function buildFpsViewmodels(heroAccentHex: number, skinHex: string): Buil
     root.add(models[id]);
   }
 
+  const applyScopeType = (scopeType: FpsScopeType) => {
+    for (const id of allWeaponIds) {
+      const set = opticGroups[id];
+      if (!set) continue;
+      (Object.keys(set) as FpsScopeType[]).forEach((k) => {
+        set[k].visible = k === scopeType;
+      });
+    }
+  };
+  applyScopeType('x4');
+
   const muzzleFlash = new THREE.Mesh(new THREE.OctahedronGeometry(0.08, 0), flashMat);
   muzzleFlash.position.set(0, 0.025, -0.78);
   muzzleFlash.visible = false;
@@ -1890,6 +2228,8 @@ export function buildFpsViewmodels(heroAccentHex: number, skinHex: string): Buil
     models,
     magGroups,
     boltGroups,
+    opticGroups,
+    opticEyeY,
     minigunBarrels,
     muzzleFlash,
     skinMat,
@@ -1900,6 +2240,12 @@ export function buildFpsViewmodels(heroAccentHex: number, skinHex: string): Buil
     setAccentHex: (hexNum: number) => {
       accentMat.color.setHex(hexNum);
       accentMat.emissive.setHex(hexNum);
+    },
+    setScopeType: applyScopeType,
+    getOpticEyeOffsetY: (weaponId: FpsWeaponId, scopeType: FpsScopeType) => {
+      const map = opticEyeY[weaponId];
+      if (map) return map[scopeType] ?? 0.088;
+      return 0.056;
     },
   };
 }

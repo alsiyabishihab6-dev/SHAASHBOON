@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeftRight,
+  Box,
   Check,
   Clock,
   Copy,
@@ -22,12 +23,14 @@ import { getCharacterById } from '../game/characters/characterRegistry';
 import { soundEngine } from '../game/audio/soundEngine';
 import { FPS_MAPS } from '../game/fps3d/HarbShaashboonEngine';
 import {
+  CustomMapDef,
   FpsCustomRoomMode,
   FpsCustomRoomState,
   FpsMapId,
   FpsWeaponId,
 } from '../game/types';
 import { CharacterAvatar } from './CharacterAvatar';
+import { Import3DMapModal } from './Import3DMapModal';
 
 export interface PublicCustomRoomListing {
   roomCode: string;
@@ -53,7 +56,7 @@ interface CustomRoomOnlinePeerLite {
 }
 
 interface HarbCustomRoomViewProps {
-  ws: WebSocket | null;
+  onSendPacket: (type: string, payload: Record<string, unknown>) => void;
   effectiveUid: string;
   effectiveName: string;
   selectedCharacterId: string;
@@ -63,6 +66,12 @@ interface HarbCustomRoomViewProps {
   onlinePeers: CustomRoomOnlinePeerLite[];
   currentRoom: FpsCustomRoomState | null;
   publicRooms: PublicCustomRoomListing[];
+  customMaps?: CustomMapDef[];
+  selectedCustomMapId?: string | null;
+  onSelectCustomMap?: (mapId: string) => void;
+  onOpenMapBuilder?: () => void;
+  onSaveCustomMap?: (mapDef: CustomMapDef) => Promise<void> | void;
+  onDeleteCustomMap?: (mapId: string) => Promise<void> | void;
   roomFeedback: string | null;
   onClearFeedback: () => void;
   onClose: () => void;
@@ -84,7 +93,7 @@ const DURATION_OPTIONS = [
 ];
 
 export const HarbCustomRoomView: React.FC<HarbCustomRoomViewProps> = ({
-  ws,
+  onSendPacket,
   effectiveUid,
   effectiveName,
   selectedCharacterId,
@@ -94,13 +103,24 @@ export const HarbCustomRoomView: React.FC<HarbCustomRoomViewProps> = ({
   onlinePeers,
   currentRoom,
   publicRooms,
+  customMaps = [],
+  selectedCustomMapId,
+  onSelectCustomMap,
+  onOpenMapBuilder,
+  onSaveCustomMap,
+  onDeleteCustomMap,
   roomFeedback,
   onClearFeedback,
   onClose,
 }) => {
   const [roomName, setRoomName] = useState(`غرفة ${effectiveName}`);
   const [mode, setMode] = useState<FpsCustomRoomMode>('2v2');
-  const [mapId, setMapId] = useState<FpsMapId>('cyber_city');
+  const [mapId, setMapId] = useState<FpsMapId>('mega_city');
+  const [chosenCustomMapId, setChosenCustomMapId] = useState<string>(
+    selectedCustomMapId || customMaps[0]?.id || ''
+  );
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [justImportedMap, setJustImportedMap] = useState<CustomMapDef | null>(null);
   const [password, setPassword] = useState('');
   const [isPrivate, setIsPrivate] = useState(true);
   const [durationSec, setDurationSec] = useState(300);
@@ -110,17 +130,29 @@ export const HarbCustomRoomView: React.FC<HarbCustomRoomViewProps> = ({
   const [copied, setCopied] = useState(false);
 
   const sendPacket = (type: string, payload: Record<string, unknown>) => {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    ws.send(JSON.stringify({ type, payload }));
+    onSendPacket(type, payload);
   };
 
   useEffect(() => {
     sendPacket('custom_room_list', {});
-  }, []);
+    if (currentRoom) return;
+    const timer = window.setInterval(() => {
+      sendPacket('custom_room_list', {});
+    }, 5000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [Boolean(currentRoom)]);
 
   const handleCreateRoom = () => {
     soundEngine.playUiClick();
     onClearFeedback();
+    const mergedCustomMaps = justImportedMap && !customMaps.some((m) => m.id === justImportedMap.id)
+      ? [justImportedMap, ...customMaps]
+      : customMaps;
+    const chosenCustomMap =
+      mapId === 'custom_map'
+        ? mergedCustomMaps.find((m) => m.id === chosenCustomMapId) ?? mergedCustomMaps[0] ?? null
+        : null;
     sendPacket('custom_room_create', {
       uid: effectiveUid,
       username: effectiveName,
@@ -130,6 +162,7 @@ export const HarbCustomRoomView: React.FC<HarbCustomRoomViewProps> = ({
       roomName: roomName.trim() || `غرفة ${effectiveName}`,
       mode,
       mapId,
+      customMapData: chosenCustomMap,
       password: password.trim(),
       isPrivate,
       durationSec,
@@ -137,8 +170,8 @@ export const HarbCustomRoomView: React.FC<HarbCustomRoomViewProps> = ({
   };
 
   const handleJoinRoom = (code: string, pw = '') => {
-    const clean = code.trim().toUpperCase();
-    if (clean.length < 3) return;
+    const clean = code.trim();
+    if (!clean) return;
     soundEngine.playUiClick();
     onClearFeedback();
     sendPacket('custom_room_join', {
@@ -172,7 +205,10 @@ export const HarbCustomRoomView: React.FC<HarbCustomRoomViewProps> = ({
   const me = currentRoom?.members.find((m) => m.uid === effectiveUid);
   const blueMembers = currentRoom?.members.filter((m) => m.team === 'blue') ?? [];
   const redMembers = currentRoom?.members.filter((m) => m.team === 'red') ?? [];
-  const roomMapMeta = FPS_MAPS.find((m) => m.id === (currentRoom?.mapId ?? mapId)) ?? FPS_MAPS[0];
+  const roomMapMeta =
+    currentRoom?.mapId === 'custom_map' && currentRoom.customMapData
+      ? { id: 'custom_map' as FpsMapId, nameAr: currentRoom.customMapData.name, accentHex: '#a855f7' }
+      : FPS_MAPS.find((m) => m.id === (currentRoom?.mapId ?? mapId)) ?? FPS_MAPS[0];
 
   return (
     <div className="fixed inset-0 z-50 bg-black/88 flex items-center justify-center p-2.5 sm:p-5">
@@ -273,11 +309,35 @@ export const HarbCustomRoomView: React.FC<HarbCustomRoomViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-bold text-zinc-300 block mb-1.5">
-                    الخريطة ({FPS_MAPS.length} خرائط متاحة)
-                  </label>
-                  <div className="grid grid-cols-2 gap-1.5 max-h-40 overflow-y-auto game-scroll">
-                    {FPS_MAPS.map((m) => (
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
+                    <label className="text-[11px] font-bold text-zinc-300">
+                      الخريطة ({FPS_MAPS.filter((m) => m.id !== 'custom_map').length + customMaps.length} خريطة متاحة)
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundEngine.playUiClick();
+                          setShowImportModal(true);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-sky-600/90 hover:bg-sky-500 text-white text-[10px] font-black flex items-center gap-1 cursor-pointer"
+                      >
+                        <Box className="w-3 h-3" />
+                        <span>استيراد خريطة 3D</span>
+                      </button>
+                      {onOpenMapBuilder && (
+                        <button
+                          type="button"
+                          onClick={onOpenMapBuilder}
+                          className="px-2 py-1 rounded-lg bg-purple-600/80 hover:bg-purple-500 text-white text-[10px] font-black cursor-pointer"
+                        >
+                          + إنشاء خريطة 3D
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 max-h-44 overflow-y-auto game-scroll">
+                    {FPS_MAPS.filter((m) => m.id !== 'custom_map').map((m) => (
                       <button
                         key={m.id}
                         type="button"
@@ -297,6 +357,30 @@ export const HarbCustomRoomView: React.FC<HarbCustomRoomViewProps> = ({
                         </div>
                       </button>
                     ))}
+                    {customMaps.map((cm) => {
+                      const activeCustom = mapId === 'custom_map' && chosenCustomMapId === cm.id;
+                      return (
+                        <button
+                          key={cm.id}
+                          type="button"
+                          onClick={() => {
+                            setMapId('custom_map');
+                            setChosenCustomMapId(cm.id);
+                            onSelectCustomMap?.(cm.id);
+                          }}
+                          className={`p-2 rounded-xl border text-right cursor-pointer ${
+                            activeCustom
+                              ? 'bg-purple-500/25 border-purple-400 text-white'
+                              : 'bg-zinc-950 border-purple-900/60 text-purple-200 hover:border-purple-400'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 text-[11px] font-black">
+                            <span className="w-2.5 h-2.5 rounded-full shrink-0 bg-purple-400" />
+                            <span className="truncate">{cm.name} (مخصصة)</span>
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -618,7 +702,20 @@ export const HarbCustomRoomView: React.FC<HarbCustomRoomViewProps> = ({
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 {isOwner && (
                   <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-3.5 space-y-2.5">
-                    <div className="text-xs font-black text-amber-300">تعديل إعدادات الغرفة (المضيف)</div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-black text-amber-300">تعديل إعدادات الغرفة (المضيف)</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundEngine.playUiClick();
+                          setShowImportModal(true);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-sky-600/90 hover:bg-sky-500 text-white text-[10px] font-black flex items-center gap-1 cursor-pointer"
+                      >
+                        <Box className="w-3 h-3" />
+                        <span>استيراد خريطة 3D</span>
+                      </button>
+                    </div>
                     <div className="grid grid-cols-5 gap-1">
                       {CUSTOM_MODES.map((m) => (
                         <button
@@ -636,11 +733,13 @@ export const HarbCustomRoomView: React.FC<HarbCustomRoomViewProps> = ({
                       ))}
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
-                      {FPS_MAPS.map((mp) => (
+                      {FPS_MAPS.filter((mp) => mp.id !== 'custom_map').map((mp) => (
                         <button
                           key={mp.id}
                           type="button"
-                          onClick={() => sendPacket('custom_room_update', { mapId: mp.id })}
+                          onClick={() =>
+                            sendPacket('custom_room_update', { mapId: mp.id, customMapData: null })
+                          }
                           className={`px-2 py-1.5 rounded-lg border text-[10px] font-bold truncate cursor-pointer ${
                             currentRoom.mapId === mp.id
                               ? 'bg-sky-500/20 border-sky-400 text-white'
@@ -650,6 +749,30 @@ export const HarbCustomRoomView: React.FC<HarbCustomRoomViewProps> = ({
                           {mp.nameAr}
                         </button>
                       ))}
+                      {customMaps.map((cm) => {
+                        const isSel =
+                          currentRoom.mapId === 'custom_map' && currentRoom.customMapData?.id === cm.id;
+                        return (
+                          <button
+                            key={cm.id}
+                            type="button"
+                            onClick={() => {
+                              onSelectCustomMap?.(cm.id);
+                              sendPacket('custom_room_update', {
+                                mapId: 'custom_map',
+                                customMapData: cm,
+                              });
+                            }}
+                            className={`px-2 py-1.5 rounded-lg border text-[10px] font-bold truncate cursor-pointer ${
+                              isSel
+                                ? 'bg-purple-500/25 border-purple-400 text-white'
+                                : 'bg-zinc-950 border-purple-900/60 text-purple-200'
+                            }`}
+                          >
+                            {cm.name}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -694,6 +817,33 @@ export const HarbCustomRoomView: React.FC<HarbCustomRoomViewProps> = ({
           )}
         </div>
       </div>
+
+      <Import3DMapModal
+        open={showImportModal}
+        ownerUid={effectiveUid}
+        ownerName={effectiveName}
+        savedMaps={customMaps}
+        onSaveMap={async (mapDef) => {
+          setJustImportedMap(mapDef);
+          if (onSaveCustomMap) await onSaveCustomMap(mapDef);
+        }}
+        onDeleteMap={async (id) => {
+          if (onDeleteCustomMap) await onDeleteCustomMap(id);
+        }}
+        onSelectForRoom={(mapDef) => {
+          setJustImportedMap(mapDef);
+          setMapId('custom_map');
+          setChosenCustomMapId(mapDef.id);
+          onSelectCustomMap?.(mapDef.id);
+          if (currentRoom && isOwner) {
+            sendPacket('custom_room_update', {
+              mapId: 'custom_map',
+              customMapData: mapDef,
+            });
+          }
+        }}
+        onClose={() => setShowImportModal(false)}
+      />
     </div>
   );
 };

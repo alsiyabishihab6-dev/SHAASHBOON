@@ -1,17 +1,23 @@
 import React, { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { ensurePlayerIdClaim } from '../../game/firebase/firebaseClient';
+import { ensurePlayerIdClaim, GuestPlayerIdentity } from '../../game/firebase/firebaseClient';
 import { jafaritoAudio } from '../../game/jafarito3d/jafaritoAudio';
+import {
+  fetchUnifiedRoom,
+  normalizeRoomCode,
+} from '../../game/network/UnifiedMultiplayerTransport';
 import { loadJafaritoSave, persistJafaritoSave } from '../../game/systems/saveSystem';
 import {
   GameSettings,
   JafaritoCheckpointData,
   JafaritoDifficulty,
+  JafaritoEndingId,
   JafaritoSaveData,
 } from '../../game/types';
+import { UnifiedModeSelection } from '../GameEntryModeModal';
 import { JafaritoMenuView } from './JafaritoMenuView';
-import { JafaritoOnlineHubModal } from './JafaritoOnlineHubModal';
-import { JafaritoPlayView } from './JafaritoPlayView';
+import { JafaritoOnlineHubModal, JafaritoRoomMeta } from './JafaritoOnlineHubModal';
+import { JafaritoPlayCoopSession, JafaritoPlayView } from './JafaritoPlayView';
 import { JafaritoSplashScreen } from './JafaritoSplashScreen';
 import { JafaritoStoryIntroModal } from './JafaritoStoryIntroModal';
 
@@ -20,9 +26,12 @@ interface JafaritoAppProps {
   psConnected: boolean;
   isCoarsePointer: boolean;
   authUser: User | null;
+  guestIdentity: GuestPlayerIdentity | null;
   onlineUsername: string | null;
   authBusy: boolean;
   authError: string | null;
+  onLoginWithGoogle?: () => Promise<void>;
+  onGuestLogin?: (guestName: string) => Promise<void>;
   onLoginWithUsername: (username: string, password: string) => Promise<void>;
   onRegisterWithUsername: (username: string, password: string) => Promise<void>;
   onSignOut: () => Promise<void>;
@@ -40,9 +49,12 @@ export const JafaritoApp: React.FC<JafaritoAppProps> = ({
   psConnected,
   isCoarsePointer,
   authUser,
+  guestIdentity,
   onlineUsername,
   authBusy,
   authError,
+  onLoginWithGoogle,
+  onGuestLogin,
   onLoginWithUsername,
   onRegisterWithUsername,
   onSignOut,
@@ -58,19 +70,18 @@ export const JafaritoApp: React.FC<JafaritoAppProps> = ({
   );
   const [activeCheckpoint, setActiveCheckpoint] = useState<JafaritoCheckpointData | null>(null);
   const [showOnlineModal, setShowOnlineModal] = useState(false);
+  const [onlineModalTab, setOnlineModalTab] = useState<'coop' | 'bluetooth' | 'friends' | 'qr'>('coop');
   const [playerId, setPlayerId] = useState<string | null>(null);
-  const [coopSession, setCoopSession] = useState<{
-    roomCode: string;
-    isHost: boolean;
-    uid: string;
-    username: string;
-  } | null>(null);
+  const [coopSession, setCoopSession] = useState<JafaritoPlayCoopSession | null>(null);
+  const [entryError, setEntryError] = useState<string | null>(null);
+
+  const effectiveUid = authUser?.uid || guestIdentity?.uid || `local_${Date.now().toString(36)}`;
+  const effectiveUsername = onlineUsername || guestIdentity?.username || 'ناجي_شجاع';
 
   useEffect(() => {
     jafaritoAudio.applySettings(settings);
   }, [settings]);
 
-  // Claim / fetch immutable JAF-XXXXXX Player ID once signed in with username
   useEffect(() => {
     if (!authUser || !onlineUsername) {
       setPlayerId(null);
@@ -140,12 +151,17 @@ export const JafaritoApp: React.FC<JafaritoAppProps> = ({
             totalCaptures: prev.totalCaptures + 1,
           }));
         }}
-        onRecordEscape={(elapsedSec) => {
+        onRecordEscape={(elapsedSec, endingId: JafaritoEndingId) => {
           commitJafSave((prev) => {
             const prevBest = prev.bestEscapeSecByDifficulty[activeDifficulty];
+            const prevEndings = prev.endingsUnlocked ?? [];
+            const nextEndings = prevEndings.includes(endingId)
+              ? prevEndings
+              : [...prevEndings, endingId];
             return {
               ...prev,
               totalEscapes: prev.totalEscapes + 1,
+              endingsUnlocked: nextEndings,
               highestCheckpoint: null,
               winsByDifficulty: {
                 ...prev.winsByDifficulty,
@@ -173,9 +189,12 @@ export const JafaritoApp: React.FC<JafaritoAppProps> = ({
         save={jafaritoSave}
         settings={settings}
         psConnected={psConnected}
-        onlineUsername={onlineUsername}
+        isFirebaseAuthenticated={Boolean(authUser)}
+        onlineUsername={onlineUsername || guestIdentity?.username || null}
         playerId={playerId}
+        entryError={entryError}
         onStartSolo={(diff, useCheckpoint) => {
+          setEntryError(null);
           setCoopSession(null);
           setActiveDifficulty(diff);
           setActiveCheckpoint(useCheckpoint ? jafaritoSave.highestCheckpoint : null);
@@ -187,11 +206,54 @@ export const JafaritoApp: React.FC<JafaritoAppProps> = ({
             setStage('story_intro');
           }
         }}
+        onStartMultiplayer={async (sel: UnifiedModeSelection, diff) => {
+          setEntryError(null);
+          const tMode = sel.transportMode ?? 'online';
+          const normalizedCode = normalizeRoomCode(sel.roomCode || 'JAF101', 'JAF');
+          let isHost = tMode === 'bluetooth' ? sel.bluetoothRole !== 'join' : true;
+          let resolvedDiff = diff;
+
+          if (tMode === 'online') {
+            if (!authUser) {
+              setEntryError('يرجى تسجيل الدخول بجوجل أو الدخول كضيف أولاً قبل دخول غرفة الأونلاين.');
+              return false;
+            }
+            try {
+              const existing = await fetchUnifiedRoom<JafaritoRoomMeta>('jafarito_3d', normalizedCode);
+              if (existing) {
+                isHost = !existing.hostUid || existing.hostUid === effectiveUid;
+                if (existing.meta?.difficulty) {
+                  resolvedDiff = existing.meta.difficulty;
+                }
+              }
+            } catch (err) {
+              setEntryError(err instanceof Error ? err.message : 'تعذر التحقق من الغرفة على Firebase.');
+              return false;
+            }
+          }
+
+          setActiveDifficulty(resolvedDiff);
+          setActiveCheckpoint(null);
+          setCoopSession({
+            roomCode: normalizedCode,
+            isHost,
+            uid: effectiveUid,
+            username: effectiveUsername,
+            transportMode: tMode,
+            bluetoothRole: sel.bluetoothRole,
+            bluetoothEndpointId: sel.bluetoothEndpointId,
+          });
+          setStage('play');
+          return true;
+        }}
         onWatchStoryIntro={() => {
           setStoryIntroMode('replay');
           setStage('story_intro');
         }}
-        onOpenOnline={() => setShowOnlineModal(true)}
+        onOpenOnline={(tab) => {
+          setOnlineModalTab(tab || 'coop');
+          setShowOnlineModal(true);
+        }}
         onUpdateSettings={onUpdateSettings}
         onRequestExitToHub={() => {
           jafaritoAudio.stopAmbience();
@@ -202,24 +264,37 @@ export const JafaritoApp: React.FC<JafaritoAppProps> = ({
       {showOnlineModal && (
         <JafaritoOnlineHubModal
           authUser={authUser}
+          guestIdentity={guestIdentity}
           onlineUsername={onlineUsername}
           playerId={playerId}
           authBusy={authBusy}
           authError={authError}
+          initialTab={onlineModalTab}
+          onLoginWithGoogle={onLoginWithGoogle}
+          onGuestLogin={onGuestLogin}
           onLoginWithUsername={onLoginWithUsername}
           onRegisterWithUsername={onRegisterWithUsername}
           onSignOut={onSignOut}
           onSaveUsername={onSaveUsername}
-          onLaunchCoopMatch={({ roomCode, difficulty, isHost }) => {
-            if (!authUser || !onlineUsername) return;
+          onLaunchCoopMatch={({
+            roomCode,
+            difficulty,
+            isHost,
+            transportMode,
+            bluetoothRole,
+            bluetoothEndpointId,
+          }) => {
             setShowOnlineModal(false);
             setActiveDifficulty(difficulty);
             setActiveCheckpoint(null);
             setCoopSession({
               roomCode,
               isHost,
-              uid: authUser.uid,
-              username: onlineUsername,
+              uid: effectiveUid,
+              username: effectiveUsername,
+              transportMode,
+              bluetoothRole,
+              bluetoothEndpointId,
             });
             setStage('play');
           }}

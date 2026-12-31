@@ -34,6 +34,7 @@ interface ChainsMenuViewProps {
   incomingInvite: IncomingChainsInvite | null;
   activeRoomCode: string | null;
   activeRoomPlayersCount: number;
+  errorMsg?: string | null;
   onPlayResume: () => void;
   onPlayFresh: () => void;
   onOpenMultiplayer: () => void;
@@ -57,6 +58,7 @@ export const ChainsMenuView: React.FC<ChainsMenuViewProps> = ({
   incomingInvite,
   activeRoomCode,
   activeRoomPlayersCount,
+  errorMsg = null,
   onPlayResume,
   onPlayFresh,
   onOpenMultiplayer,
@@ -138,6 +140,15 @@ export const ChainsMenuView: React.FC<ChainsMenuViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Error Banner (when joining/connecting fails) */}
+      {errorMsg && (
+        <div className="relative z-20 mx-auto max-w-md px-4 mt-1">
+          <div className="bg-rose-950/95 border border-rose-500 rounded-2xl px-4 py-2.5 text-xs font-black text-rose-200 shadow-2xl">
+            {errorMsg}
+          </div>
+        </div>
+      )}
 
       {/* Live Incoming Friend Map Invite Banner */}
       {incomingInvite && (

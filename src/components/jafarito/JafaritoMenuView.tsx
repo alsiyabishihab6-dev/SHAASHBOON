@@ -28,16 +28,23 @@ import {
   JafaritoSaveData,
 } from '../../game/types';
 import { PsControllerMapperModal } from '../PsControllerMapperModal';
+import { GameEntryModeModal, UnifiedModeSelection } from '../GameEntryModeModal';
 
 interface JafaritoMenuViewProps {
   save: JafaritoSaveData;
   settings: GameSettings;
   psConnected: boolean;
+  isFirebaseAuthenticated: boolean;
   onlineUsername: string | null;
   playerId: string | null;
+  entryError?: string | null;
   onStartSolo: (difficulty: JafaritoDifficulty, useCheckpoint: boolean) => void;
+  onStartMultiplayer: (
+    selection: UnifiedModeSelection,
+    difficulty: JafaritoDifficulty
+  ) => void | boolean | Promise<void | boolean>;
   onWatchStoryIntro: () => void;
-  onOpenOnline: () => void;
+  onOpenOnline: (tab?: 'coop' | 'bluetooth' | 'friends' | 'qr') => void;
   onUpdateSettings: (next: GameSettings) => void;
   onRequestExitToHub: () => void;
 }
@@ -84,9 +91,12 @@ export const JafaritoMenuView: React.FC<JafaritoMenuViewProps> = ({
   save,
   settings,
   psConnected,
+  isFirebaseAuthenticated,
   onlineUsername,
   playerId,
+  entryError = null,
   onStartSolo,
+  onStartMultiplayer,
   onWatchStoryIntro,
   onOpenOnline,
   onUpdateSettings,
@@ -98,6 +108,7 @@ export const JafaritoMenuView: React.FC<JafaritoMenuViewProps> = ({
   const unlockedOnceRef = useRef(false);
 
   const [difficulty, setDifficulty] = useState<JafaritoDifficulty>(save.lastDifficulty || 'medium');
+  const [showEntryModeModal, setShowEntryModeModal] = useState(false);
   const [showDifficultyModal, setShowDifficultyModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showPsMapper, setShowPsMapper] = useState(false);
@@ -199,7 +210,9 @@ export const JafaritoMenuView: React.FC<JafaritoMenuViewProps> = ({
 
           <div className="flex items-center gap-1.5 bg-zinc-950/90 border border-zinc-800 rounded-xl px-2.5 py-1 text-[11px] font-bold text-amber-300">
             <Trophy className="w-3.5 h-3.5" />
-            <span>الهروب: {totalWins}</span>
+            <span>
+              الهروب: {totalWins} · النهايات: {save.endingsUnlocked?.length ?? 0}/3
+            </span>
           </div>
 
           <button
@@ -265,7 +278,7 @@ export const JafaritoMenuView: React.FC<JafaritoMenuViewProps> = ({
           <div className="flex flex-col gap-2">
             <button
               type="button"
-              onClick={() => setShowDifficultyModal(true)}
+              onClick={() => setShowEntryModeModal(true)}
               className="w-full py-2.5 sm:py-3.5 px-4 sm:px-5 rounded-2xl bg-gradient-to-l from-red-700 via-red-600 to-rose-700 hover:brightness-110 text-white font-black text-sm sm:text-base flex items-center justify-between border border-red-400/50 shadow-[0_0_25px_rgba(185,28,28,0.45)] transition-transform active:scale-95 cursor-pointer"
             >
               <span className="flex items-center gap-2">
@@ -288,7 +301,7 @@ export const JafaritoMenuView: React.FC<JafaritoMenuViewProps> = ({
                   <span>متابعة آخر نقطة حفظ</span>
                 </span>
                 <span className="text-[10px] font-bold">
-                  {save.highestCheckpoint.breakerFixed ? 'الكهرباء تعمل' : 'جمع الأدوات'}
+                  الفصل {save.highestCheckpoint.chapterIndex ?? 1} · {save.highestCheckpoint.solvedPuzzleIds?.length ?? 0} ألغاز
                 </span>
               </button>
             )}
@@ -302,17 +315,17 @@ export const JafaritoMenuView: React.FC<JafaritoMenuViewProps> = ({
                 <BookOpen className="w-4 h-4 text-red-400" />
                 <span>قصة القصر والافتتاحية</span>
               </span>
-              <span className="text-[10px] text-red-400">5 فصول</span>
+              <span className="text-[10px] text-red-400">6 فصول</span>
             </button>
 
             <button
               type="button"
-              onClick={onOpenOnline}
+              onClick={() => onOpenOnline('coop')}
               className="w-full py-2 sm:py-2.5 px-4 rounded-2xl bg-zinc-950/92 hover:bg-zinc-900 border border-zinc-700 hover:border-red-500 text-zinc-100 font-black text-xs sm:text-sm flex items-center justify-between transition-transform active:scale-95 cursor-pointer"
             >
               <span className="flex items-center gap-2">
                 <Users className="w-4 h-4 text-red-400" />
-                <span>اللعب أونلاين والأصدقاء (ID + QR)</span>
+                <span>اللعب أونلاين وبلوتوث والأصدقاء (ID + QR)</span>
               </span>
               <span className="text-[10px] text-red-300">Co-op</span>
             </button>
@@ -350,6 +363,36 @@ export const JafaritoMenuView: React.FC<JafaritoMenuViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Unified 3-Option Entry Modal (Solo / Online Firebase / Offline Android Bluetooth) */}
+      {showEntryModeModal && (
+        <GameEntryModeModal
+          gameId="jafarito_3d"
+          gameTitleAr="السفاح جعفريتو — اختر طريقة الهروب"
+          gameSubtitleAr="اختر اللعب الفردي عبر 6 فصول، أو الهروب الجماعي أونلاين، أو عبر البلوتوث بدون إنترنت"
+          username={onlineUsername || 'ناجي_شجاع'}
+          isFirebaseAuthenticated={isFirebaseAuthenticated}
+          accentColor="red"
+          defaultRoomPrefix="JAF"
+          externalError={entryError}
+          onSelectSolo={() => {
+            setShowEntryModeModal(false);
+            setShowDifficultyModal(true);
+          }}
+          onStartMultiplayer={async (sel) => {
+            const ok = await onStartMultiplayer(sel, difficulty);
+            if (ok !== false) {
+              setShowEntryModeModal(false);
+            }
+            return ok;
+          }}
+          onOpenAuth={() => {
+            setShowEntryModeModal(false);
+            onOpenOnline('coop');
+          }}
+          onClose={() => setShowEntryModeModal(false)}
+        />
       )}
 
       {/* Play / Difficulty Picker Modal */}

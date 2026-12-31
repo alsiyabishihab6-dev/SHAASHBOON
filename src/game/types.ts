@@ -84,7 +84,16 @@ export type FpsWeaponId =
   | 'quantum_sniper_x'
   | 'solar_valkyrie_smg'
   | 'obsidian_plasma_shotgun'
-  | 'cyber_katana_legend';
+  | 'cyber_katana_legend'
+  | 'solar_phoenix_ar'
+  | 'void_reaper_sniper'
+  | 'dragon_emperor_lmg'
+  | 'nebula_plasma_smg'
+  | 'celestial_nova_cannon'
+  | 'scar_h'
+  | 'kriss_vector_x'
+  | 'barrett_50'
+  | 'plasma_launcher';
 
 export type FpsMapId =
   | 'desert_camp'
@@ -94,7 +103,74 @@ export type FpsMapId =
   | 'snow_outpost'
   | 'ancient_ruins'
   | 'neon_harbor'
-  | 'sky_citadel';
+  | 'sky_citadel'
+  | 'desert_arena'
+  | 'space_station'
+  | 'mega_city'
+  | 'custom_map';
+
+export type CustomMapBlockKind =
+  | 'wall'
+  | 'building'
+  | 'school'
+  | 'hospital'
+  | 'tower'
+  | 'ramp'
+  | 'crate'
+  | 'car'
+  | 'motorcycle'
+  | 'tree';
+
+export type CustomMapTheme = 'city_day' | 'desert' | 'cyber_night' | 'snow' | 'island';
+
+export interface CustomMapObject {
+  id: string;
+  kind: CustomMapBlockKind;
+  x: number;
+  z: number;
+  rotY?: number;
+  scale?: number;
+  colorHex?: string;
+}
+
+export interface ImportedMeshPart {
+  positions: number[];
+  indices?: number[];
+  colorHex: string;
+}
+
+export interface ImportedColliderBox {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface Imported3DMapPayload {
+  sourceFormat: 'glb' | 'gltf' | 'obj' | 'fbx';
+  fileName: string;
+  triangleCount: number;
+  optimizedForMobile: boolean;
+  scaleFactor: number;
+  parts: ImportedMeshPart[];
+  colliders: ImportedColliderBox[];
+}
+
+export interface CustomMapDef {
+  id: string;
+  name: string;
+  ownerUid: string;
+  ownerName: string;
+  theme: CustomMapTheme;
+  groundSize: number;
+  blueSpawn: { x: number; z: number };
+  redSpawn: { x: number; z: number };
+  objects: CustomMapObject[];
+  importedModel?: Imported3DMapPayload;
+  updatedAtMs: number;
+}
 
 export type FpsScopeType = 'red_dot' | 'holo' | 'x4' | 'x8';
 export type FpsPerspective = 'fps' | 'tps';
@@ -102,6 +178,7 @@ export type FpsGameMode =
   | 'battle_royale'
   | 'quad_team'
   | 'tdm'
+  | 'survival'
   | 'weapon_master'
   | 'arms_race'
   | 'domination'
@@ -135,9 +212,10 @@ export interface FpsSquadSlot {
   weaponId: FpsWeaponId;
   skinHex: string;
   dance: FpsDanceId;
+  danceStartedAtMs?: number;
   ready: boolean;
   isLeader: boolean;
-  slotIndex: number; // 0 = leader, 1..3 = squadmates
+  slotIndex: number; // 0 = leader, 1..19 = squadmates / dance party members
 }
 
 export interface FpsSquadRoomState {
@@ -147,6 +225,7 @@ export interface FpsSquadRoomState {
   mapId: FpsMapId | 'auto';
   matchRoomCode: string | null;
   launching: boolean;
+  maxPlayers?: number;
   members: FpsSquadSlot[];
 }
 
@@ -187,6 +266,7 @@ export interface FpsCustomRoomState {
   status: 'lobby' | 'launching' | 'in_match';
   matchRoomCode: string | null;
   members: FpsCustomRoomMember[];
+  customMapData?: CustomMapDef | null;
 }
 
 export interface FpsCustomRoomInvite {
@@ -198,6 +278,22 @@ export interface FpsCustomRoomInvite {
   mapId: FpsMapId;
   hasPassword: boolean;
   createdAtMs: number;
+}
+
+export interface FpsCharacterCosmetics {
+  visorColor: string;
+  auraColor: string;
+  armorTint: string;
+  glowIntensity: number;
+}
+
+export interface FpsStatsSummary {
+  matchesPlayed: number;
+  headshots: number;
+  bestKillstreak: number;
+  survivalBestWave: number;
+  dominationCaptures: number;
+  totalDamage: number;
 }
 
 export interface FpsPlayerProfile {
@@ -212,8 +308,13 @@ export interface FpsPlayerProfile {
   perspective: FpsPerspective;
   lobbyBgId: 'neon_stage' | 'desert_base' | 'cyber_blue' | 'crimson_night';
   selectedMapId?: FpsMapId | 'auto';
+  selectedCustomMapId?: string | null;
   selectedDance: FpsDanceId;
   friends: FpsFriendEntry[];
+  weaponUpgrades?: Record<string, number>;
+  cosmetics?: FpsCharacterCosmetics;
+  stats?: FpsStatsSummary;
+  fpsAchievements?: Record<string, boolean>;
 }
 
 export type WorldBiome =
@@ -224,7 +325,9 @@ export type WorldBiome =
   | 'caves'
   | 'castles'
   | 'volcanic'
-  | 'fantasy';
+  | 'fantasy'
+  | 'ocean_abyss'
+  | 'sky_paradise';
 
 export type CharacterAbilityType =
   | 'royal_crown_nova'
@@ -321,6 +424,8 @@ export interface CharacterDef {
   spriteSheet?: SpriteSheet2DConfig;
   isMinecraftSkin?: boolean;
   isCustom?: boolean;
+  fpsUnlockLevel?: number;
+  mythicTier?: number;
 }
 
 export interface Platform2DDef {
@@ -496,11 +601,20 @@ export interface SaveData {
   selectedCharacterId: string;
   accountAvatarId?: string;
   customCharacters?: CharacterDef[];
+  customMaps?: CustomMapDef[];
   fpsProfile?: FpsPlayerProfile;
   achievements: Record<string, boolean>;
   totalEnemiesDefeated: number;
   totalBossesDefeated: number;
   totalSecretsFound: number;
+  dailyChallenge?: {
+    dateKey: string;
+    completed: boolean;
+    targetCoins: number;
+    progressCoins?: number;
+    claimedChest?: boolean;
+  };
+  prizeChestsOpened?: number;
   settings: GameSettings;
   googleProfile: {
     connected: boolean;
@@ -618,8 +732,13 @@ export interface JafaritoCheckpointData {
   hasMasterKey: boolean;
   hasCrowbar: boolean;
   foundKeypadCode: boolean;
+  chapterIndex?: number;
+  collectedItemIds?: string[];
+  solvedPuzzleIds?: string[];
   savedAtIso: string;
 }
+
+export type JafaritoEndingId = 'escape' | 'ritual' | 'secret_basement';
 
 export interface JafaritoSaveData {
   version: number;
@@ -628,6 +747,7 @@ export interface JafaritoSaveData {
   bestEscapeSecByDifficulty: Partial<Record<JafaritoDifficulty, number>>;
   totalCaptures: number;
   totalEscapes: number;
+  endingsUnlocked?: JafaritoEndingId[];
   highestCheckpoint: JafaritoCheckpointData | null;
 }
 
@@ -752,4 +872,6 @@ export interface ChainsHudSnapshot {
   fps: number;
   teamRespawnBannerSec: number;
   victoryReached: boolean;
+  relicsCollected?: number;
+  totalRelics?: number;
 }

@@ -3,13 +3,17 @@ import {
   browserLocalPersistence,
   createUserWithEmailAndPassword,
   getAuth,
+  GoogleAuthProvider,
   onAuthStateChanged,
   setPersistence,
+  signInAnonymously,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
   updateProfile,
   User,
 } from 'firebase/auth';
+import { Database, getDatabase } from 'firebase/database';
 import {
   collection,
   deleteDoc,
@@ -30,12 +34,154 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../../../firebase-applet-config.json';
-import { FpsFriendEntry, FpsFriendRequest, SaveData } from '../types';
+import {
+  CustomMapBlockKind,
+  CustomMapDef,
+  CustomMapObject,
+  CustomMapTheme,
+  FpsFriendEntry,
+  FpsFriendRequest,
+  SaveData,
+} from '../types';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 void setPersistence(auth, browserLocalPersistence).catch(() => {});
+
+const GUEST_STORAGE_KEY = 'shaashboon_guest_profile_v1';
+const RTDB_URL_STORAGE_KEY = 'shaashboon_rtdb_url_v1';
+
+export interface GuestPlayerIdentity {
+  uid: string;
+  username: string;
+  isGuest: true;
+  createdAt: string;
+}
+
+export function getConfiguredRtdbUrl(): string | null {
+  const fromJson = (firebaseConfig as Record<string, unknown>).databaseURL;
+  if (typeof fromJson === 'string' && fromJson.startsWith('https://')) {
+    return fromJson.trim();
+  }
+  const fromEnv = import.meta.env.VITE_FIREBASE_RTDB_URL as string | undefined;
+  if (fromEnv && fromEnv.startsWith('https://')) {
+    return fromEnv.trim();
+  }
+  try {
+    const fromStorage = window.localStorage.getItem(RTDB_URL_STORAGE_KEY);
+    if (fromStorage && fromStorage.startsWith('https://')) {
+      return fromStorage.trim();
+    }
+  } catch {
+    // ignore storage access errors
+  }
+  return null;
+}
+
+let cachedRtdb: Database | null = null;
+let cachedRtdbUrl: string | null = null;
+
+export function getRealtimeDb(): Database | null {
+  const url = getConfiguredRtdbUrl();
+  if (!url) return null;
+  if (cachedRtdb && cachedRtdbUrl === url) return cachedRtdb;
+  try {
+    cachedRtdb = getDatabase(app, url);
+    cachedRtdbUrl = url;
+    return cachedRtdb;
+  } catch (err) {
+    console.warn('Realtime Database initialization failed:', err);
+    return null;
+  }
+}
+
+export function saveCustomRtdbUrl(url: string): boolean {
+  const clean = url.trim().replace(/\/+$/, '');
+  if (!clean.startsWith('https://') || !clean.includes('firebase')) {
+    return false;
+  }
+  try {
+    window.localStorage.setItem(RTDB_URL_STORAGE_KEY, clean);
+  } catch {
+    // ignore
+  }
+  cachedRtdb = null;
+  cachedRtdbUrl = null;
+  return true;
+}
+
+export function getActiveGuestIdentity(): GuestPlayerIdentity | null {
+  try {
+    const raw = window.localStorage.getItem(GUEST_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<GuestPlayerIdentity>;
+    if (parsed.uid && parsed.username && parsed.username.trim().length >= 2) {
+      return {
+        uid: String(parsed.uid),
+        username: String(parsed.username).trim().slice(0, 24),
+        isGuest: true,
+        createdAt: String(parsed.createdAt || new Date().toISOString()),
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export async function signInAsGuestWithUsername(
+  username: string
+): Promise<GuestPlayerIdentity> {
+  const cleanName = username.replace(/\s+/g, ' ').trim().slice(0, 24);
+  if (cleanName.length < 2) {
+    throw new Error('اسم الضيف يجب أن يتكون من حرفين على الأقل.');
+  }
+
+  let uid = '';
+  try {
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      const cred = await signInAnonymously(auth);
+      uid = cred.user.uid;
+      await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+    }
+  } catch {
+    // Offline or Anonymous Auth disabled in Firebase Console -> clean offline/APK guest UID
+  }
+
+  if (!uid) {
+    const existing = getActiveGuestIdentity();
+    if (existing?.uid?.startsWith('guest_')) {
+      uid = existing.uid;
+    } else {
+      const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
+      uid = `guest_${Date.now().toString(36)}_${rand}`;
+    }
+  }
+
+  const identity: GuestPlayerIdentity = {
+    uid,
+    username: cleanName,
+    isGuest: true,
+    createdAt: new Date().toISOString(),
+  };
+
+  try {
+    window.localStorage.setItem(GUEST_STORAGE_KEY, JSON.stringify(identity));
+  } catch {
+    // ignore
+  }
+
+  return identity;
+}
+
+export function clearGuestIdentity(): void {
+  try {
+    window.localStorage.removeItem(GUEST_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -341,6 +487,24 @@ export function formatFirebaseAuthErrorAr(err: unknown): string {
   if (code === 'auth/operation-not-allowed' || msg.includes('operation-not-allowed')) {
     return 'خدمة تسجيل الدخول بالاسم وكلمة المرور غير مفعّلة في إعدادات Firebase (Email/Password).';
   }
+  if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
+    return 'تم إغلاق نافذة تسجيل الدخول بحساب جوجل قبل إكمال العملية.';
+  }
+  if (code === 'auth/cancelled-popup-request' || msg.includes('cancelled-popup-request')) {
+    return 'تم إلغاء طلب تسجيل الدخول السابق، حاول مرة أخرى.';
+  }
+  if (code === 'auth/popup-blocked' || msg.includes('popup-blocked')) {
+    return 'المتصفح حظر النافذة المنبثقة لحساب جوجل، اسمح بالنوافذ المنبثقة لهذا الموقع ثم حاول مجدداً.';
+  }
+  if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+    return 'هذا النطاق غير مضاف في Authorized domains داخل Firebase Authentication.';
+  }
+  if (
+    code === 'auth/operation-not-supported-in-this-environment' ||
+    msg.includes('operation-not-supported-in-this-environment')
+  ) {
+    return 'تسجيل الدخول عبر نافذة جوجل غير مدعوم في هذه البيئة، يمكنك فتح التطبيق من المتصفح أو استخدام الاسم وكلمة المرور.';
+  }
   if (
     code === 'auth/network-request-failed' ||
     msg.includes('network-request-failed') ||
@@ -418,8 +582,48 @@ export async function signInWithUsername(
   return { user, account: existing };
 }
 
+export async function signInWithGoogleAccount(
+  localSave: SaveData
+): Promise<{ user: User; account: CloudUserAccount }> {
+  await setPersistence(auth, browserLocalPersistence).catch(() => {});
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+
+  let user: User;
+  try {
+    const cred = await signInWithPopup(auth, provider);
+    user = cred.user;
+  } catch (err) {
+    throw new Error(formatFirebaseAuthErrorAr(err));
+  }
+
+  const existing = await fetchCloudAccount(user.uid).catch(() => null);
+  if (existing && existing.username) {
+    return { user, account: existing };
+  }
+
+  const rawBase =
+    user.displayName?.trim() ||
+    user.email?.split('@')[0]?.trim() ||
+    localSave.googleProfile?.playerName?.trim() ||
+    'بطل_شعشبون';
+  const baseName = rawBase.replace(/\s+/g, ' ').trim().slice(0, 18) || 'بطل_شعشبون';
+  const safeBase = baseName.length >= 2 ? baseName : `بطل_${user.uid.slice(0, 4)}`;
+
+  try {
+    const account = await registerOrUpdateUsernameAndSave(user, safeBase, localSave);
+    return { user, account };
+  } catch {
+    const suffix = user.uid.slice(0, 4).toUpperCase();
+    const fallbackName = `${safeBase.slice(0, 19)}_${suffix}`;
+    const account = await registerOrUpdateUsernameAndSave(user, fallbackName, localSave);
+    return { user, account };
+  }
+}
+
 export async function signOutAccount(): Promise<void> {
-  await signOut(auth);
+  clearGuestIdentity();
+  await signOut(auth).catch(() => {});
 }
 
 export async function fetchCloudAccount(uid: string): Promise<CloudUserAccount | null> {
@@ -433,7 +637,27 @@ export async function fetchCloudAccount(uid: string): Promise<CloudUserAccount |
   }
 }
 
-export async function registerOrUpdateUsernameAndSave(
+const inflightAccountSaves = new Map<string, Promise<CloudUserAccount>>();
+
+export function registerOrUpdateUsernameAndSave(
+  user: User,
+  username: string,
+  localSave: SaveData
+): Promise<CloudUserAccount> {
+  const existing = inflightAccountSaves.get(user.uid);
+  if (existing) {
+    return existing;
+  }
+  const job = executeRegisterOrUpdateUsernameAndSave(user, username, localSave).finally(() => {
+    if (inflightAccountSaves.get(user.uid) === job) {
+      inflightAccountSaves.delete(user.uid);
+    }
+  });
+  inflightAccountSaves.set(user.uid, job);
+  return job;
+}
+
+async function executeRegisterOrUpdateUsernameAndSave(
   user: User,
   username: string,
   localSave: SaveData
@@ -453,14 +677,19 @@ export async function registerOrUpdateUsernameAndSave(
   try {
     const existingClaim = await getDoc(doc(db, 'usernames', key));
     if (existingClaim.exists()) {
-      const ownerUid = existingClaim.data()?.uid as string | undefined;
+      const claimData = existingClaim.data() as { uid?: string; createdAt?: unknown } | undefined;
+      const ownerUid = claimData?.uid;
       if (ownerUid && ownerUid !== user.uid) {
         throw new Error('اسم المستخدم محجوز للاعب آخر، اختر اسماً مختلفاً.');
       }
-      await updateDoc(doc(db, 'usernames', key), {
+      const updatePayload: Record<string, unknown> = {
         username: cleanName,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (!claimData?.createdAt) {
+        updatePayload.createdAt = serverTimestamp();
+      }
+      await updateDoc(doc(db, 'usernames', key), updatePayload);
     } else {
       await setDoc(doc(db, 'usernames', key), {
         uid: user.uid,
@@ -477,7 +706,7 @@ export async function registerOrUpdateUsernameAndSave(
   }
 
   const userPath = `users/${user.uid}`;
-  const boundedChars = localSave.purchasedCharacters.slice(0, 60);
+  const boundedChars = localSave.purchasedCharacters.slice(0, 150);
   if (boundedChars.length === 0) boundedChars.push('mc_flame_hood');
   const avatarId = (localSave.accountAvatarId || localSave.selectedCharacterId || 'mc_flame_hood').slice(0, 40);
 
@@ -488,7 +717,7 @@ export async function registerOrUpdateUsernameAndSave(
       const prev = prevRaw as unknown as CloudUserAccount;
       const mergedChars = Array.from(
         new Set([...(prev.purchasedCharacters || []), ...boundedChars])
-      ).slice(0, 60);
+      ).slice(0, 150);
       const assignedPid =
         prev.playerId && /^JAF-[A-Z0-9]{6}$/.test(prev.playerId)
           ? prev.playerId
@@ -578,7 +807,7 @@ export async function syncCloudProgress(
   const userPath = `users/${user.uid}`;
   const cleanName = username.trim().slice(0, 24);
   if (cleanName.length < 2) return;
-  const boundedChars = localSave.purchasedCharacters.slice(0, 60);
+  const boundedChars = localSave.purchasedCharacters.slice(0, 150);
   if (boundedChars.length === 0) boundedChars.push('mc_flame_hood');
   const avatarId = (localSave.accountAvatarId || localSave.selectedCharacterId || 'mc_flame_hood').slice(0, 40);
   try {
@@ -722,8 +951,14 @@ export async function sendFriendRequest(
   const requestId = `${user.uid}_${target.uid}`;
   const reqRef = doc(db, 'friendRequests', requestId);
   const path = `friendRequests/${requestId}`;
+  let existingReq;
   try {
-    const existingReq = await getDoc(reqRef);
+    existingReq = await getDoc(reqRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  try {
     if (existingReq.exists()) {
       const st = existingReq.data()?.status;
       if (st === 'pending') {
@@ -734,7 +969,7 @@ export async function sendFriendRequest(
     await setDoc(reqRef, {
       fromUid: user.uid,
       fromUsername: cleanFrom,
-      fromCharacterId: fromCharacterId.slice(0, 40) || 'mc_flame_hood',
+      fromCharacterId: (fromCharacterId || 'mc_flame_hood').slice(0, 40) || 'mc_flame_hood',
       toUid: target.uid,
       toUsername: target.username.slice(0, 24),
       status: 'pending',
@@ -915,3 +1150,130 @@ export async function removeFriendRecord(myUid: string, friendUid: string): Prom
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+export async function saveCustomMapToCloud(uid: string, mapDef: CustomMapDef): Promise<void> {
+  const safeId = mapDef.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || `map_${Date.now()}`;
+  const path = `users/${uid}/customMaps/${safeId}`;
+  const cleanObjects: CustomMapObject[] = (mapDef.objects || []).slice(0, 140).map((o, idx) => ({
+    id: String(o.id || `obj_${idx}`).slice(0, 40),
+    kind: o.kind as CustomMapBlockKind,
+    x: Math.round(Number(o.x) * 100) / 100 || 0,
+    z: Math.round(Number(o.z) * 100) / 100 || 0,
+    rotY: Math.round(Number(o.rotY ?? 0) * 100) / 100 || 0,
+    scale: Math.max(0.4, Math.min(3, Number(o.scale ?? 1) || 1)),
+    colorHex: typeof o.colorHex === 'string' ? o.colorHex.slice(0, 16) : '#38bdf8',
+  }));
+  let serializedJson = JSON.stringify(
+    mapDef.importedModel
+      ? {
+          objects: cleanObjects,
+          importedModel: {
+            ...mapDef.importedModel,
+            parts: mapDef.importedModel.parts.slice(0, 24),
+            colliders: mapDef.importedModel.colliders.slice(0, 48),
+          },
+        }
+      : cleanObjects
+  );
+  if (serializedJson.length > 175000 && mapDef.importedModel) {
+    // Keep within Firestore limits if imported mesh is dense
+    const trimmedParts = mapDef.importedModel.parts.slice(0, 10).map((pt) => ({
+      ...pt,
+      positions: pt.positions.slice(0, 3600),
+    }));
+    serializedJson = JSON.stringify({
+      objects: cleanObjects,
+      importedModel: {
+        ...mapDef.importedModel,
+        parts: trimmedParts,
+      },
+    });
+  }
+  const payload = {
+    id: safeId,
+    name: String(mapDef.name || 'خريطة مخصصة').trim().slice(0, 40) || 'خريطة مخصصة',
+    ownerUid: uid,
+    ownerName: String(mapDef.ownerName || 'لاعب').trim().slice(0, 24) || 'لاعب',
+    theme: (mapDef.theme || 'city_day') as CustomMapTheme,
+    groundSize: Math.max(80, Math.min(360, Math.round(Number(mapDef.groundSize) || 140))),
+    blueSpawn: {
+      x: Math.round(Number(mapDef.blueSpawn?.x ?? 0)),
+      z: Math.round(Number(mapDef.blueSpawn?.z ?? 45)),
+    },
+    redSpawn: {
+      x: Math.round(Number(mapDef.redSpawn?.x ?? 0)),
+      z: Math.round(Number(mapDef.redSpawn?.z ?? -45)),
+    },
+    objectsJson: serializedJson,
+    updatedAtMs: Date.now(),
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    await setDoc(doc(db, 'users', uid, 'customMaps', safeId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchUserCustomMaps(uid: string): Promise<CustomMapDef[]> {
+  const path = `users/${uid}/customMaps`;
+  try {
+    const snap = await getDocs(query(collection(db, 'users', uid, 'customMaps'), limit(24)));
+    const list: CustomMapDef[] = [];
+    for (const d of snap.docs) {
+      const data = d.data() as Record<string, unknown>;
+      let parsedObjs: CustomMapObject[] = [];
+      let parsedImported: CustomMapDef['importedModel'] = undefined;
+      try {
+        if (typeof data.objectsJson === 'string') {
+          const parsed = JSON.parse(data.objectsJson) as
+            | CustomMapObject[]
+            | { objects?: CustomMapObject[]; importedModel?: CustomMapDef['importedModel'] };
+          if (Array.isArray(parsed)) {
+            parsedObjs = parsed;
+          } else if (parsed && typeof parsed === 'object') {
+            if (Array.isArray(parsed.objects)) parsedObjs = parsed.objects;
+            if (parsed.importedModel && Array.isArray(parsed.importedModel.parts)) {
+              parsedImported = parsed.importedModel;
+            }
+          }
+        }
+      } catch {
+        parsedObjs = [];
+      }
+      const bs = (data.blueSpawn as { x?: number; z?: number } | undefined) ?? {};
+      const rs = (data.redSpawn as { x?: number; z?: number } | undefined) ?? {};
+      list.push({
+        id: String(data.id || d.id),
+        name: String(data.name || 'خريطة مخصصة'),
+        ownerUid: String(data.ownerUid || uid),
+        ownerName: String(data.ownerName || 'لاعب'),
+        theme: (data.theme as CustomMapTheme) || 'city_day',
+        groundSize: Number(data.groundSize) || 140,
+        blueSpawn: { x: Number(bs.x) || 0, z: Number(bs.z) || 45 },
+        redSpawn: { x: Number(rs.x) || 0, z: Number(rs.z) || -45 },
+        objects: parsedObjs,
+        ...(parsedImported ? { importedModel: parsedImported } : {}),
+        updatedAtMs: Number(data.updatedAtMs) || Date.now(),
+      });
+    }
+    return list.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  } catch (error) {
+    console.warn(`fetchUserCustomMaps (${path}):`, error);
+    return [];
+  }
+}
+
+export async function deleteCustomMapFromCloud(uid: string, mapId: string): Promise<void> {
+  const safeId = mapId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+  const path = `users/${uid}/customMaps/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'customMaps', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+
+
+

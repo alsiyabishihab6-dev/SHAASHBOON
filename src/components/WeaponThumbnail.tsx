@@ -1,6 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Sword } from 'lucide-react';
-import { WEAPON_SPRITE_CROPS } from '../game/fps3d/weapons3d';
+import { FPS_WEAPONS, WEAPON_SPRITE_CROPS } from '../game/fps3d/weapons3d';
 import { FpsWeaponId } from '../game/types';
 
 interface WeaponThumbnailProps {
@@ -74,9 +73,41 @@ export const WeaponThumbnail: React.FC<WeaponThumbnailProps> = ({
   }, [crop, weaponId]);
 
   if (!crop) {
+    const spec = FPS_WEAPONS[weaponId];
+    const hex = `#${(spec?.accentColor ?? 0x38bdf8).toString(16).padStart(6, '0')}`;
+    const isMelee = Boolean(spec?.isMelee);
+    const isSniper = spec?.category === 'sniper';
+    const isExplosive = Boolean(spec?.isExplosive);
     return (
-      <div className={`${className} flex items-center justify-center text-fuchsia-300`}>
-        <Sword className="w-6 h-6" />
+      <div className={`${className} flex items-center justify-center overflow-hidden`}>
+        <svg viewBox="0 0 160 64" className="w-full h-full drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]">
+          {isMelee ? (
+            <>
+              <rect x="112" y="29" width="36" height="8" rx="3" fill="#1e293b" />
+              <rect x="106" y="21" width="7" height="24" rx="2" fill="#facc15" />
+              <path d="M12 31 Q62 24 106 27 L106 36 Q60 32 22 39 Z" fill={hex} stroke="#ffffff" strokeWidth="1.5" />
+            </>
+          ) : isExplosive ? (
+            <>
+              <rect x="28" y="22" width="96" height="16" rx="5" fill="#1e293b" stroke={hex} strokeWidth="2" />
+              <polygon points="8,30 30,20 30,40" fill={hex} />
+              <rect x="64" y="38" width="14" height="16" rx="3" fill="#334155" />
+              <circle cx="52" cy="30" r="5" fill="#fef08a" />
+            </>
+          ) : (
+            <>
+              <rect x={isSniper ? '8' : '20'} y="27" width={isSniper ? '46' : '32'} height="6" rx="2" fill="#94a3b8" />
+              <rect x="44" y="23" width="74" height="14" rx="3" fill="#0f172a" stroke={hex} strokeWidth="1.8" />
+              <rect x="114" y="22" width="32" height="15" rx="3" fill="#1e293b" />
+              <rect x="94" y="36" width="12" height="18" rx="3" fill="#334155" />
+              <polygon points="66,37 80,37 74,56 60,54" fill="#475569" />
+              {spec?.supportsScope && (
+                <rect x="64" y="13" width="36" height="8" rx="3" fill="#1e293b" stroke={hex} strokeWidth="1.5" />
+              )}
+              <rect x="50" y="28" width="60" height="4" rx="2" fill={hex} />
+            </>
+          )}
+        </svg>
       </div>
     );
   }

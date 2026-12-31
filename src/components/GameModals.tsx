@@ -76,10 +76,10 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
             <Crown className="w-9 h-9 text-amber-300" />
           </div>
           <div className="inline-block bg-amber-400 text-slate-950 font-black text-xs px-3 py-1 rounded-lg tracking-widest">
-            COMING SOON
+            CHAMPION 120
           </div>
           <h2 className="text-xl sm:text-2xl font-black text-amber-300 leading-snug">
-            أحسنت! لقد أكملت جميع المراحل المتاحة. مراحل جديدة قريباً!
+            أحسنت! لقد أكملت جميع المراحل الـ 120 بنجاح! مراحل جديدة قريباً!
           </h2>
         </>
       ) : (

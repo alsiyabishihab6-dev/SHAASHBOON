@@ -6,6 +6,7 @@ import {
   JafaritoAnimName,
   JafaritoCheckpointData,
   JafaritoDifficulty,
+  JafaritoEndingId,
 } from '../types';
 import {
   buildHauntedHouseWorld,
@@ -15,9 +16,11 @@ import {
   HousePickupItem,
 } from './hauntedHouse3d';
 import { jafaritoAudio } from './jafaritoAudio';
+import { JAFARITO_ITEM_CATALOG } from './jafaritoItems3d';
 import { createJafaritoRig, JafaritoRigController } from './jafaritoRig3d';
 import {
   GAMEPLAY_STORY_BEATS,
+  JAFARITO_CHAPTERS,
   JafaritoStoryBeat,
   JafaritoStoryBeatId,
 } from './jafaritoStory';
@@ -26,6 +29,7 @@ export interface JafaritoHudSnapshot {
   stamina: number;
   battery: number;
   flashlightOn: boolean;
+  hasLantern: boolean;
   noiseLevel: number;
   isHiding: boolean;
   isCrouching: boolean;
@@ -33,19 +37,34 @@ export interface JafaritoHudSnapshot {
   monsterState: 'patrol' | 'listen' | 'search' | 'chase' | 'doorInteract';
   monsterDistance: number;
   elapsedSec: number;
-  fusesCollected: number;
-  fusesPlaced: number;
-  breakerFixed: boolean;
+  chapterIndex: number;
+  chapterTitleAr: string;
+  collectedItemIds: string[];
+  solvedPuzzleIds: string[];
   hasCrowbar: boolean;
-  shedCrateOpened: boolean;
-  hasStudyKey: boolean;
   hasMasterKey: boolean;
-  keypadCode: string | null;
-  frontDoorUnlocked: boolean;
+  medallionsCount: number;
+  finalGateUnlocked: boolean;
+  endingCutsceneActive: boolean;
+  endingCutsceneStep: number;
+  endingId?: JafaritoEndingId;
   promptTextAr: string | null;
-  promptAction: 'door' | 'pickup' | 'hide' | 'breaker' | 'crate' | 'front_door' | 'none';
+  promptAction:
+    | 'door'
+    | 'pickup'
+    | 'hide'
+    | 'clock'
+    | 'books'
+    | 'safe'
+    | 'cabin_chest'
+    | 'altar'
+    | 'ritual_seal'
+    | 'secret_hatch'
+    | 'final_gate'
+    | 'none';
   objectiveAr: string;
   alertToastAr: string | null;
+  lastPickedItemId: string | null;
 }
 
 export interface JafaritoDifficultyTuning {
@@ -63,45 +82,45 @@ export interface JafaritoDifficultyTuning {
 
 const DIFFICULTY_TUNING: Record<JafaritoDifficulty, JafaritoDifficultyTuning> = {
   easy: {
-    patrolSpeed: 1.3,
-    chaseSpeed: 2.35,
-    visionRange: 8.8,
+    patrolSpeed: 1.45,
+    chaseSpeed: 2.55,
+    visionRange: 9.5,
     visionCos: 0.56,
-    hearingMultiplier: 0.42,
-    doorOpenDelay: 2.5,
-    searchDuration: 3.6,
+    hearingMultiplier: 0.45,
+    doorOpenDelay: 2.4,
+    searchDuration: 3.8,
     detectsFlashlight: false,
-    staminaDrainPerSec: 4.8,
-    staminaRegenPerSec: 32,
+    staminaDrainPerSec: 4.5,
+    staminaRegenPerSec: 34,
   },
   medium: {
-    patrolSpeed: 2.65,
-    chaseSpeed: 4.55,
-    visionRange: 14.5,
+    patrolSpeed: 2.7,
+    chaseSpeed: 4.65,
+    visionRange: 15.0,
     visionCos: 0.38,
     hearingMultiplier: 1.0,
     doorOpenDelay: 1.05,
     searchDuration: 8.0,
     detectsFlashlight: false,
-    staminaDrainPerSec: 24,
-    staminaRegenPerSec: 14,
+    staminaDrainPerSec: 22,
+    staminaRegenPerSec: 16,
   },
   hard: {
-    patrolSpeed: 3.15,
-    chaseSpeed: 5.25,
-    visionRange: 17.5,
+    patrolSpeed: 3.25,
+    chaseSpeed: 5.35,
+    visionRange: 18.0,
     visionCos: 0.25,
     hearingMultiplier: 1.45,
     doorOpenDelay: 0.68,
     searchDuration: 11.5,
     detectsFlashlight: true,
-    staminaDrainPerSec: 24,
-    staminaRegenPerSec: 14,
+    staminaDrainPerSec: 23,
+    staminaRegenPerSec: 15,
   },
   impossible: {
-    patrolSpeed: 3.7,
-    chaseSpeed: 6.05,
-    visionRange: 21.0,
+    patrolSpeed: 3.8,
+    chaseSpeed: 6.15,
+    visionRange: 21.5,
     visionCos: 0.12,
     hearingMultiplier: 1.85,
     doorOpenDelay: 0.42,
@@ -125,12 +144,15 @@ interface RemoteSurvivorVisual {
 export interface JafaritoEngineCallbacks {
   onHudUpdate: (hud: JafaritoHudSnapshot) => void;
   onStoryBeat?: (beat: JafaritoStoryBeat) => void;
-  onOpenBreakerPuzzle: () => void;
-  onOpenKeypadModal: () => void;
+  onOpenClockModal: () => void;
+  onOpenBookPuzzleModal: () => void;
+  onOpenSafeModal: () => void;
+  onOpenAltarModal: () => void;
+  onToggleInventory?: () => void;
   onRequestPause: () => void;
   onCheckpointUpdate?: (cp: JafaritoCheckpointData) => void;
   onGameOver: (reasonAr: string, elapsedSec: number) => void;
-  onVictory: (elapsedSec: number) => void;
+  onVictory: (elapsedSec: number, endingId: JafaritoEndingId) => void;
   onEmitPlayerState?: (st: {
     x: number;
     y: number;
@@ -155,7 +177,7 @@ export interface JafaritoEngineOptions {
   settings: GameSettings;
   isOnlineCoop?: boolean;
   isCoopHost?: boolean;
-  keypadSecretCode?: string;
+  safeSecretCode?: string;
   initialCheckpoint?: JafaritoCheckpointData | null;
   callbacks: JafaritoEngineCallbacks;
 }
@@ -167,7 +189,7 @@ export class JafaritoEngine {
   private tuning: JafaritoDifficultyTuning;
   private isOnlineCoop: boolean;
   private isCoopHost: boolean;
-  private keypadSecret: string;
+  private safeSecretCode: string;
   private callbacks: JafaritoEngineCallbacks;
 
   private renderer: THREE.WebGLRenderer;
@@ -176,23 +198,26 @@ export class JafaritoEngine {
   private pmremGen: THREE.PMREMGenerator | null = null;
   private envRT: THREE.WebGLRenderTarget | null = null;
   private hemiLight: THREE.HemisphereLight;
+  private lightningLight: THREE.DirectionalLight;
   private world: HauntedHouseWorld;
   private jafarito: JafaritoRigController;
+  private sequelShadowGroup: THREE.Group;
 
-  // Left-hand 3D flashlight rig
+  // Left-hand 3D flashlight rig + optional storm lantern glow
   private flashlightGroup: THREE.Group;
   private flashlightSpot: THREE.SpotLight;
   private flashlightTarget: THREE.Object3D;
+  private lanternAuraLight: THREE.PointLight;
   private flashlightMeshMats: THREE.Material[] = [];
   private flashlightMeshGeoms: THREE.BufferGeometry[] = [];
 
-  // Player state & smooth movement kinematics
-  private playerPos = new THREE.Vector3(0, 0, 9.6);
+  // Player state & smooth movement kinematics (Starts on rainy forest road facing the Mansion)
+  private playerPos = new THREE.Vector3(0, 0, 35.5);
   private velX = 0;
   private velZ = 0;
-  private yaw = Math.PI; // Facing into grand marble foyer initially (toward -Z)
+  private yaw = 0; // Wait: atan2/cos look: yaw=0 looks toward -Z (Mansion)!
   private pitch = 0;
-  private smoothYaw = Math.PI;
+  private smoothYaw = 0;
   private smoothPitch = 0;
   private smoothEyeHeight = 1.62;
   private strideClock = 0;
@@ -204,19 +229,20 @@ export class JafaritoEngine {
   private activeHidingSpot: HidingSpotDef | null = null;
   private witnessedHidingSpotId: string | null = null;
 
-  // Inventory & Progression
-  private fusesCollected = 0;
-  private fusesPlaced = 0;
-  private breakerFixed = false;
-  private hasCrowbar = false;
-  private shedCrateOpened = false;
-  private hasStudyKey = false;
-  private hasMasterKey = false;
-  private foundKeypadNote = false;
-  private frontDoorUnlocked = false;
+  // 6-Chapter Progression & Collectible Bag (NO Fuse Puzzles!)
+  private chapterIndex = 1;
+  private collectedItemIds = new Set<string>();
+  private solvedPuzzleIds = new Set<string>();
+  private clockSolved = false;
+  private secretShelfOpen = false;
+  private safeOpened = false;
+  private cabinChestOpened = false;
+  private altarSolved = false;
+  private finalGateUnlocked = false;
+  private lastPickedItemId: string | null = null;
 
   // Monster AI state
-  private monsterPos = new THREE.Vector3(-6.4, 0, -5.0);
+  private monsterPos = new THREE.Vector3(0, 0, -4.0);
   private monsterYaw = 0;
   private monsterState: 'patrol' | 'listen' | 'search' | 'chase' | 'doorInteract' = 'patrol';
   private monsterAnim: JafaritoAnimName = 'walk';
@@ -233,7 +259,7 @@ export class JafaritoEngine {
   // Remote co-op survivors
   private remoteSurvivors = new Map<string, RemoteSurvivorVisual>();
 
-  // Input flags
+  // Input flags & VFX timers
   private keys = new Set<string>();
   private touchMoveX = 0;
   private touchMoveY = 0;
@@ -241,11 +267,20 @@ export class JafaritoEngine {
   private paused = false;
   private gameEnded = false;
   private captureSequenceTimer = 0;
+
+  // In-Engine Multi-Shot 3D Cinematic Ending
+  private endingCutsceneActive = false;
+  private endingCutsceneTimer = 0;
+  private endingCutsceneStep = 0;
+  private endingEscapeVoicePlayed = false;
+  private activeEndingId: JafaritoEndingId = 'escape';
+
   private elapsedSec = 0;
   private footstepTimer = 0;
   private monsterStepTimer = 0.6;
   private heartbeatTimer = 0;
-  private thunderTimer = 18;
+  private thunderTimer = 9;
+  private lightningFlash = 0;
   private introVoicePlayed = false;
   private nextTauntAt = 16;
   private triggeredStoryBeats = new Set<JafaritoStoryBeatId>();
@@ -265,7 +300,7 @@ export class JafaritoEngine {
     this.settings = options.settings;
     this.isOnlineCoop = Boolean(options.isOnlineCoop);
     this.isCoopHost = options.isCoopHost ?? true;
-    this.keypadSecret = options.keypadSecretCode || '4729';
+    this.safeSecretCode = options.safeSecretCode || '4729';
     this.callbacks = options.callbacks;
 
     const w = Math.max(320, container.clientWidth || window.innerWidth);
@@ -288,18 +323,17 @@ export class JafaritoEngine {
 
     const isImpossible = options.difficulty === 'impossible';
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(isImpossible ? '#010102' : '#080709');
+    this.scene.background = new THREE.Color(isImpossible ? '#010102' : '#06080d');
     const fogDensity =
       options.difficulty === 'easy'
-        ? 0.02
+        ? 0.017
         : options.difficulty === 'medium'
-        ? 0.03
+        ? 0.024
         : options.difficulty === 'hard'
-        ? 0.044
-        : 0.095;
-    this.scene.fog = new THREE.FogExp2(isImpossible ? '#010103' : '#0b090a', fogDensity);
+        ? 0.036
+        : 0.085;
+    this.scene.fog = new THREE.FogExp2(isImpossible ? '#010103' : '#080b12', fogDensity);
 
-    // Subtle PBR studio reflections for metallic keys, cornea, wet gore & wood polish
     this.pmremGen = new THREE.PMREMGenerator(this.renderer);
     this.envRT = this.pmremGen.fromScene(new RoomEnvironment(), 0.04);
     this.scene.environment = this.envRT.texture;
@@ -312,39 +346,65 @@ export class JafaritoEngine {
         ? 0.18
         : 0.02;
 
-    this.camera = new THREE.PerspectiveCamera(this.settings.fov ?? 72, w / h, 0.08, 88);
+    this.camera = new THREE.PerspectiveCamera(this.settings.fov ?? 72, w / h, 0.08, 105);
     this.scene.add(this.camera);
 
-    // House ambient light strictly matched to difficulty (pitch-black in impossible)
     const hemiIntensity =
       options.difficulty === 'easy'
-        ? 0.62
+        ? 0.64
         : options.difficulty === 'medium'
-        ? 0.46
+        ? 0.48
         : options.difficulty === 'hard'
         ? 0.28
         : 0.02;
     this.hemiLight = new THREE.HemisphereLight(
-      isImpossible ? '#05060a' : '#78716c',
-      isImpossible ? '#010102' : '#261a14',
+      isImpossible ? '#05060a' : '#8b9ab8',
+      isImpossible ? '#010102' : '#1e1612',
       hemiIntensity
     );
     this.scene.add(this.hemiLight);
 
-    // Build 3-story Haunted House & apply lighting mode
+    // Storm Lightning Directional Light
+    this.lightningLight = new THREE.DirectionalLight('#bae6fd', 0);
+    this.lightningLight.position.set(18, 32, 24);
+    this.scene.add(this.lightningLight);
+
+    // Build Grand Haunted Mansion, Catacombs & Storm Forest
     this.world = buildHauntedHouseWorld();
     this.world.setLightingDifficulty(options.difficulty, false);
     this.scene.add(this.world.group);
 
-    // Build Bone-Rigged Jafarito Monster
+    // Build Untouched Bone-Rigged Jafarito Monster
     this.jafarito = createJafaritoRig();
     if (options.difficulty === 'impossible') {
-      this.monsterPos.set(0, 0, -6.5);
+      this.monsterPos.set(0, 0, -4.0);
     } else {
-      this.monsterPos.set(-9.2, 4.0, -6.2);
+      this.monsterPos.set(-9.5, 4.2, -6.5);
     }
     this.jafarito.root.position.copy(this.monsterPos);
     this.scene.add(this.jafarito.root);
+
+    // Sequel cliffhanger silhouette hidden beside forest gate until ending cutscene
+    this.sequelShadowGroup = new THREE.Group();
+    const sMat = new THREE.MeshBasicMaterial({ color: '#050507' });
+    const eMat = new THREE.MeshBasicMaterial({ color: '#f59e0b' });
+    this.flashlightMeshMats.push(sMat, eMat);
+    const sBodyGeom = new THREE.CylinderGeometry(0.28, 0.36, 1.8, 10);
+    const sHeadGeom = new THREE.SphereGeometry(0.24, 10, 10);
+    const sEyeGeom = new THREE.SphereGeometry(0.04, 8, 8);
+    this.flashlightMeshGeoms.push(sBodyGeom, sHeadGeom, sEyeGeom);
+    const sBody = new THREE.Mesh(sBodyGeom, sMat);
+    sBody.position.y = 0.9;
+    const sHead = new THREE.Mesh(sHeadGeom, sMat);
+    sHead.position.y = 1.98;
+    const sEye1 = new THREE.Mesh(sEyeGeom, eMat);
+    sEye1.position.set(-0.08, 2.0, -0.2);
+    const sEye2 = new THREE.Mesh(sEyeGeom, eMat);
+    sEye2.position.set(0.08, 2.0, -0.2);
+    this.sequelShadowGroup.add(sBody, sHead, sEye1, sEye2);
+    this.sequelShadowGroup.position.set(-5.8, 0, 44.5);
+    this.sequelShadowGroup.visible = false;
+    this.scene.add(this.sequelShadowGroup);
 
     // Left-hand 3D Flashlight attached to Camera
     this.flashlightGroup = new THREE.Group();
@@ -370,7 +430,6 @@ export class JafaritoEngine {
     lensMesh.position.z = -0.142;
     this.flashlightGroup.add(lensMesh);
 
-    // Positioned cleanly in bottom-left hand view
     this.flashlightGroup.position.set(-0.26, -0.22, -0.38);
     this.flashlightGroup.rotation.set(0.05, 0.08, 0);
     this.camera.add(this.flashlightGroup);
@@ -379,7 +438,7 @@ export class JafaritoEngine {
     this.flashlightTarget.position.set(0, 0, -10);
     this.camera.add(this.flashlightTarget);
 
-    this.flashlightSpot = new THREE.SpotLight('#fff7db', 5.2, 28, Math.PI * 0.22, 0.45, 1.35);
+    this.flashlightSpot = new THREE.SpotLight('#fff7db', 5.6, 32, Math.PI * 0.23, 0.45, 1.3);
     this.flashlightSpot.position.set(-0.24, -0.18, -0.42);
     this.flashlightSpot.target = this.flashlightTarget;
     this.flashlightSpot.castShadow = this.settings.graphicsQuality !== 'low';
@@ -388,13 +447,15 @@ export class JafaritoEngine {
     this.flashlightSpot.shadow.normalBias = 0.02;
     this.camera.add(this.flashlightSpot);
 
-    // Restore optional checkpoint progress if resuming
+    this.lanternAuraLight = new THREE.PointLight('#f59e0b', 0, 12, 1.5);
+    this.lanternAuraLight.position.set(0.25, -0.15, -0.25);
+    this.camera.add(this.lanternAuraLight);
+
     if (options.initialCheckpoint) {
       this.applyCheckpointState(options.initialCheckpoint);
     }
-    this.world.setLightingDifficulty(options.difficulty, this.breakerFixed);
+    this.world.setLightingDifficulty(options.difficulty, this.altarSolved);
 
-    // Spawn house listeners
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
@@ -409,26 +470,42 @@ export class JafaritoEngine {
   }
 
   private applyCheckpointState(cp: JafaritoCheckpointData): void {
-    this.fusesPlaced = cp.fusesPlaced;
-    this.breakerFixed = cp.breakerFixed;
-    this.hasStudyKey = cp.hasStudyKey;
-    this.hasMasterKey = cp.hasMasterKey;
-    this.hasCrowbar = cp.hasCrowbar;
-    this.foundKeypadNote = cp.foundKeypadCode;
-    if (cp.breakerFixed) {
-      this.fusesCollected = 3;
+    if (cp.chapterIndex) this.chapterIndex = cp.chapterIndex;
+    if (cp.collectedItemIds) {
+      for (const id of cp.collectedItemIds) {
+        this.collectedItemIds.add(id);
+        const item = this.world.pickups.find((p) => p.id === id);
+        if (item) item.collected = true;
+      }
     }
+    if (cp.solvedPuzzleIds) {
+      for (const pid of cp.solvedPuzzleIds) {
+        this.solvedPuzzleIds.add(pid);
+        if (pid === 'clock') this.clockSolved = true;
+        if (pid === 'books') this.secretShelfOpen = true;
+        if (pid === 'safe') this.safeOpened = true;
+        if (pid === 'cabin_chest') this.cabinChestOpened = true;
+        if (pid === 'altar') this.altarSolved = true;
+      }
+    }
+    if (cp.hasCrowbar) this.collectedItemIds.add('crowbar');
+    if (cp.hasStudyKey) this.collectedItemIds.add('library_key');
+    if (cp.hasMasterKey) this.collectedItemIds.add('master_storm_key');
   }
 
   private showToast(msg: string): void {
     this.alertToastAr = msg;
-    this.alertToastTimer = 3.2;
+    this.alertToastTimer = 3.4;
   }
 
   private triggerStoryBeat(id: JafaritoStoryBeatId): void {
     if (this.triggeredStoryBeats.has(id)) return;
     this.triggeredStoryBeats.add(id);
-    this.callbacks.onStoryBeat?.(GAMEPLAY_STORY_BEATS[id]);
+    const beat = GAMEPLAY_STORY_BEATS[id];
+    if (beat.chapterNum > this.chapterIndex) {
+      this.chapterIndex = beat.chapterNum;
+    }
+    this.callbacks.onStoryBeat?.(beat);
   }
 
   private handleResize = () => {
@@ -445,6 +522,7 @@ export class JafaritoEngine {
     if (
       !this.paused &&
       !this.gameEnded &&
+      !this.endingCutsceneActive &&
       document.pointerLockElement !== this.renderer.domElement &&
       !('ontouchstart' in window && window.matchMedia?.('(pointer: coarse)').matches)
     ) {
@@ -453,7 +531,9 @@ export class JafaritoEngine {
   };
 
   private handleMouseMove = (e: MouseEvent) => {
-    if (this.paused || this.gameEnded || this.captureSequenceTimer > 0) return;
+    if (this.paused || this.gameEnded || this.captureSequenceTimer > 0 || this.endingCutsceneActive) {
+      return;
+    }
     if (document.pointerLockElement !== this.renderer.domElement) return;
     const sens = 0.0022 * (this.settings.cameraSensitivity || 1);
     this.yaw -= e.movementX * sens;
@@ -468,13 +548,18 @@ export class JafaritoEngine {
       this.callbacks.onRequestPause();
       return;
     }
-    if (this.paused || this.gameEnded || this.captureSequenceTimer > 0) return;
+    if (this.paused || this.gameEnded || this.captureSequenceTimer > 0 || this.endingCutsceneActive) {
+      return;
+    }
     if (e.code === 'KeyF') {
       this.toggleFlashlight();
     } else if (e.code === 'KeyE') {
       this.triggerInteract();
     } else if (e.code === 'KeyH') {
       this.toggleHide();
+    } else if (e.code === 'KeyB' || e.code === 'Tab') {
+      e.preventDefault();
+      this.callbacks.onToggleInventory?.();
     } else if (e.code === 'KeyC' || e.code === 'ControlLeft') {
       this.isCrouching = !this.isCrouching;
     }
@@ -515,7 +600,9 @@ export class JafaritoEngine {
   }
 
   public addLookDelta(dx: number, dy: number): void {
-    if (this.paused || this.gameEnded || this.captureSequenceTimer > 0) return;
+    if (this.paused || this.gameEnded || this.captureSequenceTimer > 0 || this.endingCutsceneActive) {
+      return;
+    }
     const sens = 0.0042 * (this.settings.cameraSensitivity || 1);
     this.yaw -= dx * sens;
     this.pitch = THREE.MathUtils.clamp(this.pitch - dy * sens, -1.25, 1.25);
@@ -525,7 +612,7 @@ export class JafaritoEngine {
     jafaritoAudio.playFlashlightToggle();
     if (this.battery <= 0.5) {
       this.flashlightOn = false;
-      this.showToast('بطارية الكشاف فارغة! ابحث عن بطارية احتياطية.');
+      this.showToast('بطارية الكشاف فارغة! ابحث عن بطارية عتيقة.');
       return;
     }
     this.flashlightOn = !this.flashlightOn;
@@ -553,7 +640,6 @@ export class JafaritoEngine {
     this.yaw = spot.peekYaw;
     this.pitch = 0;
     this.isCrouching = spot.kind !== 'closet';
-    // If Jafarito currently has clear line-of-sight, it remembers seeing you hide!
     if (this.monsterState === 'chase' && this.monsterPos.distanceTo(spot.standPos) < 9.5) {
       this.witnessedHidingSpotId = spot.id;
     } else {
@@ -563,123 +649,260 @@ export class JafaritoEngine {
     this.emitHud();
   }
 
-  public completeBreakerPuzzle(): void {
-    if (this.breakerFixed) return;
-    this.breakerFixed = true;
-    this.fusesPlaced = 3;
-    this.world.setLightingDifficulty(this.difficulty, true);
-    jafaritoAudio.playBreakerSpark();
-    this.showToast('تم تشغيل الكهرباء ولوحة الباب الرئيسي!');
-    this.triggerStoryBeat('power_restored');
-    this.callbacks.onEmitWorldEvent?.('breaker_fixed', 'breaker_box', true);
+  // --- VARIED NON-FUSE PUZZLE COMPLETION API ---
+  public solveClockPuzzle(): void {
+    if (this.clockSolved) return;
+    this.clockSolved = true;
+    this.solvedPuzzleIds.add('clock');
+    jafaritoAudio.playSpatialToneCue('clock_chime', 0, 1);
+    this.showToast('دقّت ساعة الجد 12:00! انفتح درج مفتاح المكتبة الأثرية.');
+    this.triggerStoryBeat('ch2_clock_solved');
+    this.callbacks.onEmitWorldEvent?.('puzzle_solved', 'clock', true);
     this.saveCheckpoint();
     this.emitHud();
   }
 
-  public submitKeypadCode(entered: string): boolean {
-    if (entered.trim() !== this.keypadSecret) {
+  public solveBooksPuzzle(): void {
+    if (this.secretShelfOpen) return;
+    this.secretShelfOpen = true;
+    this.solvedPuzzleIds.add('books');
+    jafaritoAudio.playSpatialToneCue('bookshelf_grind', 0, 1);
+    const door = this.world.doors.find((d) => d.id === 'secret_bookshelf_door');
+    if (door) {
+      door.lockedKey = 'none';
+      door.isOpen = true;
+    }
+    this.showToast('انزلقت الخزانة السرية! ادخل غرفة الأرشيف المخفية.');
+    this.triggerStoryBeat('ch3_secret_library');
+    this.callbacks.onEmitWorldEvent?.('puzzle_solved', 'books', true);
+    this.saveCheckpoint();
+    this.emitHud();
+  }
+
+  public submitSafeCode(entered: string): boolean {
+    if (entered.trim() !== this.safeSecretCode) {
       jafaritoAudio.playKeypadTone('error');
-      this.showToast('الرمز السري غير صحيح!');
+      this.showToast('الشفرة غير صحيحة! تفقد أرقام اللوحات (4 لوحات في القصر).');
       return false;
     }
-    if (!this.hasMasterKey) {
-      jafaritoAudio.playKeypadTone('error');
-      this.showToast('الكود صحيح لكنك تحتاج المفتاح الرئيسي لفتح القفل!');
-      return false;
-    }
+    this.safeOpened = true;
+    this.solvedPuzzleIds.add('safe');
     jafaritoAudio.playKeypadTone('success');
-    this.frontDoorUnlocked = true;
-    const front = this.world.doors.find((d) => d.id === 'front_exit_door');
-    if (front) {
-      front.lockedKey = 'none';
-      front.isOpen = true;
+    this.showToast('انفتحت الخزنة! التقط مفتاح الغابة الخلفية ولوح الشفرة.');
+    this.triggerStoryBeat('ch3_safe_opened');
+    this.callbacks.onEmitWorldEvent?.('puzzle_solved', 'safe', true);
+    this.saveCheckpoint();
+    this.emitHud();
+    return true;
+  }
+
+  public solveAltarPuzzle(): boolean {
+    const hasAll =
+      this.collectedItemIds.has('medallion_sun') &&
+      this.collectedItemIds.has('medallion_moon') &&
+      this.collectedItemIds.has('medallion_eye');
+    if (!hasAll) {
+      jafaritoAudio.playDoorSound('locked');
+      this.showToast('تحتاج الميداليات الثلاث: الشمس والقمر والعين!');
+      return false;
     }
-    this.showToast('تم فتح الباب الرئيسي! اهرب عبر ممر الحديقة الآن!');
-    this.triggerStoryBeat('final_sprint');
-    this.callbacks.onEmitWorldEvent?.('front_door_unlocked', 'front_exit_door', true);
+    this.altarSolved = true;
+    this.solvedPuzzleIds.add('altar');
+    this.chapterIndex = 6;
+    const cryptDoor = this.world.doors.find((d) => d.id === 'door_crypt_exit');
+    if (cryptDoor) {
+      cryptDoor.lockedKey = 'none';
+      cryptDoor.isOpen = true;
+    }
+    this.world.setLightingDifficulty(this.difficulty, true);
+    jafaritoAudio.playSpatialToneCue('altar_chime', 0, 1);
+    jafaritoAudio.playThunder(0.92);
+    this.showToast('انفتح ختم الغرفة السرية! التقط المفتاح الرئيسي والوثيقة ثم اهرب عبر النفق!');
+    this.triggerStoryBeat('ch5_truth_revealed');
+    this.callbacks.onEmitWorldEvent?.('puzzle_solved', 'altar', true);
+    this.saveCheckpoint();
     this.emitHud();
     return true;
   }
 
   public triggerInteract(): void {
-    if (this.paused || this.gameEnded || this.captureSequenceTimer > 0) return;
+    if (this.paused || this.gameEnded || this.captureSequenceTimer > 0 || this.endingCutsceneActive) {
+      return;
+    }
 
-    // If hiding, exit hiding spot
     if (this.activeHidingSpot) {
       this.toggleHide();
       return;
     }
 
-    // 1. Check nearby Pickup Item
-    const pickup = this.findNearestPickup(2.35);
+    // 1. Check nearby Collectible Item
+    const pickup = this.findNearestPickup(2.4);
     if (pickup) {
       this.collectPickup(pickup, true);
       return;
     }
 
-    // 2. Check Shed Wooden Crate (requires Crowbar)
-    if (!this.shedCrateOpened && this.playerPos.distanceTo(this.world.shedCratePos) < 2.6) {
-      if (!this.hasCrowbar) {
-        jafaritoAudio.playDoorSound('locked');
-        this.showToast('الصندوق مغلق بمسامير — تحتاج العتلة الحديدية (Crowbar)!');
+    // 2. Grandfather Clock Riddle (Chapter 2)
+    if (this.playerPos.distanceTo(this.world.clockPos) < 2.5) {
+      if (this.clockSolved) {
+        this.showToast('تم حل لغز ساعة الجد بالفعل.');
       } else {
-        this.shedCrateOpened = true;
+        this.exitLock();
+        this.callbacks.onOpenClockModal();
+      }
+      return;
+    }
+
+    // 3. Library Book Lever Sequence (Chapter 3)
+    if (this.playerPos.distanceTo(this.world.bookLeverPos) < 2.6) {
+      if (this.secretShelfOpen) {
+        this.showToast('تم تحريك الخزانة السرية بالفعل.');
+      } else {
+        this.exitLock();
+        this.callbacks.onOpenBookPuzzleModal();
+      }
+      return;
+    }
+
+    // 4. Secret Archive Safe (Chapter 3)
+    if (this.playerPos.distanceTo(this.world.safePos) < 2.6) {
+      if (this.safeOpened) {
+        this.showToast('الخزنة مفتوحة بالفعل.');
+      } else {
+        this.exitLock();
+        this.callbacks.onOpenSafeModal();
+      }
+      return;
+    }
+
+    // 5. Caretaker Cabin Iron Chest (Chapter 4 — requires Crowbar)
+    if (!this.cabinChestOpened && this.playerPos.distanceTo(this.world.cabinChestPos) < 2.6) {
+      if (!this.collectedItemIds.has('crowbar')) {
+        jafaritoAudio.playDoorSound('locked');
+        this.showToast('صندوق الكوخ مقفل بسلسلة حديدية — ابحث عن العتلة في المنطقة المهجورة!');
+      } else {
+        this.cabinChestOpened = true;
+        this.solvedPuzzleIds.add('cabin_chest');
         jafaritoAudio.playDoorSound('slam');
-        this.showToast('تم فتح الصندوق! خذ مفتاح مكتب جعفريتو من داخله.');
-        this.triggerStoryBeat('shed_opened');
-        this.callbacks.onEmitWorldEvent?.('shed_crate_opened', 'shed_crate', true);
+        this.showToast('تحطّم قفل الصندوق! التقط ميدالية الشمس البرونزية.');
+        this.callbacks.onEmitWorldEvent?.('puzzle_solved', 'cabin_chest', true);
       }
       this.emitHud();
       return;
     }
 
-    // 3. Check Breaker Box in Basement
-    if (this.playerPos.distanceTo(this.world.breakerPos) < 2.5) {
-      if (this.breakerFixed) {
-        this.showToast('لوحة الكهرباء تعمل بالفعل.');
-      } else if (this.fusesCollected < 3) {
-        jafaritoAudio.playDoorSound('locked');
-        this.showToast(`تحتاج ${3 - this.fusesCollected} فيوزات إضافية لإصلاح لوحة الكهرباء!`);
+    // 6. Secret Underground Chamber 3-Medallion Altar (Chapter 5)
+    if (this.playerPos.distanceTo(this.world.altarPos) < 3.0) {
+      if (this.altarSolved) {
+        this.showToast('تم تفعيل الختم الثلاثي بنجاح.');
       } else {
-        if (document.pointerLockElement === this.renderer.domElement) {
-          document.exitPointerLock?.();
-        }
-        this.callbacks.onOpenBreakerPuzzle();
+        this.exitLock();
+        this.callbacks.onOpenAltarModal();
       }
       return;
     }
 
-    // 4. Check Front Escape Door
-    const frontDoor = this.world.doors.find((d) => d.id === 'front_exit_door');
-    if (frontDoor && this.playerPos.distanceTo(this.world.frontDoorPos) < 2.6) {
-      if (!this.breakerFixed) {
+    // 6B. Upper Ritual Room Binding Ending (y >= 3.2)
+    if (this.playerPos.y >= 3.2 && this.playerPos.distanceTo(this.world.upperRitualPos) < 2.8) {
+      if (!this.altarSolved || !this.collectedItemIds.has('catacomb_origin_letter')) {
         jafaritoAudio.playDoorSound('locked');
-        this.showToast('لوحة الباب مفصولة! أصلح لوحة الكهرباء في القبو أولاً.');
-      } else if (!this.frontDoorUnlocked) {
-        if (document.pointerLockElement === this.renderer.domElement) {
-          document.exitPointerLock?.();
-        }
-        this.callbacks.onOpenKeypadModal();
+        this.showToast('الختم العلوي خامل — أتمم مذبح الغرفة السرية والتقط وثيقة جعفريتو أولاً!');
       } else {
-        frontDoor.isOpen = true;
-        jafaritoAudio.playDoorSound('open');
+        this.triggerStoryBeat('ch6_ritual_banish');
+        this.startInEngineEndingCutscene('ritual');
       }
       return;
     }
 
-    // 5. Check Nearby Hinged Door
-    const door = this.findNearestDoor(2.55);
+    // 6C. Secret Basement Escape Hatch Ending (y <= -4.5)
+    if (this.playerPos.y <= -4.5 && this.playerPos.distanceTo(this.world.secretHatchPos) < 2.8) {
+      if (
+        !this.altarSolved ||
+        !this.collectedItemIds.has('crowbar') ||
+        !this.collectedItemIds.has('master_storm_key')
+      ) {
+        jafaritoAudio.playDoorSound('locked');
+        this.showToast('فتحة الطوارئ السفلية مقفلة — أكمل المذبح الثلاثي واستخدم العتلة والمفتاح الرئيسي!');
+      } else {
+        this.triggerStoryBeat('ch6_secret_hatch');
+        this.startInEngineEndingCutscene('secret_basement');
+      }
+      return;
+    }
+
+    // 7. Huge Iron Escape Gate (Chapter 6 — Crowbar + Master Storm Key)
+    const finalGate = this.world.doors.find((d) => d.id === 'final_iron_gate');
+    if (finalGate && this.playerPos.distanceTo(this.world.finalGatePos) < 3.4) {
+      if (!this.finalGateUnlocked) {
+        if (
+          !this.collectedItemIds.has('crowbar') ||
+          !this.collectedItemIds.has('master_storm_key')
+        ) {
+          jafaritoAudio.playDoorSound('locked');
+          this.showToast('البوابة مقفلة بسلاسل! تحتاج العتلة + المفتاح الرئيسي من الغرفة السرية.');
+        } else {
+          this.finalGateUnlocked = true;
+          finalGate.lockedKey = 'none';
+          finalGate.isOpen = true;
+          jafaritoAudio.playDoorSound('slam');
+          jafaritoAudio.playThunder(1.0);
+          this.showToast('انكسرت السلاسل وانفتحت البوابة الحديدية! اركض للخارج الآن!');
+          this.callbacks.onEmitWorldEvent?.('final_gate_unlocked', 'final_iron_gate', true);
+          this.emitHud();
+        }
+      }
+      return;
+    }
+
+    // 8. Check Nearby Hinged Door
+    const door = this.findNearestDoor(2.65);
     if (door) {
-      if (door.lockedKey === 'study_key' && !this.hasStudyKey) {
+      if (door.lockedKey === 'foyer_key') {
+        if (!this.collectedItemIds.has('foyer_gate_key')) {
+          jafaritoAudio.playDoorSound('locked');
+          this.showToast('بوابة القصر مقفلة! ابحث عن المفتاح داخل كوخ الحارس الغربي.');
+          return;
+        }
+        door.lockedKey = 'none';
+        this.triggerStoryBeat('ch2_mansion_entered');
+        this.chapterIndex = Math.max(this.chapterIndex, 2);
+        this.showToast('تم فتح بوابة قصر آل جعفريتو!');
+      } else if (door.lockedKey === 'library_key') {
+        if (!this.collectedItemIds.has('library_key')) {
+          jafaritoAudio.playDoorSound('locked');
+          this.showToast('المكتبة مقفلة! حل لغز ساعة الجد بالبهو للحصول على المفتاح.');
+          return;
+        }
+        door.lockedKey = 'none';
+        this.chapterIndex = Math.max(this.chapterIndex, 3);
+        this.showToast('تم فتح باب المكتبة الأثرية!');
+      } else if (door.lockedKey === 'garden_key') {
+        if (!this.collectedItemIds.has('garden_gate_key')) {
+          jafaritoAudio.playDoorSound('locked');
+          this.showToast('البوابة مقفلة! افتح خزنة غرفة الأرشيف السرية في المكتبة.');
+          return;
+        }
+        door.lockedKey = 'none';
+        this.chapterIndex = Math.max(this.chapterIndex, 4);
+        this.triggerStoryBeat('ch4_storm_forest');
+        this.showToast('خرجتَ إلى الغابة العاصفة! احذر جعفريتو في الخارج.');
+      } else if (door.lockedKey === 'crowbar') {
+        if (!this.collectedItemIds.has('crowbar')) {
+          jafaritoAudio.playDoorSound('locked');
+          this.showToast('باب الأقبية مسمّر بشدة! تحتاج العتلة الحديدية من الغابة.');
+          return;
+        }
+        door.lockedKey = 'none';
+        this.chapterIndex = Math.max(this.chapterIndex, 5);
+        this.triggerStoryBeat('ch5_catacomb_chamber');
+        jafaritoAudio.playDoorSound('slam');
+        this.showToast('تم كسر قفل الأقبية السفلية!');
+      } else if (door.lockedKey === 'ritual_done' && !this.altarSolved) {
         jafaritoAudio.playDoorSound('locked');
-        this.showToast('باب المكتب مقفل! ابحث عن مفتاح المكتب داخل صندوق المخزن.');
+        this.showToast('مقفل بختم حجري قديم!');
         return;
       }
-      if (door.lockedKey === 'study_key' && this.hasStudyKey) {
-        door.lockedKey = 'none';
-        this.showToast('تم فتح قفل مكتب جعفريتو!');
-        this.triggerStoryBeat('study_unlocked');
-      }
+
       door.isOpen = !door.isOpen;
       jafaritoAudio.playDoorSound(door.isOpen ? 'open' : 'close');
       this.noiseLevel = Math.min(100, this.noiseLevel + 26);
@@ -688,10 +911,16 @@ export class JafaritoEngine {
       return;
     }
 
-    // 6. Check Nearby Hiding Spot
+    // 9. Check Nearby Hiding Spot
     const hideSpot = this.findNearestHidingSpot(2.35);
     if (hideSpot) {
       this.enterHidingSpot(hideSpot);
+    }
+  }
+
+  private exitLock(): void {
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock?.();
     }
   }
 
@@ -700,33 +929,22 @@ export class JafaritoEngine {
     item.collected = true;
     jafaritoAudio.playPickup();
 
-    switch (item.kind) {
-      case 'fuse':
-        this.fusesCollected = Math.min(3, this.fusesCollected + 1);
-        this.showToast(`تم التقاط فيوز كهربائي (${this.fusesCollected}/3)`);
-        if (this.fusesCollected === 1) this.triggerStoryBeat('first_fuse');
-        break;
-      case 'crowbar':
-        this.hasCrowbar = true;
-        this.showToast('تم التقاط العتلة الحديدية (Crowbar)!');
-        break;
-      case 'study_key':
-        this.hasStudyKey = true;
-        this.showToast('تم التقاط مفتاح مكتب جعفريتو!');
-        break;
-      case 'master_key':
-        this.hasMasterKey = true;
-        this.showToast('تم التقاط المفتاح الرئيسي للهروب!');
-        break;
-      case 'keypad_note':
-        this.foundKeypadNote = true;
-        this.showToast(`الرمز السري للباب الرئيسي: ${this.keypadSecret}`);
-        this.triggerStoryBeat('study_unlocked');
-        break;
-      case 'battery':
-        this.battery = Math.min(100, this.battery + 45);
-        this.showToast('تم شحن الكشاف (+45% بطارية)!');
-        break;
+    if (item.kind === 'battery') {
+      this.battery = Math.min(100, this.battery + 45);
+      this.showToast('تم شحن الكشاف (+45% بطارية)!');
+    } else {
+      this.collectedItemIds.add(item.id);
+      this.lastPickedItemId = item.id;
+      const meta = JAFARITO_ITEM_CATALOG[item.id];
+      this.showToast(`تم التقاط: ${meta?.nameAr || item.labelAr} — [B للحقيبة]`);
+
+      if (item.id === 'storm_lantern') {
+        this.lanternAuraLight.intensity = 1.65;
+      } else if (item.id === 'crowbar') {
+        this.chapterIndex = Math.max(this.chapterIndex, 4);
+      } else if (item.id === 'medallion_eye') {
+        this.chapterIndex = Math.max(this.chapterIndex, 5);
+      }
     }
 
     if (emitNet) {
@@ -739,12 +957,15 @@ export class JafaritoEngine {
   private saveCheckpoint(): void {
     this.callbacks.onCheckpointUpdate?.({
       difficulty: this.difficulty,
-      fusesPlaced: this.fusesPlaced,
-      breakerFixed: this.breakerFixed,
-      hasStudyKey: this.hasStudyKey,
-      hasMasterKey: this.hasMasterKey,
-      hasCrowbar: this.hasCrowbar,
-      foundKeypadCode: this.foundKeypadNote,
+      fusesPlaced: this.solvedPuzzleIds.size,
+      breakerFixed: this.altarSolved,
+      hasStudyKey: this.collectedItemIds.has('library_key'),
+      hasMasterKey: this.collectedItemIds.has('master_storm_key'),
+      hasCrowbar: this.collectedItemIds.has('crowbar'),
+      foundKeypadCode: this.collectedItemIds.has('letter_library'),
+      chapterIndex: this.chapterIndex,
+      collectedItemIds: Array.from(this.collectedItemIds),
+      solvedPuzzleIds: Array.from(this.solvedPuzzleIds),
       savedAtIso: new Date().toISOString(),
     });
   }
@@ -759,21 +980,28 @@ export class JafaritoEngine {
         door.isOpen = Boolean(value);
         if (door.isOpen) door.lockedKey = 'none';
       }
-    } else if (kind === 'breaker_fixed') {
-      this.breakerFixed = true;
-      this.fusesPlaced = 3;
-      this.fusesCollected = 3;
-      this.world.setLightingDifficulty(this.difficulty, true);
-    } else if (kind === 'shed_crate_opened') {
-      this.shedCrateOpened = true;
-    } else if (kind === 'front_door_unlocked') {
-      this.frontDoorUnlocked = true;
-      const front = this.world.doors.find((d) => d.id === 'front_exit_door');
-      if (front) {
-        front.lockedKey = 'none';
-        front.isOpen = true;
+    } else if (kind === 'puzzle_solved') {
+      this.solvedPuzzleIds.add(targetId);
+      if (targetId === 'clock') this.clockSolved = true;
+      if (targetId === 'books') this.secretShelfOpen = true;
+      if (targetId === 'safe') this.safeOpened = true;
+      if (targetId === 'cabin_chest') this.cabinChestOpened = true;
+      if (targetId === 'altar') {
+        this.altarSolved = true;
+        this.world.setLightingDifficulty(this.difficulty, true);
+      }
+    } else if (kind === 'final_gate_unlocked') {
+      this.finalGateUnlocked = true;
+      const g = this.world.doors.find((d) => d.id === 'final_iron_gate');
+      if (g) {
+        g.lockedKey = 'none';
+        g.isOpen = true;
       }
     }
+  }
+
+  public setCoopHost(isHost: boolean): void {
+    this.isCoopHost = isHost;
   }
 
   public applyRemoteMonsterState(st: {
@@ -857,12 +1085,12 @@ export class JafaritoEngine {
           target,
           labelCanvas,
           labelTex,
-          targetPos: new THREE.Vector3(m.x ?? 0, m.y ?? 0, m.z ?? 7),
+          targetPos: new THREE.Vector3(m.x ?? 0, m.y ?? 0, m.z ?? 35),
           targetYaw: m.yaw ?? 0,
         };
         this.remoteSurvivors.set(m.uid, vis);
       }
-      vis.targetPos.set(m.x ?? 0, m.y ?? 0, m.z ?? 7);
+      vis.targetPos.set(m.x ?? 0, m.y ?? 0, m.z ?? 35);
       vis.targetYaw = m.yaw ?? 0;
       vis.light.visible = Boolean(m.flashlightOn);
       vis.group.visible = !m.hiding;
@@ -888,12 +1116,24 @@ export class JafaritoEngine {
     vis.labelTex.dispose();
   }
 
+  private isPickupAvailable(p: HousePickupItem): boolean {
+    if (p.collected) return false;
+    if (p.id === 'library_key' && !this.clockSolved) return false;
+    if ((p.id === 'safe_cipher_tablet' || p.id === 'garden_gate_key') && !this.safeOpened) {
+      return false;
+    }
+    if (p.id === 'medallion_sun' && !this.cabinChestOpened) return false;
+    if ((p.id === 'catacomb_origin_letter' || p.id === 'master_storm_key') && !this.altarSolved) {
+      return false;
+    }
+    return true;
+  }
+
   private findNearestPickup(maxDist: number): HousePickupItem | null {
     let best: HousePickupItem | null = null;
     let bestD = maxDist;
     for (const p of this.world.pickups) {
-      if (p.collected) continue;
-      if (p.id === 'study_key' && !this.shedCrateOpened) continue;
+      if (!this.isPickupAvailable(p)) continue;
       const d = this.playerPos.distanceTo(p.pos);
       if (d < bestD) {
         bestD = d;
@@ -907,9 +1147,12 @@ export class JafaritoEngine {
     let best: DoorRuntime | null = null;
     let bestD = maxDist;
     for (const d of this.world.doors) {
+      if (d.id === 'secret_bookshelf_door') continue;
       const midX = d.axis === 'x' ? d.hingePos.x + d.width * 0.5 : d.hingePos.x;
       const midZ = d.axis === 'z' ? d.hingePos.z + d.width * 0.5 : d.hingePos.z;
-      const dist = Math.hypot(this.playerPos.x - midX, this.playerPos.z - midZ) + Math.abs(this.playerPos.y - d.hingePos.y) * 1.4;
+      const dist =
+        Math.hypot(this.playerPos.x - midX, this.playerPos.z - midZ) +
+        Math.abs(this.playerPos.y - d.hingePos.y) * 1.4;
       if (dist < bestD) {
         bestD = dist;
         best = d;
@@ -922,7 +1165,9 @@ export class JafaritoEngine {
     let best: HidingSpotDef | null = null;
     let bestD = maxDist;
     for (const h of this.world.hidingSpots) {
-      const dist = Math.hypot(this.playerPos.x - h.standPos.x, this.playerPos.z - h.standPos.z) + Math.abs(this.playerPos.y - h.floorY) * 1.6;
+      const dist =
+        Math.hypot(this.playerPos.x - h.standPos.x, this.playerPos.z - h.standPos.z) +
+        Math.abs(this.playerPos.y - h.floorY) * 1.6;
       if (dist < bestD) {
         bestD = dist;
         best = h;
@@ -955,7 +1200,10 @@ export class JafaritoEngine {
   private pickNextPatrolPath(): void {
     const keys = Array.from(this.world.waypoints.keys());
     const goal = keys[Math.floor(Math.random() * keys.length)];
-    this.monsterPath = this.world.findPathWaypoints(this.monsterPos, this.world.waypoints.get(goal)!.pos);
+    this.monsterPath = this.world.findPathWaypoints(
+      this.monsterPos,
+      this.world.waypoints.get(goal)!.pos
+    );
     this.monsterPathIdx = 0;
   }
 
@@ -963,7 +1211,6 @@ export class JafaritoEngine {
     const distToPlayer = this.monsterPos.distanceTo(this.playerPos);
     const sameFloor = Math.abs(this.monsterPos.y - this.playerPos.y) < 1.9;
 
-    // Vision detection (blocked if player cleanly hidden and unwitnessed)
     const playerHiddenSafe =
       this.activeHidingSpot !== null &&
       this.witnessedHidingSpotId !== this.activeHidingSpot.id;
@@ -978,7 +1225,6 @@ export class JafaritoEngine {
       const beamSpotted =
         this.tuning.detectsFlashlight && this.flashlightOn && distToPlayer < 13.5;
       if (dot > this.tuning.visionCos || distToPlayer < 3.4 || beamSpotted) {
-        // Check closed doors along sightline
         let blocked = false;
         for (const d of this.world.doors) {
           if (d.isOpen) continue;
@@ -1010,13 +1256,13 @@ export class JafaritoEngine {
       this.monsterSearchTimer = this.tuning.searchDuration;
     } else if (
       this.noiseLevel * this.tuning.hearingMultiplier > 36 &&
-      distToPlayer < 17.5 &&
+      distToPlayer < 18.5 &&
       this.elapsedSec - this.lastHeardAt > 2.2
     ) {
       this.lastHeardAt = this.elapsedSec;
       if (this.monsterState !== 'chase') {
         this.monsterState = 'listen';
-        this.monsterListenTimer = 1.1;
+        this.monsterListenTimer = 1.05;
         this.monsterInvestigatePos = this.playerPos.clone();
         this.monsterPath = this.world.findPathWaypoints(this.monsterPos, this.playerPos);
         this.monsterPathIdx = 0;
@@ -1026,20 +1272,18 @@ export class JafaritoEngine {
       }
     }
 
-    // Periodic spooky stalking voice & heavy spider-step thuds
     if (!this.introVoicePlayed && this.elapsedSec > 3.2) {
       this.introVoicePlayed = true;
       jafaritoAudio.playVoiceLine('house_intruder');
     } else if (
       this.monsterState !== 'chase' &&
-      distToPlayer < 11.5 &&
+      distToPlayer < 12.0 &&
       this.elapsedSec >= this.nextTauntAt
     ) {
       this.nextTauntAt = this.elapsedSec + 17 + Math.random() * 9;
       jafaritoAudio.playVoiceLine(Math.random() < 0.65 ? 'laugh_taunt' : 'monologue_forever');
     }
 
-    // Check lethal capture!
     if (
       distToPlayer < 1.48 &&
       Math.abs(this.monsterPos.y - this.playerPos.y) < 1.7 &&
@@ -1049,7 +1293,6 @@ export class JafaritoEngine {
       return;
     }
 
-    // Handle active door interaction state
     if (this.monsterState === 'doorInteract' && this.monsterInteractingDoor) {
       this.monsterAnim = 'doorInteract';
       this.monsterDoorWaitTimer -= dt;
@@ -1060,8 +1303,7 @@ export class JafaritoEngine {
         jafaritoAudio.playDoorSound('slam');
         this.callbacks.onEmitWorldEvent?.('door_toggle', door.id, true);
         this.monsterInteractingDoor = null;
-        this.monsterState =
-          this.elapsedSec - this.lastSawPlayerAt < 3 ? 'chase' : 'search';
+        this.monsterState = this.elapsedSec - this.lastSawPlayerAt < 3 ? 'chase' : 'search';
       }
       this.jafarito.setAnimation(this.monsterAnim);
       this.jafarito.update(dt, this.elapsedSec, 0);
@@ -1080,12 +1322,12 @@ export class JafaritoEngine {
       return;
     }
 
-    // Determine target position & speed
     let targetPos: THREE.Vector3 | null = null;
-    let speed = this.tuning.patrolSpeed;
+    const ch6Boost = this.chapterIndex >= 6 ? 1.15 : 1.0;
+    let speed = this.tuning.patrolSpeed * ch6Boost;
 
     if (this.monsterState === 'chase') {
-      speed = this.tuning.chaseSpeed;
+      speed = this.tuning.chaseSpeed * ch6Boost;
       this.monsterAnim = 'chase';
       if (canSeePlayer) {
         targetPos = this.playerPos.clone();
@@ -1101,7 +1343,7 @@ export class JafaritoEngine {
     }
 
     if (this.monsterState === 'search') {
-      speed = this.tuning.patrolSpeed * 1.28;
+      speed = this.tuning.patrolSpeed * 1.28 * ch6Boost;
       this.monsterSearchTimer -= dt;
       this.monsterAnim = 'search';
       if (this.monsterSearchTimer <= 0) {
@@ -1140,9 +1382,8 @@ export class JafaritoEngine {
         const nx = this.monsterPos.x + (dx / horizDist) * step;
         const nz = this.monsterPos.z + (dz / horizDist) * step;
 
-        // Check if blocked by a closed hinged Door -> enter doorInteract!
         for (const d of this.world.doors) {
-          if (d.isOpen) continue;
+          if (d.isOpen || d.id === 'secret_bookshelf_door' || d.id === 'final_iron_gate') continue;
           const midX = d.axis === 'x' ? d.hingePos.x + d.width * 0.5 : d.hingePos.x;
           const midZ = d.axis === 'z' ? d.hingePos.z + d.width * 0.5 : d.hingePos.z;
           if (
@@ -1172,14 +1413,20 @@ export class JafaritoEngine {
 
     this.jafarito.root.position.copy(this.monsterPos);
     this.jafarito.root.rotation.y = this.monsterYaw;
-    if (canSeePlayer || distToPlayer < 9) {
-      this.jafarito.lookAtWorld(new THREE.Vector3(this.playerPos.x, this.playerPos.y + 1.5, this.playerPos.z));
+    if (canSeePlayer || distToPlayer < 10) {
+      this.jafarito.lookAtWorld(
+        new THREE.Vector3(this.playerPos.x, this.playerPos.y + 1.5, this.playerPos.z)
+      );
     }
     this.jafarito.setSpeaking(jafaritoAudio.isVoicePlaying());
     this.jafarito.setAnimation(this.monsterAnim);
     this.jafarito.update(dt, this.elapsedSec, speed);
 
-    if (this.monsterAnim === 'walk' || this.monsterAnim === 'search' || this.monsterAnim === 'chase') {
+    if (
+      this.monsterAnim === 'walk' ||
+      this.monsterAnim === 'search' ||
+      this.monsterAnim === 'chase'
+    ) {
       this.monsterStepTimer -= dt;
       if (this.monsterStepTimer <= 0) {
         this.monsterStepTimer = this.monsterAnim === 'chase' ? 0.34 : 0.62;
@@ -1189,18 +1436,172 @@ export class JafaritoEngine {
   }
 
   private triggerCaptureSequence(reasonAr: string): void {
-    if (this.captureSequenceTimer > 0 || this.gameEnded) return;
+    if (this.captureSequenceTimer > 0 || this.gameEnded || this.endingCutsceneActive) return;
     this.captureSequenceTimer = 1.45;
     jafaritoAudio.playCaptureSting();
     jafaritoAudio.playVoiceLine('caught_laugh', { force: true });
     gamepadManager.rumble(0.9, 0.9, 420);
-    if (document.pointerLockElement === this.renderer.domElement) {
-      document.exitPointerLock?.();
-    }
-    // Snap dramatic lighting onto Jafarito's face
+    this.exitLock();
     this.flashlightOn = true;
     this.flashlightSpot.intensity = 6.5;
     this.showToast(reasonAr);
+  }
+
+  private startInEngineEndingCutscene(endingId: JafaritoEndingId = 'escape'): void {
+    this.activeEndingId = endingId;
+    this.endingCutsceneActive = true;
+    this.endingCutsceneTimer = 0;
+    this.endingCutsceneStep = 0;
+    this.endingEscapeVoicePlayed = false;
+    this.exitLock();
+    this.sequelShadowGroup.visible = endingId === 'escape';
+    jafaritoAudio.startAmbience('ending');
+    if (endingId === 'escape') {
+      jafaritoAudio.playEscapeCarHorn();
+      this.jafarito.root.position.set(0, 0, 41.0);
+      this.jafarito.root.rotation.y = 0;
+    } else if (endingId === 'ritual') {
+      jafaritoAudio.playSpatialToneCue('altar_chime', 0, 1);
+      this.jafarito.root.position.set(8.5, 4.2, -9.2);
+      this.jafarito.root.rotation.y = Math.PI * 0.5;
+    } else {
+      jafaritoAudio.playDoorSound('slam');
+      this.jafarito.root.position.set(0, -5.6, -34.0);
+      this.jafarito.root.rotation.y = Math.PI * 0.35;
+    }
+    jafaritoAudio.playThunder(1.0);
+    this.lightningFlash = 1.0;
+    this.emitHud();
+  }
+
+  private updateEndingCutscene(dt: number): void {
+    this.endingCutsceneTimer += dt;
+    const t = this.endingCutsceneTimer;
+
+    if (this.activeEndingId === 'ritual') {
+      if (t < 3.4) {
+        this.endingCutsceneStep = 0;
+        this.camera.position.set(
+          14.5 + Math.cos(t * 0.6) * 3.4,
+          6.1,
+          -10.5 + Math.sin(t * 0.6) * 3.4
+        );
+        this.camera.lookAt(14.5, 5.0, -10.5);
+        this.jafarito.setAnimation('listen');
+        this.jafarito.update(dt, this.elapsedSec + t, 0);
+      } else if (t < 7.2) {
+        if (this.endingCutsceneStep !== 1) {
+          this.endingCutsceneStep = 1;
+          this.lightningFlash = 1.0;
+          jafaritoAudio.playThunder(0.95);
+          this.emitHud();
+        }
+        const u = (t - 3.4) / 3.8;
+        this.camera.position.set(13.2 - u * 1.4, 5.8, -8.5);
+        this.camera.lookAt(8.5, 5.6, -9.2);
+        this.jafarito.setAnimation('chase');
+        this.jafarito.root.position.y = THREE.MathUtils.lerp(4.2, 3.6, u);
+        this.jafarito.update(dt, this.elapsedSec + t, 0);
+      } else {
+        if (!this.endingEscapeVoicePlayed) {
+          this.endingEscapeVoicePlayed = true;
+          this.endingCutsceneStep = 2;
+          jafaritoAudio.playSpatialToneCue('altar_chime', 0, 1);
+          this.emitHud();
+        }
+        this.camera.position.set(16.8, 6.4, -7.2);
+        this.camera.lookAt(14.5, 4.9, -10.5);
+        this.jafarito.setAnimation('stop');
+        this.jafarito.update(dt, this.elapsedSec + t, 0);
+      }
+    } else if (this.activeEndingId === 'secret_basement') {
+      if (t < 3.4) {
+        this.endingCutsceneStep = 0;
+        this.camera.position.set(6.4 + t * 0.4, -3.5, -36.5);
+        this.camera.lookAt(9.8, -5.2, -39.5);
+        this.jafarito.setAnimation('search');
+        this.jafarito.update(dt, this.elapsedSec + t, 1.8);
+      } else if (t < 7.2) {
+        if (this.endingCutsceneStep !== 1) {
+          this.endingCutsceneStep = 1;
+          jafaritoAudio.playDoorSound('open');
+          this.emitHud();
+        }
+        const u = (t - 3.4) / 3.8;
+        this.camera.position.set(9.8, THREE.MathUtils.lerp(-4.6, -1.8, u), -39.5);
+        this.camera.lookAt(9.8, -5.4, -39.5);
+        this.jafarito.setAnimation('chase');
+        this.jafarito.lookAtWorld(this.camera.position);
+        this.jafarito.update(dt, this.elapsedSec + t, 2.5);
+      } else {
+        if (!this.endingEscapeVoicePlayed) {
+          this.endingEscapeVoicePlayed = true;
+          this.endingCutsceneStep = 2;
+          jafaritoAudio.playThunder(0.9);
+          this.emitHud();
+        }
+        this.camera.position.set(10.5, 2.2, -34.0);
+        this.camera.lookAt(0, 1.2, -14.0);
+        this.jafarito.setAnimation('idle');
+        this.jafarito.update(dt, this.elapsedSec + t, 0);
+      }
+    } else if (t < 3.4) {
+      this.endingCutsceneStep = 0;
+      // Shot 1: Wide low crane shot looking back from road beyond open iron gate
+      this.camera.position.set(Math.sin(t * 0.4) * 1.4, 2.2 + t * 0.3, 55.5 - t * 0.6);
+      this.camera.lookAt(0, 1.8, 43.0);
+      this.jafarito.setAnimation('chase');
+      this.jafarito.update(dt, this.elapsedSec + t, 3.8);
+    } else if (t < 7.2) {
+      if (this.endingCutsceneStep !== 1) {
+        this.endingCutsceneStep = 1;
+        this.lightningFlash = 1.0;
+        jafaritoAudio.playThunder(0.96);
+        this.emitHud();
+      }
+      // Shot 2: Dramatic angle revealing BOTH Jafarito behind the iron gate AND the shadowy sequel figure by the trees
+      const u = t - 3.4;
+      this.camera.position.set(-2.4 + u * 0.55, 1.85, 50.5);
+      this.camera.lookAt(-1.2, 1.85, 42.2);
+      this.jafarito.setAnimation('stop');
+      this.jafarito.lookAtWorld(this.camera.position);
+      this.jafarito.update(dt, this.elapsedSec + t, 0);
+    } else {
+      if (!this.endingEscapeVoicePlayed) {
+        this.endingEscapeVoicePlayed = true;
+        this.endingCutsceneStep = 2;
+        jafaritoAudio.playVoiceLine('monologue_forever', { force: true });
+        this.emitHud();
+      }
+      // Shot 3: Tight zoom on Jafarito's glowing single red eye under thunder before Victory Credits
+      const u = Math.min(1, (t - 7.2) / 3.4);
+      this.camera.position.set(0, 2.02, THREE.MathUtils.lerp(45.5, 42.6, u));
+      this.camera.lookAt(0, 2.02, 41.0);
+      this.jafarito.setSpeaking(true);
+      this.jafarito.setAnimation('idle');
+      this.jafarito.update(dt, this.elapsedSec + t, 0);
+    }
+
+    this.lightningFlash = Math.max(0, this.lightningFlash - dt * 1.6);
+    this.lightningLight.intensity = this.lightningFlash * 5.2;
+    this.world.updateVisuals(dt, this.elapsedSec + t, this.camera.position, {
+      secretShelfOpen: true,
+      safeOpened: true,
+      cabinChestOpened: true,
+      altarSolved: true,
+      stormIntensity: 1.9,
+      lightningFlash: this.lightningFlash,
+    });
+
+    this.renderer.render(this.scene, this.camera);
+
+    if (t >= 10.8) {
+      this.gameEnded = true;
+      this.endingCutsceneActive = false;
+      jafaritoAudio.stopAmbience();
+      jafaritoAudio.playVictoryDrone();
+      this.callbacks.onVictory(Math.floor(this.elapsedSec), this.activeEndingId);
+    }
   }
 
   private computePrompt(): {
@@ -1210,34 +1611,39 @@ export class JafaritoEngine {
     if (this.activeHidingSpot) {
       return { text: 'اضغط [E / H] للخروج من المخبأ', action: 'hide' };
     }
-    const p = this.findNearestPickup(2.35);
+    const p = this.findNearestPickup(2.4);
     if (p) return { text: `التقاط: ${p.labelAr}`, action: 'pickup' };
 
-    if (!this.shedCrateOpened && this.playerPos.distanceTo(this.world.shedCratePos) < 2.6) {
+    if (!this.clockSolved && this.playerPos.distanceTo(this.world.clockPos) < 2.5) {
+      return { text: 'فحص ساعة الجد القديمة [E]', action: 'clock' };
+    }
+    if (!this.secretShelfOpen && this.playerPos.distanceTo(this.world.bookLeverPos) < 2.6) {
+      return { text: 'ترتيب المجلدات السرية [E]', action: 'books' };
+    }
+    if (!this.safeOpened && this.playerPos.distanceTo(this.world.safePos) < 2.6) {
+      return { text: 'فتح الخزنة السرية [E]', action: 'safe' };
+    }
+    if (!this.cabinChestOpened && this.playerPos.distanceTo(this.world.cabinChestPos) < 2.6) {
       return {
-        text: this.hasCrowbar
-          ? 'كسر صندوق المخزن بالعتلة [E]'
+        text: this.collectedItemIds.has('crowbar')
+          ? 'كسر قفل صندوق الكوخ بالعتلة [E]'
           : 'صندوق مقفل — يحتاج العتلة الحديدية',
-        action: 'crate',
+        action: 'cabin_chest',
       };
     }
-    if (this.playerPos.distanceTo(this.world.breakerPos) < 2.5) {
-      return {
-        text: this.breakerFixed
-          ? 'لوحة الكهرباء تعمل ✓'
-          : `فحص لوحة الكهرباء (${this.fusesCollected}/3 فيوز)`,
-        action: 'breaker',
-      };
+    if (!this.altarSolved && this.playerPos.distanceTo(this.world.altarPos) < 3.0) {
+      return { text: 'فحص مذبح الميداليات السري [E]', action: 'altar' };
     }
-    if (this.playerPos.distanceTo(this.world.frontDoorPos) < 2.6) {
-      return {
-        text: this.frontDoorUnlocked
-          ? 'اخرج إلى الحديقة للهروب!'
-          : 'لوحة الباب الرئيسي للهروب [E]',
-        action: 'front_door',
-      };
+    if (this.playerPos.y >= 3.2 && this.playerPos.distanceTo(this.world.upperRitualPos) < 2.8) {
+      return { text: 'تفعيل الختم الطقسي لطرد جعفريتو [E]', action: 'ritual_seal' };
     }
-    const d = this.findNearestDoor(2.55);
+    if (this.playerPos.y <= -4.5 && this.playerPos.distanceTo(this.world.secretHatchPos) < 2.8) {
+      return { text: 'فتح فتحة الطوارئ السفلية للهروب [E]', action: 'secret_hatch' };
+    }
+    if (!this.finalGateUnlocked && this.playerPos.distanceTo(this.world.finalGatePos) < 3.4) {
+      return { text: 'فتح البوابة الحديدية الكبرى [E]', action: 'final_gate' };
+    }
+    const d = this.findNearestDoor(2.65);
     if (d) {
       return {
         text: d.isOpen ? `إغلاق ${d.labelAr}` : `فتح ${d.labelAr}`,
@@ -1252,32 +1658,54 @@ export class JafaritoEngine {
   }
 
   private computeObjective(): string {
-    if (!this.breakerFixed && this.fusesCollected < 3) {
-      return `ابحث عن الفيوزات الكهربائية (${this.fusesCollected}/3) لإعادة الطاقة في القبو.`;
+    if (!this.collectedItemIds.has('foyer_gate_key')) {
+      return 'الفصل 1: فتّش كوخ الحارس (يسار الطريق) للحصول على الفانوس ومفتاح القصر.';
     }
-    if (!this.breakerFixed) {
-      return 'توجه إلى لوحة الكهرباء في القبو وركّب الفيوزات الثلاثة!';
+    if (!this.clockSolved) {
+      return 'الفصل 2: ادخل القصر، اقرأ رسالة المعماري وحل لغز ساعة الجد في البهو.';
     }
-    if (!this.hasStudyKey) {
-      return this.hasCrowbar
-        ? 'استخدم العتلة على صندوق المخزن في الحديقة للحصول على مفتاح المكتب.'
-        : 'ابحث عن العتلة الحديدية (في الصالة) لفتح صندوق المخزن بالحديقة.';
+    if (!this.collectedItemIds.has('library_key')) {
+      return 'الفصل 2: التقط مفتاح المكتبة الأثرية من عند ساعة الجد وتوجه للجناح الشرقي.';
     }
-    if (!this.foundKeypadNote || !this.hasMasterKey) {
-      return 'افتح مكتب جعفريتو للحصول على الرمز السري + المفتاح الرئيسي من الطابق العلوي.';
+    if (!this.secretShelfOpen) {
+      return 'الفصل 3: افتح المكتبة، اقرأ الدفتر السري، ورتّب الكتب لفتح الجدار المخفي.';
     }
-    if (!this.frontDoorUnlocked) {
-      return `عُد للباب الرئيسي وأدخل الكود (${this.keypadSecret}) + المفتاح الرئيسي!`;
+    if (!this.collectedItemIds.has('garden_gate_key')) {
+      return 'الفصل 3: افتح خزنة الأرشيف باستخدام أرقام اللوحات (4 لوحات) للحصول على مفتاح الغابة.';
     }
-    return 'الباب مفتوح! اركض للخارج عبر ممر الحديقة إلى البوابة الحديدية للهروب!';
+    if (
+      !this.collectedItemIds.has('crowbar') ||
+      !this.collectedItemIds.has('medallion_sun') ||
+      !this.collectedItemIds.has('medallion_moon')
+    ) {
+      return 'الفصل 4: اخرج عبر بوابة الغابة الغربية، واجمع العتلة وميداليتي الشمس والقمر!';
+    }
+    if (!this.collectedItemIds.has('medallion_eye')) {
+      return 'الفصل 5: عُد للقصر واكسر قفل الأقبية، وابحث عن ميدالية العين في الأنفاق.';
+    }
+    if (!this.altarSolved || !this.collectedItemIds.has('master_storm_key')) {
+      return 'الفصل 5: انزل للغرفة السرية الضخمة وضع الميداليات الثلاث على المذبح!';
+    }
+    if (!this.finalGateUnlocked) {
+      return 'الفصل 6: اهرب عبر البوابة الكبرى (z=48)، أو فتحة القبو السفلية، أو ختم الغرفة الطقسية بالطابق العلوي!';
+    }
+    return 'الفصل 6: البوابة الحديدية مفتوحة! انطلق عبر الطريق وسط العاصفة الآن!';
   }
 
   private emitHud(): void {
     const prompt = this.computePrompt();
+    const medals =
+      (this.collectedItemIds.has('medallion_sun') ? 1 : 0) +
+      (this.collectedItemIds.has('medallion_moon') ? 1 : 0) +
+      (this.collectedItemIds.has('medallion_eye') ? 1 : 0);
+
+    const chMeta = JAFARITO_CHAPTERS[this.chapterIndex - 1] || JAFARITO_CHAPTERS[0];
+
     this.callbacks.onHudUpdate({
       stamina: Math.round(this.stamina),
       battery: Math.round(this.battery),
       flashlightOn: this.flashlightOn,
+      hasLantern: this.collectedItemIds.has('storm_lantern'),
       noiseLevel: Math.round(this.noiseLevel),
       isHiding: Boolean(this.activeHidingSpot),
       isCrouching: this.isCrouching,
@@ -1285,19 +1713,22 @@ export class JafaritoEngine {
       monsterState: this.monsterState,
       monsterDistance: Math.round(this.monsterPos.distanceTo(this.playerPos) * 10) / 10,
       elapsedSec: Math.floor(this.elapsedSec),
-      fusesCollected: this.fusesCollected,
-      fusesPlaced: this.fusesPlaced,
-      breakerFixed: this.breakerFixed,
-      hasCrowbar: this.hasCrowbar,
-      shedCrateOpened: this.shedCrateOpened,
-      hasStudyKey: this.hasStudyKey,
-      hasMasterKey: this.hasMasterKey,
-      keypadCode: this.foundKeypadNote ? this.keypadSecret : null,
-      frontDoorUnlocked: this.frontDoorUnlocked,
+      chapterIndex: this.chapterIndex,
+      chapterTitleAr: chMeta.titleAr,
+      collectedItemIds: Array.from(this.collectedItemIds),
+      solvedPuzzleIds: Array.from(this.solvedPuzzleIds),
+      hasCrowbar: this.collectedItemIds.has('crowbar'),
+      hasMasterKey: this.collectedItemIds.has('master_storm_key'),
+      medallionsCount: medals,
+      finalGateUnlocked: this.finalGateUnlocked,
+      endingCutsceneActive: this.endingCutsceneActive,
+      endingCutsceneStep: this.endingCutsceneStep,
+      endingId: this.activeEndingId,
       promptTextAr: prompt.text,
       promptAction: prompt.action,
       objectiveAr: this.computeObjective(),
       alertToastAr: this.alertToastAr,
+      lastPickedItemId: this.lastPickedItemId,
     });
   }
 
@@ -1309,7 +1740,6 @@ export class JafaritoEngine {
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameMs) / 1000));
     this.lastFrameMs = now;
 
-    // Poll 14-button PlayStation Controller
     const pad = gamepadManager.poll(this.settings.psBindings);
     if (pad.optionsJustPressed || pad.actions.pause.justPressed) {
       this.callbacks.onRequestPause();
@@ -1320,7 +1750,11 @@ export class JafaritoEngine {
       return;
     }
 
-    // Handle Capture Dramatic Sequence (face lock + voice before Game Over)
+    if (this.endingCutsceneActive) {
+      this.updateEndingCutscene(dt);
+      return;
+    }
+
     if (this.captureSequenceTimer > 0) {
       this.captureSequenceTimer -= dt;
       const headLook = new THREE.Vector3(this.monsterPos.x, this.monsterPos.y + 2.0, this.monsterPos.z);
@@ -1336,23 +1770,44 @@ export class JafaritoEngine {
       if (this.captureSequenceTimer <= 0) {
         this.gameEnded = true;
         jafaritoAudio.stopAmbience();
-        this.callbacks.onGameOver('أمسك بك السفاح جعفريتو داخل المنزل!', Math.floor(this.elapsedSec));
+        this.callbacks.onGameOver('أمسك بك السفاح جعفريتو!', Math.floor(this.elapsedSec));
       }
       return;
     }
 
     this.elapsedSec += dt;
-    if (this.elapsedSec > 1.0 && !this.triggeredStoryBeats.has('enter_mansion')) {
-      this.triggerStoryBeat('enter_mansion');
+    if (this.elapsedSec > 1.0 && !this.triggeredStoryBeats.has('ch1_storm_arrival')) {
+      this.triggerStoryBeat('ch1_storm_arrival');
     }
-    if (this.playerPos.y < -1.8 && !this.triggeredStoryBeats.has('basement_descent')) {
-      this.triggerStoryBeat('basement_descent');
+    if (this.playerPos.y < -2.2 && !this.triggeredStoryBeats.has('ch5_catacomb_chamber')) {
+      this.triggerStoryBeat('ch5_catacomb_chamber');
     }
-    this.thunderTimer -= dt;
+    if (this.altarSolved && this.playerPos.y >= -0.3 && this.playerPos.z < -16.0) {
+      this.triggerStoryBeat('ch6_final_gate');
+      if (this.monsterPos.distanceTo(this.playerPos) > 26) {
+        // Ambush tension: Jafarito sprints onto the front yard road for final gate pursuit!
+        this.monsterPos.set(0, 0, 22.0);
+        this.monsterState = 'search';
+        this.monsterInvestigatePos = this.playerPos.clone();
+      }
+    }
+
+    const stormIntensity = this.chapterIndex >= 6 ? 1.85 : this.chapterIndex === 4 ? 1.4 : 0.8;
+    const outdoor = this.world.isOutsideArea(this.playerPos);
+    jafaritoAudio.setEnvironmentExposure(
+      outdoor ? 1.0 : this.playerPos.y < -1.5 ? 0.08 : 0.28
+    );
+
+    // Thunderstorm Lightning + Audio Roll
+    this.thunderTimer -= dt * (0.75 + stormIntensity * 0.45);
     if (this.thunderTimer <= 0) {
-      this.thunderTimer = 22 + Math.random() * 14;
-      jafaritoAudio.playThunder(this.playerPos.z > 12 ? 0.9 : 0.42);
+      this.thunderTimer = 14 + Math.random() * 14;
+      this.lightningFlash = outdoor ? 1.0 : 0.55;
+      jafaritoAudio.playThunder(outdoor ? 0.94 : 0.45);
     }
+    this.lightningFlash = Math.max(0, this.lightningFlash - dt * 1.9);
+    this.lightningLight.intensity = this.lightningFlash * (outdoor ? 4.8 : 1.5);
+
     if (this.alertToastTimer > 0) {
       this.alertToastTimer -= dt;
       if (this.alertToastTimer <= 0) this.alertToastAr = null;
@@ -1369,7 +1824,7 @@ export class JafaritoEngine {
       this.pitch = THREE.MathUtils.clamp(this.pitch - pad.lookY * lookSens * dt, -1.25, 1.25);
     }
 
-    // Player Movement
+    // Smooth Player Kinematics
     let inX = this.touchMoveX + pad.moveX;
     let inY = this.touchMoveY - pad.moveY;
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) inX -= 1;
@@ -1396,7 +1851,7 @@ export class JafaritoEngine {
       const len = Math.hypot(inX, inY);
       const nx = inX / Math.max(1, len);
       const ny = inY / Math.max(1, len);
-      const moveSpeed = wantSprint ? 5.25 : this.isCrouching ? 2.05 : 3.35;
+      const moveSpeed = wantSprint ? 5.45 : this.isCrouching ? 2.15 : 3.55;
 
       const sinY = Math.sin(this.yaw);
       const cosY = Math.cos(this.yaw);
@@ -1406,7 +1861,7 @@ export class JafaritoEngine {
       this.footstepTimer -= dt;
       if (this.footstepTimer <= 0) {
         this.footstepTimer = wantSprint ? 0.31 : this.isCrouching ? 0.62 : 0.45;
-        jafaritoAudio.playFootstep(wantSprint);
+        jafaritoAudio.playFootstep(wantSprint, !outdoor && this.playerPos.y >= -0.2);
       }
 
       const targetNoise = wantSprint ? 88 : this.isCrouching ? 10 : 38;
@@ -1415,7 +1870,6 @@ export class JafaritoEngine {
       this.noiseLevel = THREE.MathUtils.damp(this.noiseLevel, 0, 7, dt);
     }
 
-    // Silky-smooth acceleration & deceleration damping
     this.velX = THREE.MathUtils.damp(this.velX, targetVelX, 15, dt);
     this.velZ = THREE.MathUtils.damp(this.velZ, targetVelZ, 15, dt);
 
@@ -1443,28 +1897,23 @@ export class JafaritoEngine {
     const actualSpeed = Math.hypot(this.velX, this.velZ);
     this.strideClock += dt * (actualSpeed > 0.25 ? actualSpeed * 2.3 : 1.4);
 
-    // Escape Victory check outside front yard wrought-iron gate
-    if (this.frontDoorUnlocked && this.playerPos.z > 25.0 && Math.abs(this.playerPos.x) < 4.5) {
-      this.gameEnded = true;
-      if (document.pointerLockElement === this.renderer.domElement) {
-        document.exitPointerLock?.();
-      }
-      jafaritoAudio.stopAmbience();
-      jafaritoAudio.playVictoryDrone();
-      this.callbacks.onVictory(Math.floor(this.elapsedSec));
+    // Check Final Escape Trigger across Huge Iron Storm Gate (z >= 49.5)
+    if (this.finalGateUnlocked && this.playerPos.z >= 49.5 && Math.abs(this.playerPos.x) < 4.5) {
+      this.startInEngineEndingCutscene('escape');
       return;
     }
 
-    // Left-hand Flashlight battery & flicker
+    // Flashlight Battery (Slowed 40% if Storm Lantern is owned)
     if (this.flashlightOn) {
-      this.battery = Math.max(0, this.battery - 1.05 * dt);
+      const drainRate = this.collectedItemIds.has('storm_lantern') ? 0.58 : 0.95;
+      this.battery = Math.max(0, this.battery - drainRate * dt);
       if (this.battery <= 0) {
         this.flashlightOn = false;
         jafaritoAudio.playFlashlightToggle();
         this.showToast('نفدت بطارية الكشاف!');
       }
     }
-    let spotIntensity = this.flashlightOn ? 5.2 : 0;
+    let spotIntensity = this.flashlightOn ? 5.6 : 0;
     if (this.flashlightOn && this.battery < 16) {
       spotIntensity = Math.sin(this.elapsedSec * 29) > 0 ? 3.4 : 0.4;
     }
@@ -1483,7 +1932,6 @@ export class JafaritoEngine {
       dt
     );
 
-    // Camera Placement with smooth crouch/head-bob/look damping
     const targetEyeHeight = this.activeHidingSpot
       ? this.activeHidingSpot.kind === 'closet'
         ? 1.48
@@ -1492,7 +1940,8 @@ export class JafaritoEngine {
       ? 0.98
       : 1.62;
     this.smoothEyeHeight = THREE.MathUtils.damp(this.smoothEyeHeight, targetEyeHeight, 12, dt);
-    const camHeadBob = !this.activeHidingSpot && actualSpeed > 0.35 ? Math.sin(this.strideClock) * 0.028 : 0;
+    const camHeadBob =
+      !this.activeHidingSpot && actualSpeed > 0.35 ? Math.sin(this.strideClock) * 0.028 : 0;
     this.smoothYaw = THREE.MathUtils.damp(this.smoothYaw, this.yaw, 28, dt);
     this.smoothPitch = THREE.MathUtils.damp(this.smoothPitch, this.pitch, 28, dt);
 
@@ -1505,10 +1954,15 @@ export class JafaritoEngine {
     this.camera.rotation.y = this.smoothYaw;
     this.camera.rotation.x = this.smoothPitch;
 
-    // Update Haunted House + Doors + Pickups
-    this.world.updateVisuals(dt, this.elapsedSec, this.breakerFixed, this.shedCrateOpened);
+    this.world.updateVisuals(dt, this.elapsedSec, this.playerPos, {
+      secretShelfOpen: this.secretShelfOpen,
+      safeOpened: this.safeOpened,
+      cabinChestOpened: this.cabinChestOpened,
+      altarSolved: this.altarSolved,
+      stormIntensity,
+      lightningFlash: this.lightningFlash,
+    });
 
-    // Update Monster (Authoritative if solo or co-op host; interpolated if guest)
     if (!this.isOnlineCoop || this.isCoopHost) {
       this.updateMonsterAI(dt);
     } else {
@@ -1518,24 +1972,21 @@ export class JafaritoEngine {
       this.jafarito.update(dt, this.elapsedSec, 3);
     }
 
-    // Heartbeat proximity pulse
     const mDist = this.jafarito.root.position.distanceTo(this.playerPos);
-    if (mDist < 12) {
+    if (mDist < 13) {
       this.heartbeatTimer -= dt;
       if (this.heartbeatTimer <= 0) {
-        const prox = 1 - mDist / 12;
+        const prox = 1 - mDist / 13;
         this.heartbeatTimer = Math.max(0.45, 1.25 - prox * 0.78);
         jafaritoAudio.playHeartbeat(0.25 + prox * 0.75);
       }
     }
 
-    // Interpolate Remote Co-op Survivors
     for (const vis of this.remoteSurvivors.values()) {
       vis.group.position.lerp(vis.targetPos, 1 - Math.exp(-12 * dt));
       vis.group.rotation.y = vis.targetYaw;
     }
 
-    // Network sync (~12Hz)
     if (this.isOnlineCoop) {
       this.netSyncTimer -= dt;
       if (this.netSyncTimer <= 0) {
@@ -1561,7 +2012,6 @@ export class JafaritoEngine {
       }
     }
 
-    // HUD throttled update (~10Hz)
     this.hudSyncTimer -= dt;
     if (this.hudSyncTimer <= 0) {
       this.hudSyncTimer = 0.1;
@@ -1579,9 +2029,7 @@ export class JafaritoEngine {
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('mousemove', this.handleMouseMove);
     this.renderer.domElement.removeEventListener('click', this.handleCanvasClick);
-    if (document.pointerLockElement === this.renderer.domElement) {
-      document.exitPointerLock?.();
-    }
+    this.exitLock();
     jafaritoAudio.stopAmbience();
     this.jafarito.dispose();
     this.world.dispose();

@@ -1,10 +1,14 @@
 import React, { useState } from 'react';
-import { Download, Smartphone, X } from 'lucide-react';
+import { Download, FileArchive, Loader2, Smartphone, X } from 'lucide-react';
+import { getApiUrl } from '../game/network/serverUrl';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
 
 export const PWAInstallButton: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, isNativeApp, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
+  const [downloadingZip, setDownloadingZip] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   if (isInstalled || isNativeApp) {
     return null;
@@ -19,6 +23,56 @@ export const PWAInstallButton: React.FC = () => {
       return;
     }
     setShowGuide(true);
+  };
+
+  const handleDownloadProjectZip = async () => {
+    if (downloadingZip) return;
+    setDownloadingZip(true);
+    setDownloadProgress(0);
+    setDownloadError(null);
+    try {
+      const res = await fetch(getApiUrl('/api/download/project.zip'), {
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const total = Number(res.headers.get('content-length') || 0);
+      let blob: Blob;
+      if (res.body && total > 0) {
+        const reader = res.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let received = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            chunks.push(value);
+            received += value.byteLength;
+            setDownloadProgress(Math.min(100, Math.round((received / total) * 100)));
+          }
+        }
+        blob = new Blob(chunks as BlobPart[], { type: 'application/zip' });
+      } else {
+        blob = await res.blob();
+        setDownloadProgress(100);
+      }
+
+      const objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = 'shaashboon-android-project.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+    } catch {
+      setDownloadError(
+        'تعذر تنزيل الملف من المتصفح، استخدم زر التنزيل المدمج في شريط AI Studio العلوي أو انشر التطبيق أولاً.'
+      );
+    } finally {
+      setDownloadingZip(false);
+    }
   };
 
   return (
@@ -68,17 +122,42 @@ export const PWAInstallButton: React.FC = () => {
                 <p>1. افتح رابط التطبيق المنشور في متصفح Chrome على هاتفك.</p>
                 <p>2. اضغط زر <strong>ثبّت</strong> هنا أو افتح قائمة المتصفح (<strong>⋮</strong>) واختر <strong>تثبيت التطبيق</strong>.</p>
                 <p className="text-xs text-slate-400 pt-1 border-t border-slate-800">
-                  لتصدير ملف <strong>APK</strong> جاهز للتوزيع، استخدم مشروع <strong>android/</strong> أو تشغيل <strong>Build Android APK</strong> في GitHub Actions أو أداة <strong>PWABuilder</strong> على رابط التطبيق المنشور.
+                  لتصدير ملف <strong>APK</strong> جاهز للتوزيع، نزّل ملف المشروع أدناه وافتح مجلد <strong>android/</strong> في Android Studio أو ارفعه إلى GitHub لتشغيل <strong>Build Android APK</strong>.
                 </p>
               </div>
             )}
 
-            <button
-              onClick={() => setShowGuide(false)}
-              className="mt-4 w-full py-2.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-sm cursor-pointer transition-colors"
-            >
-              حسناً
-            </button>
+            {downloadError && (
+              <div className="mt-3 rounded-xl border border-rose-500/40 bg-rose-950/60 px-3 py-2 text-xs font-bold text-rose-200">
+                {downloadError}
+              </div>
+            )}
+
+            <div className="mt-4 flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={downloadingZip}
+                onClick={() => void handleDownloadProjectZip()}
+                className="w-full py-2.5 rounded-2xl bg-sky-600 hover:bg-sky-500 disabled:opacity-70 text-white font-black text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                {downloadingZip ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <FileArchive className="w-4 h-4" />
+                )}
+                <span>
+                  {downloadingZip
+                    ? `جاري تنزيل ملف المشروع... ${downloadProgress ?? 0}%`
+                    : 'تحميل ملف المشروع + الأندرويد (ZIP)'}
+                </span>
+              </button>
+              <button
+                onClick={() => setShowGuide(false)}
+                className="w-full py-2.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-sm cursor-pointer transition-colors"
+              >
+                حسناً
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -1,0 +1,11 @@
+node_modules
+.git
+.aistudio
+android
+dev-dist
+downloads
+release-assets
+*.log
+.env
+.env.local
+.DS_Store

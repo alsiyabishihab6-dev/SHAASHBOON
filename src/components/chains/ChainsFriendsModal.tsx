@@ -49,6 +49,8 @@ interface ChainsFriendsModalProps {
   activeRoomCode: string | null;
   incomingInvite: IncomingChainsInvite | null;
   inviteFeedback: string | null;
+  onLoginWithGoogle?: () => Promise<void>;
+  onGuestLogin?: (guestName: string) => Promise<void>;
   onLoginWithUsername: (username: string, password: string) => Promise<void>;
   onRegisterWithUsername: (username: string, password: string) => Promise<void>;
   onSignOut: () => Promise<void>;
@@ -74,6 +76,8 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
   activeRoomCode,
   incomingInvite,
   inviteFeedback,
+  onLoginWithGoogle,
+  onGuestLogin,
   onLoginWithUsername,
   onRegisterWithUsername,
   onSignOut,
@@ -241,11 +245,13 @@ export const ChainsFriendsModal: React.FC<ChainsFriendsModalProps> = ({
           <UnifiedAuthCard
             authBusy={authBusy}
             authError={authError}
+            onGoogleLogin={onLoginWithGoogle}
+            onGuestLogin={onGuestLogin}
             onLogin={onLoginWithUsername}
             onRegister={onRegisterWithUsername}
             accentColor="emerald"
-            title="تسجيل الدخول لسلاسل شعشبون"
-            subtitle="سجّل دخولك باسم المستخدم وكلمة المرور لإضافة الأصدقاء ودعوتهم مباشرة إلى عالم سلاسل شعشبون."
+            title="تسجيل الدخول بحساب جوجل أو كضيف — سلاسل شعشبون"
+            subtitle="سجّل دخولك بحساب جوجل مرة واحدة لإضافة الأصدقاء ودعوتهم مباشرة إلى عالم سلاسل شعشبون."
           />
         ) : (
           <>

@@ -315,8 +315,11 @@ export class JafaritoMenuScene {
   };
 
   private handlePointerMove = (e: PointerEvent) => {
-    const nx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
-    const ny = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
+    const rect = this.container.getBoundingClientRect();
+    const rw = Math.max(1, rect.width || window.innerWidth);
+    const rh = Math.max(1, rect.height || window.innerHeight);
+    const nx = ((e.clientX - rect.left) / rw) * 2 - 1;
+    const ny = ((e.clientY - rect.top) / rh) * 2 - 1;
     this.lookTarget.set(nx * 0.95, 2.04 - ny * 0.45, 1.55);
   };
 

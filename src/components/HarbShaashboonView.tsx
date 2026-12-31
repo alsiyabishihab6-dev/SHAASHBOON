@@ -1,6 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Backpack,
+  Bomb,
+  Car,
   ChevronLeft,
   ChevronRight,
   Crosshair,
@@ -8,8 +11,10 @@ import {
   Eye,
   Flame,
   Gamepad2,
+  Heart,
   LogOut,
   Music,
+  Package,
   RotateCcw,
   RotateCw,
   Settings as SettingsIcon,
@@ -17,12 +22,17 @@ import {
   Skull,
   Sparkles,
   Swords,
+  Trash2,
   Users,
   X,
   Zap,
 } from 'lucide-react';
 import { CHARACTERS, getCharacterById } from '../game/characters/characterRegistry';
-import { getWsUrl } from '../game/network/serverUrl';
+import {
+  PlayEntryMode,
+  UnifiedPeerPlayer,
+  UnifiedRoomSession,
+} from '../game/network/UnifiedMultiplayerTransport';
 import {
   FpsHudSnapshot,
   FpsMatchResult,
@@ -31,6 +41,7 @@ import {
 } from '../game/fps3d/HarbShaashboonEngine';
 import { FPS_WEAPONS, WEAPON_CATEGORIES, WEAPON_LIST } from '../game/fps3d/weapons3d';
 import {
+  CustomMapDef,
   FpsDanceId,
   FpsGameMode,
   FpsMapId,
@@ -44,13 +55,24 @@ import { CharacterAvatar } from './CharacterAvatar';
 import { PsControllerMapperModal } from './PsControllerMapperModal';
 import { WeaponThumbnail } from './WeaponThumbnail';
 
+const MATCH_DANCES: Array<{ id: Exclude<FpsDanceId, 'none'>; labelAr: string }> = [
+  { id: 'victory_spin', labelAr: 'رقصة النصر' },
+  { id: 'flame_groove', labelAr: 'إيقاع اللهب' },
+  { id: 'moon_hop', labelAr: 'قفزة القمر' },
+  { id: 'hero_salute', labelAr: 'تحية البطل' },
+];
+
 interface HarbShaashboonViewProps {
   selectedCharacterId: string;
   ownedCharacterIds: string[];
   fpsProfile: FpsPlayerProfile;
   mode: FpsGameMode;
   mapId: FpsMapId;
+  customMapData?: CustomMapDef | null;
   roomCode: string;
+  transportMode?: PlayEntryMode;
+  bluetoothRole?: 'host' | 'join';
+  bluetoothEndpointId?: string;
   wmPlayerWeapon: FpsWeaponId;
   customDurationSec?: number;
   customNoBots?: boolean;
@@ -62,6 +84,7 @@ interface HarbShaashboonViewProps {
   onUpdateSettings: (next: GameSettings) => void;
   onDeductRp: (amount: number) => void;
   onSelectCharacter: (charId: string) => void;
+  onUpdateFpsProfile?: (updater: (prev: FpsPlayerProfile) => FpsPlayerProfile) => void;
   onRewardCoins: (coins: number) => void;
   onMatchResult: (res: FpsMatchResult) => void;
   onExitToLobby: () => void;
@@ -108,6 +131,10 @@ const INITIAL_HUD: FpsHudSnapshot = {
   brAltitude: 0,
   brPlaneProgress: 0,
   nearbyPickup: null,
+  nearVehicleKind: null,
+  drivingVehicleKind: null,
+  vehicleSpeedKmh: 0,
+  localTeam: 'blue',
   radar: null,
   realPlayersCount: 1,
   pointerLocked: false,
@@ -117,20 +144,17 @@ const INITIAL_HUD: FpsHudSnapshot = {
   matchEnded: null,
 };
 
-const MATCH_DANCES: Array<{ id: FpsDanceId; labelAr: string }> = [
-  { id: 'victory_spin', labelAr: 'دوران النصر' },
-  { id: 'flame_groove', labelAr: 'رقصة الشعلة' },
-  { id: 'moon_hop', labelAr: 'قفزة القمر' },
-  { id: 'hero_salute', labelAr: 'تحية البطل' },
-];
-
 export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
   selectedCharacterId,
   ownedCharacterIds,
   fpsProfile,
   mode,
   mapId,
+  customMapData,
   roomCode,
+  transportMode = 'online',
+  bluetoothRole,
+  bluetoothEndpointId,
   wmPlayerWeapon,
   customDurationSec,
   customNoBots,
@@ -142,13 +166,16 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
   onUpdateSettings,
   onDeductRp,
   onSelectCharacter,
+  onUpdateFpsProfile,
   onRewardCoins,
   onMatchResult,
   onExitToLobby,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<HarbShaashboonEngine | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
+  const sessionRef = useRef<UnifiedRoomSession<{ mode: FpsGameMode; mapId: FpsMapId }> | null>(
+    null
+  );
 
   const joyRef = useRef<{ active: boolean; pointerId: number; startX: number; startY: number }>({
     active: false,
@@ -165,8 +192,15 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
 
   const [hud, setHud] = useState<FpsHudSnapshot>(INITIAL_HUD);
   const [wsReconnecting, setWsReconnecting] = useState(false);
+  const [roomHudInfo, setRoomHudInfo] = useState<{
+    roomCode: string;
+    count: number;
+    max: number;
+  } | null>(null);
+  const [connError, setConnError] = useState<string | null>(null);
   const [showHeroPicker, setShowHeroPicker] = useState(false);
   const [showDanceMenu, setShowDanceMenu] = useState(false);
+  const [showBackpack, setShowBackpack] = useState(false);
   const [showWeaponDrawer, setShowWeaponDrawer] = useState(false);
   const [showMatchSettings, setShowMatchSettings] = useState(false);
   const [showControllerMapper, setShowControllerMapper] = useState(false);
@@ -189,19 +223,20 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
     const effectiveName = onlineUsername || getCharacterById(selectedCharacterId).nameAr;
 
     let unmounted = false;
-    let reconnectTimer = 0;
-    let attempt = 0;
 
     const engine = new HarbShaashboonEngine({
       mountEl: mount,
       characterId: selectedCharacterId,
       mode,
       mapId,
+      customMapData: customMapData ?? null,
       weaponId: fpsProfile.selectedWeaponId,
       skinHex: fpsProfile.weaponSkinHex,
       scopeType: fpsProfile.scopeType,
       perspective: fpsProfile.perspective,
       danceId: fpsProfile.selectedDance,
+      weaponUpgrades: fpsProfile.weaponUpgrades,
+      cosmetics: fpsProfile.cosmetics,
       wmPlayerWeapon,
       customDurationSec,
       customNoBots,
@@ -217,97 +252,149 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
         setShowMatchSettings((s) => !s);
       },
       onEmitLocalState: (st) => {
-        const sock = wsRef.current;
-        if (sock && sock.readyState === WebSocket.OPEN) {
-          sock.send(JSON.stringify({ type: 'fps_state', payload: st }));
+        const s = sessionRef.current;
+        if (s) {
+          s.updateMyPlayerState({
+            x: st.x,
+            y: st.y,
+            z: st.z,
+            yaw: st.yaw,
+            pitch: st.pitch,
+            characterId: selectedCharacterId,
+            weaponId: st.weaponId,
+            team: preferredTeam ?? 'blue',
+            hp: st.hp,
+            kills: st.kills,
+            score: st.score,
+            alive: st.alive,
+            extra: {
+              skinHex: st.skinHex,
+              isSliding: st.isSliding,
+              isCrouching: st.isCrouching,
+              isReloading: st.isReloading,
+              dance: st.dance,
+            },
+          });
         }
       },
       onHitRemotePlayer: (targetUid, damage, headshot, weaponNameAr) => {
-        const sock = wsRef.current;
-        if (sock && sock.readyState === WebSocket.OPEN) {
-          sock.send(
-            JSON.stringify({
-              type: 'fps_hit',
-              payload: { targetUid, damage, headshot, weaponNameAr },
-            })
-          );
+        const s = sessionRef.current;
+        if (s) {
+          void s.sendEvent('fps_hit', { targetUid, damage, headshot, weaponNameAr });
         }
       },
     });
     engineRef.current = engine;
 
-    const connectWs = () => {
-      if (unmounted) return;
-      const ws = new WebSocket(getWsUrl('/ws/fps-arena'));
-      wsRef.current = ws;
+    let unsubRoom: (() => void) | null = null;
+    let unsubEv: (() => void) | null = null;
+    let unsubDisc: (() => void) | null = null;
 
-      ws.addEventListener('open', () => {
-        attempt = 0;
+    const connectTransport = async () => {
+      if (transportMode === 'solo') {
         setWsReconnecting(false);
-        ws.send(
-          JSON.stringify({
-            type: 'join_fps_room',
-            payload: {
-              roomCode,
-              mode,
-              uid: effectiveUid,
-              username: effectiveName,
-              characterId: selectedCharacterId,
-              weaponId: fpsProfile.selectedWeaponId,
-              skinHex: fpsProfile.weaponSkinHex,
-              preferredTeam: preferredTeam ?? (mode === 'quad_team' ? 'blue' : undefined),
-            },
-          })
-        );
-      });
+        return;
+      }
+      try {
+        setWsReconnecting(true);
+        setConnError(null);
+        const session = await UnifiedRoomSession.connect<{ mode: FpsGameMode; mapId: FpsMapId }>({
+          mode: transportMode,
+          game: 'harb_fps',
+          roomCode,
+          maxPlayers: 20,
+          player: {
+            uid: effectiveUid,
+            username: effectiveName,
+            characterId: selectedCharacterId,
+            weaponId: fpsProfile.selectedWeaponId,
+            team: preferredTeam ?? (mode === 'quad_team' ? 'blue' : undefined),
+            hp: 100,
+            maxHp: 100,
+            alive: true,
+            extra: { skinHex: fpsProfile.weaponSkinHex },
+          },
+          initialMeta: { mode, mapId },
+          bluetoothRole,
+          bluetoothEndpointId,
+        });
 
-      ws.addEventListener('message', (ev) => {
-        try {
-          const msg = JSON.parse(String(ev.data)) as {
-            type?: string;
-            payload?: {
-              players?: RemoteFpsPlayer[];
-              damage?: number;
-              attackerName?: string;
-              weaponNameAr?: string;
-            };
-          };
-          if (msg.type === 'fps_room_state' && msg.payload?.players) {
-            const others = msg.payload.players.filter((p) => p.uid !== effectiveUid);
-            engine.applyRemotePlayers(others);
-          } else if (msg.type === 'fps_incoming_hit' && msg.payload) {
+        if (unmounted) {
+          void session.leave();
+          return;
+        }
+
+        sessionRef.current = session;
+        const localUid = session.myUid;
+        setWsReconnecting(false);
+
+        const syncRoomSnapshot = (room: ReturnType<typeof session.getSnapshot>) => {
+          const allPlayers = Object.values(room.players || {});
+          setRoomHudInfo({
+            roomCode: room.roomCode,
+            count: allPlayers.length,
+            max: room.maxPlayers || 20,
+          });
+          const players: RemoteFpsPlayer[] = allPlayers
+            .filter((p: UnifiedPeerPlayer) => p.uid !== localUid)
+            .map((p: UnifiedPeerPlayer) => ({
+              uid: p.uid,
+              username: p.username,
+              characterId: p.characterId || 'mc_flame_hood',
+              weaponId: (p.weaponId as FpsWeaponId) || 'm416',
+              skinHex: String(p.extra?.skinHex || '#38bdf8'),
+              team: (p.team === 'red' ? 'red' : 'blue') as 'blue' | 'red',
+              x: p.x ?? 0,
+              y: p.y ?? 1.7,
+              z: p.z ?? 0,
+              yaw: p.yaw ?? 0,
+              pitch: p.pitch ?? 0,
+              hp: p.hp ?? 100,
+              alive: p.alive ?? true,
+              isSliding: Boolean(p.extra?.isSliding),
+              isCrouching: Boolean(p.extra?.isCrouching),
+              isReloading: Boolean(p.extra?.isReloading),
+              dance: (p.extra?.dance as FpsDanceId) || 'none',
+              kills: p.kills ?? 0,
+              score: p.score ?? 0,
+            }));
+          engine.applyRemotePlayers(players);
+        };
+
+        syncRoomSnapshot(session.getSnapshot());
+        unsubRoom = session.onRoomState(syncRoomSnapshot);
+
+        unsubEv = session.onEvent((ev) => {
+          if (ev.type === 'fps_hit' && String(ev.payload.targetUid || '') === localUid) {
             engine.applyIncomingHit(
-              msg.payload.damage ?? 20,
-              msg.payload.attackerName ?? 'لاعب أونلاين',
-              msg.payload.weaponNameAr ?? 'سلاح'
+              Number(ev.payload.damage || 20),
+              ev.senderName || 'لاعب أونلاين',
+              String(ev.payload.weaponNameAr || 'سلاح')
             );
           }
-        } catch {
-          // ignore malformed packets
-        }
-      });
+        });
 
-      ws.addEventListener('close', () => {
-        if (unmounted) return;
-        setWsReconnecting(true);
-        const delay = Math.min(8000, 1000 * Math.pow(2, attempt++));
-        reconnectTimer = window.setTimeout(connectWs, delay);
-      });
+        unsubDisc = session.onDisconnectNotice((reason) => {
+          setWsReconnecting(true);
+          if (reason) setConnError(reason);
+        });
+      } catch (err) {
+        setWsReconnecting(false);
+        setConnError(err instanceof Error ? err.message : 'تعذر الاتصال بالغرفة الأونلاين.');
+      }
     };
 
-    connectWs();
+    void connectTransport();
 
     return () => {
       unmounted = true;
-      window.clearTimeout(reconnectTimer);
-      const sock = wsRef.current;
-      if (sock) {
-        if (sock.readyState === WebSocket.OPEN) {
-          sock.send(JSON.stringify({ type: 'leave_fps_room', payload: {} }));
-        }
-        sock.close();
+      unsubRoom?.();
+      unsubEv?.();
+      unsubDisc?.();
+      if (sessionRef.current) {
+        void sessionRef.current.leave();
+        sessionRef.current = null;
       }
-      wsRef.current = null;
       engine.dispose();
       engineRef.current = null;
     };
@@ -318,8 +405,30 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
   }, [selectedCharacterId]);
 
   useEffect(() => {
+    engineRef.current?.setScopeType(fpsProfile.scopeType);
+  }, [fpsProfile.scopeType]);
+
+  useEffect(() => {
     engineRef.current?.updateSettings(settings);
   }, [settings]);
+
+  useEffect(() => {
+    engineRef.current?.setCosmetics(fpsProfile.cosmetics);
+  }, [fpsProfile.cosmetics]);
+
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement) return;
+      if (ev.code === 'KeyH') {
+        if (typeof document !== 'undefined' && document.pointerLockElement) {
+          document.exitPointerLock?.();
+        }
+        setShowBackpack((s) => !s);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const activeHero = getCharacterById(selectedCharacterId);
   const ownedHeroes = CHARACTERS.filter((c) => ownedCharacterIds.includes(c.id));
@@ -386,6 +495,14 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
   };
 
   const onLookDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button,input,select,textarea,[data-no-look]')) return;
+    if (lookRef.current.active && lookRef.current.pointerId !== e.pointerId) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore pointer capture errors on unsupported browsers
+    }
     lookRef.current = {
       active: true,
       pointerId: e.pointerId,
@@ -400,6 +517,8 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
     const rawDy = e.clientY - lookRef.current.lastY;
     lookRef.current.lastX = e.clientX;
     lookRef.current.lastY = e.clientY;
+    // Reject multi-touch handoff / sudden pointer-jump spikes that jerk camera left
+    if (Math.abs(rawDx) > 110 || Math.abs(rawDy) > 110) return;
     const portrait = typeof window !== 'undefined' && window.innerHeight > window.innerWidth;
     const dx = portrait ? rawDy : rawDx;
     const dy = portrait ? -rawDx : rawDy;
@@ -409,6 +528,14 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
   const onLookUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (lookRef.current.pointerId === e.pointerId) {
       lookRef.current.active = false;
+      lookRef.current.pointerId = -1;
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore release errors
+      }
     }
   };
 
@@ -601,14 +728,39 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setShowDanceMenu((s) => !s)}
-              className={`px-2 py-1.5 rounded-lg text-xs font-black flex items-center gap-1 cursor-pointer ${
+              onClick={() => {
+                if (typeof document !== 'undefined' && document.pointerLockElement) {
+                  document.exitPointerLock?.();
+                }
+                setShowDanceMenu((s) => !s);
+              }}
+              title="الرقصات الكلاسيكية"
+              className={`px-2 py-1.5 rounded-lg text-xs font-black flex items-center gap-1 cursor-pointer whitespace-nowrap ${
                 hud.activeDance !== 'none'
                   ? 'bg-fuchsia-500 text-white'
                   : 'bg-zinc-800 text-zinc-200'
               }`}
             >
               <Music className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => {
+                if (typeof document !== 'undefined' && document.pointerLockElement) {
+                  document.exitPointerLock?.();
+                }
+                setShowBackpack((s) => !s);
+              }}
+              title="الحقيبة [H]"
+              className={`px-2 py-1.5 rounded-lg text-xs font-black flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                showBackpack
+                  ? 'bg-amber-400 text-zinc-950'
+                  : 'bg-zinc-800 text-amber-300'
+              }`}
+            >
+              <Backpack className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">الحقيبة</span>
             </button>
           </div>
 
@@ -648,9 +800,24 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
             </div>
           )}
 
+          {roomHudInfo && transportMode !== 'solo' && (
+            <div className="bg-zinc-950/90 border border-emerald-500/50 rounded-lg px-2.5 py-0.5 text-[10px] font-black text-emerald-300 flex items-center gap-1.5 w-fit tabular-nums">
+              <Users className="w-3 h-3" />
+              <span>
+                غرفة {roomHudInfo.roomCode} · {roomHudInfo.count}/{roomHudInfo.max}
+              </span>
+            </div>
+          )}
+
           {wsReconnecting && (
             <div className="bg-amber-500/20 border border-amber-400/60 rounded-lg px-2 py-0.5 text-[10px] font-black text-amber-200 w-fit">
-              جاري إعادة الاتصال...
+              جاري الاتصال بالغرفة...
+            </div>
+          )}
+
+          {connError && (
+            <div className="bg-rose-950/92 border border-rose-500 rounded-lg px-2.5 py-1 text-[10px] font-black text-rose-200 max-w-xs">
+              {connError}
             </div>
           )}
         </div>
@@ -731,10 +898,22 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
               <span className="text-emerald-300">{hud.kills} / 20</span>
             </div>
           )}
+          {hud.mode === 'survival' && (
+            <div className="text-xs font-black flex items-center gap-2.5 tabular-nums">
+              <span className="text-amber-300">الموجة {hud.survivalWave ?? 1}</span>
+              <span className="text-zinc-400">·</span>
+              <span className="text-emerald-300">قتلى: {hud.kills}</span>
+            </div>
+          )}
           {hud.mode === 'range' && (
             <div className="text-xs font-black text-amber-300 tabular-nums">
               التدريب · {hud.score} نقطة
             </div>
+          )}
+          {(hud.killstreak ?? 0) >= 3 && (
+            <span className="text-[10px] font-black text-rose-300 tabular-nums">
+              سلسلة {hud.killstreak}x
+            </span>
           )}
           {hud.matchRemainingSec !== undefined && hud.matchRemainingSec > 0 && (
             <span className="bg-amber-400/20 border border-amber-400/50 text-amber-200 px-2 py-0.5 rounded-full text-[10px] font-black tabular-nums">
@@ -762,9 +941,9 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
         </div>
       </div>
 
-      {/* Dance Emote Strip mid-match */}
-      {showDanceMenu && (
-        <div className="pointer-events-auto fixed top-16 left-4 z-40 bg-zinc-950/95 border border-fuchsia-400/60 rounded-2xl p-2 flex flex-wrap gap-1.5 shadow-2xl">
+      {/* Classic 4-Dance Quick Strip */}
+      {showDanceMenu && !hud.matchEnded && (
+        <div className="pointer-events-auto fixed bottom-20 left-1/2 -translate-x-1/2 z-40 bg-zinc-950/92 border border-fuchsia-400/50 rounded-2xl p-2 flex items-center gap-1.5 shadow-2xl">
           {MATCH_DANCES.map((d) => (
             <button
               key={d.id}
@@ -773,11 +952,25 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
                 engineRef.current?.triggerDance(d.id);
                 setShowDanceMenu(false);
               }}
-              className="px-3 py-1.5 rounded-xl bg-fuchsia-600/30 hover:bg-fuchsia-500 text-white text-xs font-black cursor-pointer"
+              className={`px-3 py-2 rounded-xl text-[11px] font-black cursor-pointer whitespace-nowrap border ${
+                hud.activeDance === d.id
+                  ? 'bg-fuchsia-500 text-white border-amber-300'
+                  : 'bg-zinc-900 text-zinc-200 border-zinc-700 hover:border-fuchsia-400'
+              }`}
             >
               {d.labelAr}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => {
+              engineRef.current?.stopDance(false);
+              setShowDanceMenu(false);
+            }}
+            className="px-2.5 py-2 rounded-xl bg-rose-600/85 hover:bg-rose-500 text-white text-[11px] font-black cursor-pointer"
+          >
+            إيقاف
+          </button>
         </div>
       )}
 
@@ -794,6 +987,23 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
             <div className="absolute right-[18%] top-[18%] w-4 h-4 bg-sky-400/40 border border-sky-300/50" />
             <div className="absolute left-[18%] bottom-[18%] w-4 h-4 bg-rose-400/40 border border-rose-300/50" />
             <div className="absolute right-[18%] bottom-[18%] w-4 h-4 bg-amber-400/40 border border-amber-300/50" />
+
+            {/* Plane Flight Path Line */}
+            <svg
+              className="pointer-events-none absolute inset-0 w-full h-full"
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+            >
+              <line
+                x1="8"
+                y1="14"
+                x2="92"
+                y2="86"
+                stroke="rgba(125,211,252,0.55)"
+                strokeWidth="1.6"
+                strokeDasharray="4 3"
+              />
+            </svg>
 
             {/* Shrinking Safe Zone Ring */}
             <div
@@ -829,8 +1039,14 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
               }}
             />
           </div>
-          <div className="text-[9px] font-black text-center text-zinc-300 mt-1 tabular-nums">
-            خريطة الجزيرة · زون {hud.brZoneRadius}m
+          <div className="text-[9px] font-black text-center text-zinc-300 mt-1 tabular-nums flex items-center justify-center gap-1.5">
+            <span>زون {hud.brZoneRadius}m</span>
+            {hud.stormTimerSec !== undefined && (
+              <>
+                <span className="text-zinc-600">·</span>
+                <span className="text-rose-300">{hud.stormTimerSec}s</span>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -890,9 +1106,98 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
         </div>
       )}
 
-      {/* Bottom Weapon Bar (Range gives quick cycle + BR Ground Weapon Pickup Prompt!) */}
+      {/* Bottom Weapon Bar & Vehicle Controls */}
       <div className="pointer-events-auto fixed bottom-2 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-1.5 w-[290px] sm:w-[390px]">
-        {hud.nearbyPickup && hud.brDropPhase === 'ground' && (
+
+        {hud.drivingVehicleKind && (
+          <div className="w-full bg-zinc-950/95 border-2 border-sky-400 rounded-2xl px-3.5 py-2 flex items-center justify-between gap-2 shadow-2xl">
+            <div className="flex items-center gap-2 text-xs font-black text-sky-300">
+              <Car className="w-4 h-4 text-sky-400 shrink-0" />
+              <span>
+                {hud.drivingVehicleKind === 'car' ? 'سيارة تكتيكية' : 'دراجة نارية'}
+              </span>
+              <span className="px-2 py-0.5 rounded-lg bg-sky-500/20 border border-sky-400/40 text-white tabular-nums">
+                {hud.vehicleSpeedKmh} كم/س
+              </span>
+            </div>
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                engineRef.current?.toggleVehicleMount();
+              }}
+              onClick={() => engineRef.current?.toggleVehicleMount()}
+              className="px-3 py-1 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-black cursor-pointer"
+            >
+              نزول [G]
+            </button>
+          </div>
+        )}
+
+        {!hud.drivingVehicleKind && hud.nearVehicleKind && hud.brDropPhase === 'ground' && (
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              engineRef.current?.toggleVehicleMount();
+            }}
+            onClick={() => engineRef.current?.toggleVehicleMount()}
+            className="w-full bg-zinc-950/95 border-2 border-sky-400 hover:border-emerald-400 rounded-2xl px-3.5 py-2 flex items-center justify-between gap-2 shadow-2xl active:scale-95 cursor-pointer"
+          >
+            <div className="flex items-center gap-2 text-xs font-black text-sky-300">
+              <Car className="w-4 h-4 text-sky-400 shrink-0" />
+              <span>
+                {hud.nearVehicleKind === 'car'
+                  ? 'سيارة جاهزة للقيادة'
+                  : 'دراجة نارية جاهزة للقيادة'}
+              </span>
+            </div>
+            <span className="bg-sky-400 text-zinc-950 px-2.5 py-1 rounded-xl text-[11px] font-black shrink-0">
+              ركوب [G / F]
+            </span>
+          </button>
+        )}
+
+        {hud.nearbyCrate && hud.brDropPhase === 'ground' && (
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              engineRef.current?.openNearbyLootCrate();
+            }}
+            onClick={() => engineRef.current?.openNearbyLootCrate()}
+            className={`w-full bg-zinc-950/95 border-2 rounded-2xl px-3 py-2 flex items-center justify-between gap-2 shadow-2xl active:scale-95 cursor-pointer ${
+              hud.nearbyCrate.rarity === 'supply_drop'
+                ? 'border-rose-400 hover:border-amber-300'
+                : hud.nearbyCrate.rarity === 'legendary'
+                ? 'border-amber-400 hover:border-white'
+                : hud.nearbyCrate.rarity === 'epic'
+                ? 'border-purple-400 hover:border-amber-300'
+                : hud.nearbyCrate.rarity === 'rare'
+                ? 'border-sky-400 hover:border-emerald-300'
+                : 'border-zinc-400 hover:border-amber-300'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-10 h-8 rounded-lg bg-zinc-900 flex items-center justify-center shrink-0">
+                <Package className="w-5 h-5 text-amber-300" />
+              </div>
+              <div className="text-right min-w-0">
+                <div className="text-xs font-black text-white truncate">
+                  صندوق {hud.nearbyCrate.rarityAr}
+                </div>
+                <div className="text-[10px] text-amber-300 font-bold truncate">
+                  {hud.nearbyCrate.contents.filter(Boolean).join(' · ')}
+                </div>
+              </div>
+            </div>
+            <span className="bg-amber-400 text-zinc-950 px-2.5 py-1 rounded-xl text-[11px] font-black shrink-0">
+              فتح [F]
+            </span>
+          </button>
+        )}
+
+        {hud.nearbyPickup && !hud.nearbyCrate && hud.brDropPhase === 'ground' && (
           <button
             type="button"
             onPointerDown={(e) => {
@@ -1027,14 +1332,22 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
             <button
               type="button"
               onPointerDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
                 e.currentTarget.setPointerCapture(e.pointerId);
                 engineRef.current?.setTouchFire(true);
               }}
               onPointerUp={(e) => {
-                e.currentTarget.releasePointerCapture(e.pointerId);
+                e.stopPropagation();
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                }
                 engineRef.current?.setTouchFire(false);
               }}
-              onPointerCancel={() => engineRef.current?.setTouchFire(false)}
+              onPointerCancel={(e) => {
+                e.stopPropagation();
+                engineRef.current?.setTouchFire(false);
+              }}
               className="w-14 h-14 rounded-full bg-zinc-900/80 border-2 border-white/60 active:scale-90 flex items-center justify-center shadow-xl cursor-pointer"
             >
               <Flame className="w-6 h-6 text-amber-300" />
@@ -1068,7 +1381,8 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
               <button
                 type="button"
                 onPointerDown={(e) => {
-                  e.currentTarget.setPointerCapture(e.pointerId);
+                  e.preventDefault();
+                  e.stopPropagation();
                   engineRef.current?.switchWeaponSlot();
                 }}
                 className="w-11 h-11 rounded-full bg-zinc-900/80 border border-white/50 text-amber-300 text-[10px] font-black flex items-center justify-center active:scale-90 cursor-pointer"
@@ -1078,7 +1392,8 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
               <button
                 type="button"
                 onPointerDown={(e) => {
-                  e.currentTarget.setPointerCapture(e.pointerId);
+                  e.preventDefault();
+                  e.stopPropagation();
                   engineRef.current?.triggerInteractOrReload();
                 }}
                 className="w-12 h-12 rounded-full bg-zinc-900/80 border border-white/50 text-white flex items-center justify-center active:scale-90 cursor-pointer"
@@ -1088,7 +1403,8 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
               <button
                 type="button"
                 onPointerDown={(e) => {
-                  e.currentTarget.setPointerCapture(e.pointerId);
+                  e.preventDefault();
+                  e.stopPropagation();
                   engineRef.current?.triggerCrouchOrSlide(false);
                 }}
                 className={`w-14 h-14 rounded-full border-2 flex items-center justify-center text-[10px] font-black active:scale-90 cursor-pointer ${
@@ -1106,7 +1422,8 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
                 <button
                   type="button"
                   onPointerDown={(e) => {
-                    e.currentTarget.setPointerCapture(e.pointerId);
+                    e.preventDefault();
+                    e.stopPropagation();
                     engineRef.current?.triggerSecondaryPower();
                   }}
                   className={`w-12 h-12 rounded-full border-2 flex flex-col items-center justify-center shadow-lg active:scale-90 cursor-pointer ${
@@ -1121,7 +1438,8 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
                 <button
                   type="button"
                   onPointerDown={(e) => {
-                    e.currentTarget.setPointerCapture(e.pointerId);
+                    e.preventDefault();
+                    e.stopPropagation();
                     engineRef.current?.triggerEvoPower();
                   }}
                   className={`w-13 h-13 rounded-full border-2 flex flex-col items-center justify-center shadow-lg active:scale-90 cursor-pointer ${
@@ -1139,7 +1457,8 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
                 <button
                   type="button"
                   onPointerDown={(e) => {
-                    e.currentTarget.setPointerCapture(e.pointerId);
+                    e.preventDefault();
+                    e.stopPropagation();
                     engineRef.current?.toggleAds();
                   }}
                   className={`w-14 h-14 rounded-full border-2 flex items-center justify-center active:scale-90 cursor-pointer ${
@@ -1151,14 +1470,22 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
                 <button
                   type="button"
                   onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
                     e.currentTarget.setPointerCapture(e.pointerId);
                     engineRef.current?.setTouchFire(true);
                   }}
                   onPointerUp={(e) => {
-                    e.currentTarget.releasePointerCapture(e.pointerId);
+                    e.stopPropagation();
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
                     engineRef.current?.setTouchFire(false);
                   }}
-                  onPointerCancel={() => engineRef.current?.setTouchFire(false)}
+                  onPointerCancel={(e) => {
+                    e.stopPropagation();
+                    engineRef.current?.setTouchFire(false);
+                  }}
                   className="w-16 h-16 rounded-full bg-rose-600/90 border-2 border-amber-300 text-white flex flex-col items-center justify-center shadow-2xl active:scale-90 cursor-pointer"
                 >
                   <Flame className="w-7 h-7" />
@@ -1169,7 +1496,8 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
               <button
                 type="button"
                 onPointerDown={(e) => {
-                  e.currentTarget.setPointerCapture(e.pointerId);
+                  e.preventDefault();
+                  e.stopPropagation();
                   engineRef.current?.triggerJump();
                 }}
                 className="w-14 h-14 rounded-full bg-zinc-900/80 border-2 border-white/60 text-white text-[10px] font-black flex items-center justify-center active:scale-90 cursor-pointer"
@@ -1179,6 +1507,179 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
             </div>
           </div>
         </>
+      )}
+
+      {/* Real Backpack Inventory Drawer [H] */}
+      {showBackpack && !hud.matchEnded && (
+        <div
+          data-no-look="true"
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div className="bg-zinc-950 border-2 border-amber-400/70 rounded-3xl w-full max-w-md overflow-hidden shadow-2xl">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-800">
+              <div className="flex items-center gap-2 text-amber-300 font-black text-sm">
+                <Backpack className="w-5 h-5" />
+                <span>حقيبة القتال [H]</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBackpack(false)}
+                className="p-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3">
+              {/* Consumables */}
+              <div className="grid grid-cols-2 gap-2.5 text-xs">
+                <div className="bg-zinc-900 border border-emerald-500/40 rounded-2xl p-2.5 space-y-2">
+                  <div className="flex items-center justify-between font-black">
+                    <span className="text-emerald-300 flex items-center gap-1">
+                      <Heart className="w-3.5 h-3.5" /> إسعافات
+                    </span>
+                    <span className="text-white tabular-nums">{hud.backpack?.medkits ?? 0}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={(hud.backpack?.medkits ?? 0) <= 0 || hud.hp >= hud.maxHp}
+                      onClick={() => engineRef.current?.useBackpackMedkit()}
+                      className="flex-1 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-zinc-950 font-black text-[11px] cursor-pointer"
+                    >
+                      استخدام (+45)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={(hud.backpack?.medkits ?? 0) <= 0}
+                      onClick={() => engineRef.current?.dropBackpackItem('medkit')}
+                      className="p-1.5 rounded-xl bg-zinc-800 hover:bg-rose-600/80 disabled:opacity-40 text-zinc-300 hover:text-white cursor-pointer"
+                      title="إسقاط"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="bg-zinc-900 border border-sky-500/40 rounded-2xl p-2.5 space-y-2">
+                  <div className="flex items-center justify-between font-black">
+                    <span className="text-sky-300 flex items-center gap-1">
+                      <Shield className="w-3.5 h-3.5" /> صفائح درع
+                    </span>
+                    <span className="text-white tabular-nums">{hud.backpack?.armorPlates ?? 0}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={(hud.backpack?.armorPlates ?? 0) <= 0 || hud.armor >= 100}
+                      onClick={() => engineRef.current?.useBackpackArmor()}
+                      className="flex-1 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-zinc-950 font-black text-[11px] cursor-pointer"
+                    >
+                      تركيب (+50)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={(hud.backpack?.armorPlates ?? 0) <= 0}
+                      onClick={() => engineRef.current?.dropBackpackItem('armor')}
+                      className="p-1.5 rounded-xl bg-zinc-800 hover:bg-rose-600/80 disabled:opacity-40 text-zinc-300 hover:text-white cursor-pointer"
+                      title="إسقاط"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="bg-zinc-900 border border-amber-500/40 rounded-2xl p-2.5 space-y-2">
+                  <div className="flex items-center justify-between font-black">
+                    <span className="text-amber-300 flex items-center gap-1">
+                      <Package className="w-3.5 h-3.5" /> ذخيرة احتياط
+                    </span>
+                    <span className="text-white tabular-nums">{hud.backpack?.ammoPacks ?? 0}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={(hud.backpack?.ammoPacks ?? 0) <= 0 || hud.weaponId === 'knife'}
+                      onClick={() => engineRef.current?.useBackpackAmmo()}
+                      className="flex-1 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-zinc-950 font-black text-[11px] cursor-pointer"
+                    >
+                      تعبئة احتياط
+                    </button>
+                    <button
+                      type="button"
+                      disabled={(hud.backpack?.ammoPacks ?? 0) <= 0}
+                      onClick={() => engineRef.current?.dropBackpackItem('ammo')}
+                      className="p-1.5 rounded-xl bg-zinc-800 hover:bg-rose-600/80 disabled:opacity-40 text-zinc-300 hover:text-white cursor-pointer"
+                      title="إسقاط"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="bg-zinc-900 border border-rose-500/40 rounded-2xl p-2.5 space-y-2">
+                  <div className="flex items-center justify-between font-black">
+                    <span className="text-rose-300 flex items-center gap-1">
+                      <Bomb className="w-3.5 h-3.5" /> قنابل
+                    </span>
+                    <span className="text-white tabular-nums">{hud.backpack?.grenades ?? 0}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={(hud.backpack?.grenades ?? 0) <= 0}
+                      onClick={() => {
+                        engineRef.current?.triggerEvoPower();
+                        engineRef.current?.dropBackpackItem('grenade');
+                        setShowBackpack(false);
+                      }}
+                      className="flex-1 py-1.5 rounded-xl bg-rose-500 hover:bg-rose-400 disabled:opacity-40 text-white font-black text-[11px] cursor-pointer"
+                    >
+                      إلقاء
+                    </button>
+                    <button
+                      type="button"
+                      disabled={(hud.backpack?.grenades ?? 0) <= 0}
+                      onClick={() => engineRef.current?.dropBackpackItem('grenade')}
+                      className="p-1.5 rounded-xl bg-zinc-800 hover:bg-rose-600/80 disabled:opacity-40 text-zinc-300 hover:text-white cursor-pointer"
+                      title="إسقاط"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Equipped Weapon Slots */}
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-black text-zinc-400">الأسلحة المجهزة</div>
+                <div className="grid grid-cols-3 gap-2">
+                  {hud.loadoutSlots.map((slotW, idx) => (
+                    <button
+                      key={`bp_${slotW}_${idx}`}
+                      type="button"
+                      onClick={() => {
+                        engineRef.current?.switchWeaponSlot(idx);
+                        setShowBackpack(false);
+                      }}
+                      className={`p-2 rounded-xl border text-center cursor-pointer ${
+                        idx === hud.activeSlotIndex
+                          ? 'bg-amber-400/20 border-amber-400 text-amber-200'
+                          : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-amber-400/60'
+                      }`}
+                    >
+                      <WeaponThumbnail weaponId={slotW} className="w-full h-9 mb-1" />
+                      <div className="text-[10px] font-black truncate">
+                        {FPS_WEAPONS[slotW]?.nameAr ?? slotW}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Hero Switcher Modal */}
@@ -1294,42 +1795,60 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
         </div>
       )}
 
-      {/* Match Victory / End Summary Overlay */}
+      {/* Professional Post-Match Results Overlay */}
       {hud.matchEnded && (
-        <div className="fixed inset-0 z-50 bg-black/88 flex items-center justify-center p-4">
-          <div className="bg-zinc-950 border-2 border-amber-400 rounded-3xl p-6 w-full max-w-md text-center space-y-4 shadow-2xl">
-            {hud.matchEnded.won ? (
-              <Crown className="w-14 h-14 text-amber-400 mx-auto" />
-            ) : (
-              <Skull className="w-14 h-14 text-rose-400 mx-auto" />
-            )}
-            <h2 className="text-2xl font-black text-white">{hud.matchEnded.summaryAr}</h2>
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-zinc-950/95 border border-amber-400/60 rounded-3xl p-6 w-full max-w-lg text-center space-y-4 shadow-2xl">
+            <div className="flex flex-col items-center gap-1.5">
+              {hud.matchEnded.won ? (
+                <Crown className="w-12 h-12 text-amber-400" />
+              ) : (
+                <Skull className="w-12 h-12 text-rose-400" />
+              )}
+              <div className="text-[11px] font-black text-amber-300">
+                {hud.matchEnded.won ? 'انتصار حاسم!' : 'نهاية المواجهة'}
+                {' · '}المركز #{hud.matchEnded.placement}
+              </div>
+              <h2 className="text-xl sm:text-2xl font-black text-white">{hud.matchEnded.summaryAr}</h2>
+            </div>
 
             {hud.matchEnded.praise && (
               <div className="grid grid-cols-3 gap-1.5 text-[11px] font-black">
-                <div className="bg-amber-500/15 border border-amber-400/50 rounded-xl px-2 py-1.5 text-amber-300">
+                <div className="bg-amber-500/15 border border-amber-400/40 rounded-xl px-2 py-1.5 text-amber-300">
                   {hud.matchEnded.praise.skillTagAr}
                 </div>
-                <div className="bg-emerald-500/15 border border-emerald-400/50 rounded-xl px-2 py-1.5 text-emerald-300">
+                <div className="bg-emerald-500/15 border border-emerald-400/40 rounded-xl px-2 py-1.5 text-emerald-300">
                   {hud.matchEnded.praise.powerTagAr}
                 </div>
-                <div className="bg-sky-500/15 border border-sky-400/50 rounded-xl px-2 py-1.5 text-sky-300">
+                <div className="bg-sky-500/15 border border-sky-400/40 rounded-xl px-2 py-1.5 text-sky-300">
                   {hud.matchEnded.praise.luckTagAr}
                 </div>
               </div>
             )}
 
-            <div className="grid grid-cols-3 gap-2 bg-zinc-900 border border-zinc-800 rounded-2xl p-3 text-xs font-black">
+            <div className="grid grid-cols-3 gap-2 bg-zinc-900/90 border border-white/10 rounded-2xl p-3 text-xs font-black">
               <div>
-                <div className="text-zinc-400">القتلى</div>
+                <div className="text-[10px] text-zinc-400">القتلى / K</div>
                 <div className="text-lg text-white tabular-nums">{hud.matchEnded.kills}</div>
               </div>
               <div>
-                <div className="text-zinc-400">الخبرة XP</div>
+                <div className="text-[10px] text-zinc-400">إصابات الرأس</div>
+                <div className="text-lg text-rose-300 tabular-nums">{hud.matchEnded.headshots ?? 0}</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-zinc-400">إجمالي الضرر</div>
+                <div className="text-lg text-sky-300 tabular-nums">{hud.matchEnded.damageDealt ?? 0}</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-zinc-400">أطول سلسلة</div>
+                <div className="text-lg text-amber-300 tabular-nums">{hud.matchEnded.bestKillstreak ?? 0}x</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-zinc-400">الخبرة XP</div>
                 <div className="text-lg text-emerald-400 tabular-nums">+{hud.matchEnded.xpEarned}</div>
               </div>
               <div>
-                <div className="text-zinc-400">الرتبة RP</div>
+                <div className="text-[10px] text-zinc-400">التصنيف RP</div>
                 <div
                   className={`text-lg tabular-nums ${
                     hud.matchEnded.rpDelta >= 0 ? 'text-amber-300' : 'text-rose-400'
@@ -1340,8 +1859,19 @@ export const HarbShaashboonView: React.FC<HarbShaashboonViewProps> = ({
               </div>
             </div>
 
-            <div className="text-sm font-black text-amber-300">
-              مكافأة العملات: +{hud.matchEnded.coinsEarned} عملة
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-black/40 border border-white/10 rounded-xl px-3.5 py-2 text-xs font-black">
+              <span className="text-amber-300 tabular-nums">
+                مكافأة العملات: +{hud.matchEnded.coinsEarned} عملة
+              </span>
+              {hud.matchEnded.survivalWave ? (
+                <span className="text-emerald-300 tabular-nums">
+                  موجة البقاء: {hud.matchEnded.survivalWave}
+                </span>
+              ) : hud.matchEnded.weaponUsed ? (
+                <span className="text-zinc-300 truncate max-w-[170px]">
+                  {FPS_WEAPONS[hud.matchEnded.weaponUsed]?.nameAr ?? hud.matchEnded.weaponUsed}
+                </span>
+              ) : null}
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">

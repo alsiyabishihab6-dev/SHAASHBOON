@@ -1,0 +1,40 @@
+{
+  "rules": {
+    "multiplayerRooms": {
+      "$game": {
+        ".read": "auth != null",
+        "$roomCode": {
+          ".read": "auth != null",
+          ".write": "auth != null",
+          "players": {
+            "$uid": {
+              ".write": "auth != null && (auth.uid === $uid || data.parent().parent().child('hostUid').val() === auth.uid || !data.parent().parent().exists())"
+            }
+          }
+        }
+      }
+    },
+    "multiplayerEvents": {
+      "$game": {
+        "$roomCode": {
+          ".read": "auth != null",
+          ".write": "auth != null"
+        }
+      }
+    },
+    "roomInvites": {
+      "$toUid": {
+        ".read": "auth != null && auth.uid === $toUid",
+        "$inviteId": {
+          ".write": "auth != null"
+        }
+      }
+    },
+    "onlinePresence": {
+      ".read": "auth != null",
+      "$uid": {
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    }
+  }
+}

@@ -845,13 +845,15 @@ export function ensureSharedGameTextures(scene: Phaser.Scene): void {
   });
 }
 
-export type MonsterFamily = 'wild' | 'snow' | 'desert' | 'dark' | 'volcanic';
+export type MonsterFamily = 'wild' | 'snow' | 'desert' | 'dark' | 'volcanic' | 'ocean' | 'sky';
 
 export function getMonsterFamily(biome: WorldBiome): MonsterFamily {
   if (biome === 'snow') return 'snow';
   if (biome === 'desert') return 'desert';
   if (biome === 'caves' || biome === 'castles') return 'dark';
   if (biome === 'volcanic' || biome === 'fantasy') return 'volcanic';
+  if (biome === 'ocean_abyss') return 'ocean';
+  if (biome === 'sky_paradise') return 'sky';
   return 'wild';
 }
 
@@ -927,9 +929,9 @@ export function ensureBiomeTextures(scene: Phaser.Scene, biome: WorldBiome): voi
       ctx.strokeStyle = '#fde047';
       ctx.lineWidth = 1.4;
       ctx.stroke();
-    } else if (biome === 'caves' || biome === 'fantasy') {
-      // Glowing crystal shards embedded in rock / cosmos
-      ctx.fillStyle = biome === 'fantasy' ? '#e879f9' : '#38bdf8';
+    } else if (biome === 'caves' || biome === 'fantasy' || biome === 'ocean_abyss') {
+      // Glowing crystal / coral shards embedded in rock / abyss / cosmos
+      ctx.fillStyle = biome === 'fantasy' ? '#e879f9' : biome === 'ocean_abyss' ? '#22d3ee' : '#38bdf8';
       for (const [cx, cy] of [
         [28, 34],
         [92, 58],
@@ -1044,6 +1046,22 @@ export function ensureBiomeTextures(scene: Phaser.Scene, biome: WorldBiome): voi
       eye: '#fef08a',
       boss1: '#f97316',
       boss2: '#450a0a',
+    },
+    ocean: {
+      body1: '#22d3ee',
+      body2: '#0e7490',
+      horn: '#fde047',
+      eye: '#ecfeff',
+      boss1: '#06b6d4',
+      boss2: '#082f49',
+    },
+    sky: {
+      body1: '#fef08a',
+      body2: '#0284c7',
+      horn: '#f59e0b',
+      eye: '#ffffff',
+      boss1: '#fbbf24',
+      boss2: '#0369a1',
     },
   };
   const pal = palette[fam];

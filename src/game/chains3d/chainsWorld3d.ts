@@ -3,6 +3,7 @@ import {
   CHAINS_BIOMES,
   ChainsCheckpointDef,
   ChainsPlatformMaterial,
+  ChainsRelicDef,
   ChainsSwingingObstacleDef,
   ChainsWorldLayout,
 } from './chainsWorldData';
@@ -12,6 +13,7 @@ import {
   DestructibleRuntimeState,
   ObstacleRuntimeState,
   PlatformRuntimeState,
+  SwingAnchorRuntimeState,
 } from './chainsPhysics';
 
 function createTileTexture(
@@ -184,6 +186,14 @@ interface DebrisChunk {
   color: THREE.Color;
 }
 
+export interface RelicVisualNode {
+  def: ChainsRelicDef;
+  group: THREE.Group;
+  coreMesh: THREE.Mesh;
+  ringMesh: THREE.Mesh;
+  collected: boolean;
+}
+
 export interface ChainsWorldSceneBuild {
   root: THREE.Group;
   platformRuntimes: PlatformRuntimeState[];
@@ -192,7 +202,9 @@ export interface ChainsWorldSceneBuild {
   destructibleMeshes: Map<string, THREE.Mesh>;
   obstacleRuntimes: ObstacleRuntimeState[];
   obstacleVisuals: ObstacleVisualNode[];
+  swingAnchorRuntimes: SwingAnchorRuntimeState[];
   checkpointVisuals: CheckpointVisualNode[];
+  relicVisuals: RelicVisualNode[];
   colliderMeshes: THREE.Object3D[];
   chainInstancedMesh: THREE.InstancedMesh;
   spawnDebrisBurst: (x: number, y: number, z: number, colorHex: number, count?: number) => void;
@@ -276,8 +288,86 @@ export function buildChainsWorldScene(
       dx: 0,
       dy: 0,
       dz: 0,
+      rotY: 0,
+      dRotY: 0,
+      collapseState: 'solid',
+      collapseTimer: 0,
+      respawnTimer: 0,
+      shakeOffset: 0,
     });
     platformMeshes.set(def.id, mesh);
+  }
+
+  // Distinct visual markers for collapsing platforms, climbable walls, and swingable ropes/chains
+  const swingAnchorRuntimes: SwingAnchorRuntimeState[] = [];
+  const swingVisuals: Array<{
+    pivotMesh: THREE.Mesh;
+    lineMesh: THREE.Mesh;
+    handleMesh: THREE.Mesh;
+  }> = [];
+  const ropeGeo = new THREE.CylinderGeometry(0.065, 0.065, 1, 6);
+  const handleGeo = new THREE.TorusGeometry(0.32, 0.065, 6, 12);
+  const pivotGeo = new THREE.SphereGeometry(0.24, 8, 8);
+  const ropeMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.85, metalness: 0.05 });
+  const hangChainMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.35, metalness: 0.82 });
+  const handleGlowMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 0.55,
+    roughness: 0.3,
+  });
+  disposableGeos.push(ropeGeo, handleGeo, pivotGeo);
+  disposableMats.push(ropeMat, hangChainMat, handleGlowMat);
+
+  for (const sa of layout.swingAnchors) {
+    const rt: SwingAnchorRuntimeState = {
+      def: sa,
+      angle: 0,
+      angVel: 0,
+      tipX: sa.pivotX,
+      tipY: sa.pivotY - sa.length,
+      tipZ: sa.pivotZ,
+      grabbedByLocal: false,
+    };
+    swingAnchorRuntimes.push(rt);
+    const pivotMesh = new THREE.Mesh(pivotGeo, hangChainMat);
+    pivotMesh.position.set(sa.pivotX, sa.pivotY, sa.pivotZ);
+    root.add(pivotMesh);
+
+    const lineMesh = new THREE.Mesh(ropeGeo, sa.kind === 'rope' ? ropeMat : hangChainMat);
+    lineMesh.scale.set(sa.kind === 'rope' ? 1.0 : 1.35, sa.length, sa.kind === 'rope' ? 1.0 : 1.35);
+    root.add(lineMesh);
+
+    const handleMesh = new THREE.Mesh(handleGeo, handleGlowMat);
+    root.add(handleMesh);
+    swingVisuals.push({ pivotMesh, lineMesh, handleMesh });
+  }
+
+  // Highlight climbable wall faces with subtle grip strips
+  const gripMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: 0x0284c7,
+    emissiveIntensity: 0.32,
+    roughness: 0.6,
+  });
+  disposableMats.push(gripMat);
+  const gripBarGeo = new THREE.BoxGeometry(0.12, 0.14, 1.8);
+  disposableGeos.push(gripBarGeo);
+  for (const def of layout.platforms) {
+    if (!def.climbable && !def.wallJumpable) continue;
+    const isThinX = def.w < def.d;
+    const sideCount = Math.min(4, Math.floor(def.h / 1.5));
+    for (let s = 0; s < sideCount; s++) {
+      const bar = new THREE.Mesh(gripBarGeo, gripMat);
+      const gy = def.y - def.h * 0.35 + s * 1.35;
+      bar.position.set(
+        def.x + (isThinX ? -def.w * 0.52 : 0),
+        gy,
+        def.z + (isThinX ? 0 : def.d * 0.52)
+      );
+      if (!isThinX) bar.rotation.y = Math.PI * 0.5;
+      root.add(bar);
+    }
   }
 
   // Smooth Sloped Ramps (replacing all ladders)
@@ -655,7 +745,84 @@ export function buildChainsWorldScene(
       g.position.set(pr.x, pr.y, pr.z);
       g.scale.setScalar(pr.scale);
       root.add(g);
+    } else if (pr.kind === 'tunnel_arch') {
+      const g = new THREE.Group();
+      const leftWall = new THREE.Mesh(wallChunkGeo, rockMat);
+      leftWall.scale.set(0.65, 3.8, 3.8);
+      leftWall.position.set(-2.55, 1.9, 0);
+      leftWall.castShadow = true;
+      const rightWall = new THREE.Mesh(wallChunkGeo, rockMat);
+      rightWall.scale.set(0.65, 3.8, 3.8);
+      rightWall.position.set(2.55, 1.9, 0);
+      rightWall.castShadow = true;
+      const archRoof = new THREE.Mesh(wallChunkGeo, castleMat);
+      archRoof.scale.set(5.8, 0.75, 4.0);
+      archRoof.position.set(0, 3.9, 0);
+      archRoof.castShadow = true;
+      g.add(leftWall, rightWall, archRoof);
+      g.position.set(pr.x, pr.y, pr.z);
+      g.rotation.y = pr.rotY ?? 0;
+      g.scale.setScalar(pr.scale);
+      root.add(g);
+    } else if (pr.kind === 'suspension_bridge') {
+      const g = new THREE.Group();
+      const postPositions = [
+        [-2.0, -3.4],
+        [2.0, -3.4],
+        [-2.0, 3.4],
+        [2.0, 3.4],
+      ];
+      for (const [px, pz] of postPositions) {
+        const post = new THREE.Mesh(trunkGeo, trunkMat);
+        post.scale.set(0.32, 0.34, 0.32);
+        post.position.set(px, 0.85, pz);
+        g.add(post);
+      }
+      for (const sideX of [-2.0, 2.0]) {
+        const topCable = new THREE.Mesh(wallChunkGeo, rebarMat);
+        topCable.scale.set(0.08, 0.08, 7.0);
+        topCable.position.set(sideX, 1.55, 0);
+        const midCable = new THREE.Mesh(wallChunkGeo, rebarMat);
+        midCable.scale.set(0.06, 0.06, 7.0);
+        midCable.position.set(sideX, 0.85, 0);
+        g.add(topCable, midCable);
+      }
+      g.position.set(pr.x, pr.y, pr.z);
+      g.rotation.y = pr.rotY ?? 0;
+      g.scale.setScalar(pr.scale);
+      root.add(g);
     }
+  }
+
+  // Side-Quest Glowing Relics (1 per biome)
+  const relicVisuals: RelicVisualNode[] = [];
+  const relicCoreGeo = new THREE.OctahedronGeometry(0.46, 0);
+  const relicHaloGeo = new THREE.TorusGeometry(0.72, 0.06, 8, 22);
+  disposableGeos.push(relicCoreGeo, relicHaloGeo);
+
+  for (const r of layout.relics) {
+    const rg = new THREE.Group();
+    const coreMat = new THREE.MeshStandardMaterial({
+      color: r.colorHex,
+      emissive: r.colorHex,
+      emissiveIntensity: 0.95,
+      metalness: 0.55,
+      roughness: 0.18,
+    });
+    const haloMat = new THREE.MeshBasicMaterial({
+      color: r.colorHex,
+      transparent: true,
+      opacity: 0.72,
+    });
+    disposableMats.push(coreMat, haloMat);
+
+    const coreMesh = new THREE.Mesh(relicCoreGeo, coreMat);
+    const ringMesh = new THREE.Mesh(relicHaloGeo, haloMat);
+    ringMesh.rotation.x = Math.PI * 0.35;
+    rg.add(coreMesh, ringMesh);
+    rg.position.set(r.x, r.y, r.z);
+    root.add(rg);
+    relicVisuals.push({ def: r, group: rg, coreMesh, ringMesh, collected: false });
   }
 
   // Group Checkpoints (Glowing Emerald / Gold Archway Beacons)
@@ -811,6 +978,31 @@ export function buildChainsWorldScene(
   ashPoints.frustumCulled = false;
   root.add(ashPoints);
 
+  // Dynamic Falling Weather Particles (Rain / Snow / Embers centered near player)
+  const WEATHER_COUNT = 220;
+  const weatherPos = new Float32Array(WEATHER_COUNT * 3);
+  const weatherVel = new Float32Array(WEATHER_COUNT);
+  for (let i = 0; i < WEATHER_COUNT; i++) {
+    weatherPos[i * 3] = (Math.random() - 0.5) * 48;
+    weatherPos[i * 3 + 1] = Math.random() * 28 - 6;
+    weatherPos[i * 3 + 2] = (Math.random() - 0.5) * 48;
+    weatherVel[i] = 7.5 + Math.random() * 6.5;
+  }
+  const weatherGeo = new THREE.BufferGeometry();
+  weatherGeo.setAttribute('position', new THREE.BufferAttribute(weatherPos, 3));
+  const weatherMat = new THREE.PointsMaterial({
+    color: 0xcbd5e1,
+    size: 0.14,
+    transparent: true,
+    opacity: 0.45,
+    depthWrite: false,
+  });
+  disposableGeos.push(weatherGeo);
+  disposableMats.push(weatherMat);
+  const weatherPoints = new THREE.Points(weatherGeo, weatherMat);
+  weatherPoints.frustumCulled = false;
+  root.add(weatherPoints);
+
   // Pre-allocated math objects for zero-GC frame updates
   const _p1 = new THREE.Vector3();
   const _p2 = new THREE.Vector3();
@@ -834,7 +1026,9 @@ export function buildChainsWorldScene(
     destructibleMeshes,
     obstacleRuntimes,
     obstacleVisuals,
+    swingAnchorRuntimes,
     checkpointVisuals,
+    relicVisuals,
     colliderMeshes,
     chainInstancedMesh,
     spawnDebrisBurst,
@@ -842,8 +1036,26 @@ export function buildChainsWorldScene(
       for (const pr of platformRuntimes) {
         const mesh = platformMeshes.get(pr.def.id);
         if (mesh) {
-          mesh.position.set(pr.x, pr.y, pr.z);
+          mesh.visible = pr.collapseState !== 'fallen' || pr.respawnTimer < 1.6;
+          mesh.position.set(pr.x + pr.shakeOffset, pr.y, pr.z);
+          mesh.rotation.y = pr.rotY;
+          if (pr.def.isBalanceBeam && pr.collapseState === 'solid') {
+            mesh.rotation.z = Math.sin(worldTimeSec * 2.2) * 0.035;
+          }
         }
+      }
+
+      // Animate swinging ropes & hanging chains
+      for (let i = 0; i < swingAnchorRuntimes.length; i++) {
+        const sa = swingAnchorRuntimes[i];
+        const vis = swingVisuals[i];
+        _pivotVec.set(sa.def.pivotX, sa.def.pivotY, sa.def.pivotZ);
+        _ballVec.set(sa.tipX, sa.tipY, sa.tipZ);
+        vis.lineMesh.position.copy(_pivotVec).lerp(_ballVec, 0.5);
+        _dir.subVectors(_ballVec, _pivotVec).normalize();
+        vis.lineMesh.quaternion.setFromUnitVectors(_upAxis, _dir);
+        vis.handleMesh.position.copy(_ballVec);
+        vis.handleMesh.rotation.y = worldTimeSec * 1.4;
       }
 
       for (const dr of destructibleRuntimes) {
@@ -882,9 +1094,38 @@ export function buildChainsWorldScene(
         }
       }
 
+      // Animate Relics (glow & hover)
+      for (let i = 0; i < relicVisuals.length; i++) {
+        const rv = relicVisuals[i];
+        rv.group.visible = !rv.collected;
+        if (!rv.collected) {
+          rv.group.position.y = rv.def.y + Math.sin(worldTimeSec * 2.8 + i) * 0.24;
+          rv.coreMesh.rotation.y = worldTimeSec * 1.9 + i;
+          rv.ringMesh.rotation.z = worldTimeSec * 2.4;
+          rv.ringMesh.rotation.y = worldTimeSec * 1.1;
+        }
+      }
+
       // Update Ash / Ember Drift centered softly near player
       ashPoints.position.set(focusX, focusY + 4 + Math.sin(worldTimeSec * 0.5) * 1.2, focusZ);
       ashPoints.rotation.y = worldTimeSec * 0.04;
+
+      // Update Biome-Reactive Weather Particles (Rain / Snow / Embers)
+      const isIceBiome = focusY >= 112 && focusY < 150;
+      const isVolcanoBiome = focusY >= 150 && focusY < 190;
+      const fallMult = isIceBiome ? 0.45 : isVolcanoBiome ? -0.35 : 1.0;
+      weatherMat.color.setHex(isIceBiome ? 0xf0f9ff : isVolcanoBiome ? 0xfb923c : 0x93c5fd);
+      weatherMat.size = isIceBiome ? 0.22 : isVolcanoBiome ? 0.17 : 0.14;
+      const wAttr = weatherGeo.getAttribute('position') as THREE.BufferAttribute;
+      const wArr = wAttr.array as Float32Array;
+      for (let i = 0; i < WEATHER_COUNT; i++) {
+        let wy = wArr[i * 3 + 1] - weatherVel[i] * fallMult * dt;
+        if (wy < -8) wy += 28;
+        if (wy > 20) wy -= 28;
+        wArr[i * 3 + 1] = wy;
+      }
+      wAttr.needsUpdate = true;
+      weatherPoints.position.set(focusX, focusY + 4, focusZ);
 
       // Update 3D Debris Chunks
       let debrisCount = 0;

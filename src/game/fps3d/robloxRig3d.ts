@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CharacterDef, FpsDanceId, FpsWeaponId } from '../types';
+import { CharacterDef, FpsCharacterCosmetics, FpsDanceId, FpsWeaponId } from '../types';
 import { getCharacterHeadTexture3D, getMinecraftCharacterTextures3D } from './textures3d';
 import { buildHeldGunMesh3D } from './weapons3d';
 
@@ -16,6 +16,7 @@ export interface RobloxRig3D {
   walkPhase: number;
   flashTimer: number;
   setHeldWeapon: (weaponId: FpsWeaponId, skinHex: string) => void;
+  setCosmetics: (cosmetics?: FpsCharacterCosmetics) => void;
   dispose: () => void;
 }
 
@@ -289,6 +290,41 @@ export function buildRobloxCharacterRig3D(
       earR.position.set(0.2, 2.4, 0);
       root.add(earL, earR);
     }
+
+    // Ultra-Legendary Lv.100+ Aura, Shoulder Energy Wings, and Floating Halo Crown
+    if ((ch.fpsUnlockLevel ?? 0) >= 100 || (ch.mythicTier ?? 0) > 0) {
+      const mythicMat = new THREE.MeshStandardMaterial({
+        color: ch.accentColor,
+        emissive: ch.accentColor,
+        emissiveIntensity: 1.25,
+        roughness: 0.2,
+        metalness: 0.8,
+      });
+      disposableMaterials.push(mythicMat);
+
+      const haloRing = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.045, 8, 22), mythicMat);
+      haloRing.rotation.x = Math.PI / 2;
+      haloRing.position.set(0, 2.52, 0);
+      root.add(haloRing);
+
+      const groundAura = new THREE.Mesh(new THREE.RingGeometry(0.62, 0.84, 24), mythicMat);
+      groundAura.rotation.x = -Math.PI / 2;
+      groundAura.position.y = 0.03;
+      root.add(groundAura);
+
+      for (const side of [-1, 1]) {
+        const wingBlade = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.22, 0.06), mythicMat);
+        wingBlade.position.set(side * 0.56, 0.18, -0.34);
+        wingBlade.rotation.z = side * 0.42;
+        wingBlade.rotation.y = side * -0.25;
+        torsoGroup.add(wingBlade);
+
+        const upperFeather = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.14, 0.05), mythicMat);
+        upperFeather.position.set(side * 0.48, 0.42, -0.36);
+        upperFeather.rotation.z = side * 0.65;
+        torsoGroup.add(upperFeather);
+      }
+    }
   }
 
   let heldGunGroup: THREE.Group | null = buildHeldGunMesh3D(weaponId, skinHex);
@@ -296,6 +332,92 @@ export function buildRobloxCharacterRig3D(
   if (isEnemy) {
     rightArmPivot.rotation.x = -1.15;
   }
+
+  let cosmeticGroupRoot: THREE.Group | null = null;
+  let cosmeticHeadGroup: THREE.Group | null = null;
+  let cosmeticTorsoGroup: THREE.Group | null = null;
+
+  const applyCosmetics = (cosmetics?: FpsCharacterCosmetics) => {
+    if (cosmeticGroupRoot) {
+      root.remove(cosmeticGroupRoot);
+      cosmeticGroupRoot.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          o.geometry?.dispose();
+          if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+          else o.material?.dispose();
+        }
+      });
+      cosmeticGroupRoot = null;
+    }
+    if (cosmeticHeadGroup) {
+      headMesh.remove(cosmeticHeadGroup);
+      cosmeticHeadGroup.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          o.geometry?.dispose();
+          if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+          else o.material?.dispose();
+        }
+      });
+      cosmeticHeadGroup = null;
+    }
+    if (cosmeticTorsoGroup) {
+      torsoGroup.remove(cosmeticTorsoGroup);
+      cosmeticTorsoGroup.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          o.geometry?.dispose();
+          if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+          else o.material?.dispose();
+        }
+      });
+      cosmeticTorsoGroup = null;
+    }
+    if (!cosmetics) return;
+
+    const glow = Math.max(0.15, Math.min(1.5, cosmetics.glowIntensity ?? 0.65));
+    const visorMat = new THREE.MeshStandardMaterial({
+      color: cosmetics.visorColor || '#38bdf8',
+      emissive: cosmetics.visorColor || '#38bdf8',
+      emissiveIntensity: glow,
+      roughness: 0.22,
+      metalness: 0.75,
+    });
+    const auraMat = new THREE.MeshBasicMaterial({
+      color: cosmetics.auraColor || '#f59e0b',
+      transparent: true,
+      opacity: Math.min(0.85, 0.25 + glow * 0.45),
+      side: THREE.DoubleSide,
+    });
+    const armorMat = new THREE.MeshStandardMaterial({
+      color: cosmetics.armorTint || '#1e293b',
+      roughness: 0.35,
+      metalness: 0.65,
+    });
+
+    cosmeticGroupRoot = new THREE.Group();
+    const auraRing = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.68, 24), auraMat);
+    auraRing.rotation.x = -Math.PI / 2;
+    auraRing.position.y = 0.025;
+    cosmeticGroupRoot.add(auraRing);
+    root.add(cosmeticGroupRoot);
+
+    cosmeticHeadGroup = new THREE.Group();
+    const goggleStrip = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.11, 0.08), visorMat);
+    goggleStrip.position.set(0, 0.14, 0.33);
+    cosmeticHeadGroup.add(goggleStrip);
+    headMesh.add(cosmeticHeadGroup);
+
+    cosmeticTorsoGroup = new THREE.Group();
+    for (const side of [-1, 1]) {
+      const pauldron = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.18, 0.46), armorMat);
+      pauldron.position.set(side * 0.49, 0.34, 0);
+      cosmeticTorsoGroup.add(pauldron);
+    }
+    const chestCore = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.06, 12), visorMat);
+    chestCore.rotation.x = Math.PI / 2;
+    chestCore.position.set(0, 0.12, 0.23);
+    cosmeticTorsoGroup.add(chestCore);
+    torsoGroup.add(cosmeticTorsoGroup);
+  };
 
   return {
     root,
@@ -321,7 +443,9 @@ export function buildRobloxCharacterRig3D(
       heldGunGroup = buildHeldGunMesh3D(nextWeapon, nextSkin);
       rightArmPivot.add(heldGunGroup);
     },
+    setCosmetics: applyCosmetics,
     dispose: () => {
+      applyCosmetics(undefined);
       root.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.geometry?.dispose();
@@ -334,6 +458,128 @@ export function buildRobloxCharacterRig3D(
   };
 }
 
+export interface DanceSyncOptions {
+  syncStartedAtMs?: number;
+  nowMs?: number;
+  partySlotIndex?: number;
+  comedyMode?: boolean;
+}
+
+export interface DancePoseState {
+  torsoPosY: number;
+  torsoRotX: number;
+  torsoRotY: number;
+  torsoRotZ: number;
+  headPosY: number;
+  headPosZ: number;
+  headRotX: number;
+  headRotY: number;
+  headRotZ: number;
+  leftArmX: number;
+  leftArmY: number;
+  leftArmZ: number;
+  rightArmX: number;
+  rightArmY: number;
+  rightArmZ: number;
+  leftLegX: number;
+  leftLegZ: number;
+  rightLegX: number;
+  rightLegZ: number;
+  rootSpinDelta?: number;
+}
+
+const DANCE_BPM: Record<Exclude<FpsDanceId, 'none'>, number> = {
+  victory_spin: 126,
+  flame_groove: 132,
+  moon_hop: 118,
+  hero_salute: 112,
+};
+
+export function isSpinningDance(danceId?: FpsDanceId | null): boolean {
+  return danceId === 'victory_spin';
+}
+
+export function evaluateDancePose(
+  dance: Exclude<FpsDanceId, 'none'>,
+  beatPhase: number,
+  dt: number,
+  comedyBoost = false
+): DancePoseState {
+  const w = beatPhase * Math.PI * 2;
+  const half = beatPhase * Math.PI;
+
+  const p: DancePoseState = {
+    torsoPosY: 1.2,
+    torsoRotX: 0,
+    torsoRotY: 0,
+    torsoRotZ: 0,
+    headPosY: 1.98,
+    headPosZ: 0,
+    headRotX: 0,
+    headRotY: 0,
+    headRotZ: 0,
+    leftArmX: 0,
+    leftArmY: 0,
+    leftArmZ: 0,
+    rightArmX: 0,
+    rightArmY: 0,
+    rightArmZ: 0,
+    leftLegX: 0,
+    leftLegZ: 0,
+    rightLegX: 0,
+    rightLegZ: 0,
+  };
+
+  switch (dance) {
+    case 'victory_spin':
+      p.rootSpinDelta = dt * 3.9;
+      p.leftArmX = -2.4 + Math.sin(w) * 0.35;
+      p.rightArmX = -2.4 - Math.sin(w) * 0.35;
+      p.leftLegX = Math.sin(w) * 0.25;
+      p.rightLegX = -Math.sin(w) * 0.25;
+      p.torsoPosY = 1.2 + Math.abs(Math.sin(w)) * 0.14;
+      p.headPosY = 1.98 + Math.abs(Math.sin(w)) * 0.14;
+      break;
+
+    case 'flame_groove':
+      p.leftArmZ = -0.5 - Math.abs(Math.sin(w)) * 0.72;
+      p.rightArmZ = 0.5 + Math.abs(Math.cos(w)) * 0.72;
+      p.leftArmX = Math.sin(w) * 0.65;
+      p.rightArmX = -Math.sin(w) * 0.65;
+      p.leftLegX = Math.sin(half) * 0.42;
+      p.rightLegX = -Math.sin(half) * 0.42;
+      p.torsoRotZ = Math.sin(w) * 0.14;
+      p.torsoPosY = 1.18 + Math.abs(Math.cos(w)) * 0.08;
+      break;
+
+    case 'moon_hop': {
+      const b = Math.abs(Math.sin(w * 0.65));
+      p.torsoPosY = 1.2 + b * 0.22;
+      p.headPosY = 1.98 + b * 0.22;
+      p.leftLegX = -b * 0.5;
+      p.rightLegX = b * 0.38;
+      p.leftArmX = -0.95 + Math.sin(w) * 0.55;
+      p.rightArmX = -0.95 - Math.sin(w) * 0.55;
+      break;
+    }
+
+    case 'hero_salute':
+      p.rightArmX = -1.72;
+      p.rightArmZ = 0.36;
+      p.leftArmX = 0.14;
+      p.torsoPosY = 1.2 + Math.sin(half) * 0.03;
+      p.headRotX = Math.sin(half) * 0.06;
+      break;
+
+  }
+
+  if (comedyBoost) {
+    p.torsoRotZ += Math.sin(w * 2) * 0.1;
+  }
+
+  return p;
+}
+
 export function animateRobloxRig3D(
   rig: RobloxRig3D,
   dt: number,
@@ -342,7 +588,8 @@ export function animateRobloxRig3D(
   dance: FpsDanceId = 'none',
   isSliding = false,
   reloadProgress = 0,
-  isDead = false
+  isDead = false,
+  syncOpts?: DanceSyncOptions
 ): void {
   if (rig.flashTimer > 0) {
     rig.flashTimer = Math.max(0, rig.flashTimer - dt);
@@ -350,10 +597,12 @@ export function animateRobloxRig3D(
 
   if (isDead) {
     rig.torsoGroup.rotation.z = THREE.MathUtils.damp(rig.torsoGroup.rotation.z, 0, 12, dt);
+    rig.torsoGroup.rotation.y = THREE.MathUtils.damp(rig.torsoGroup.rotation.y, 0, 12, dt);
     rig.torsoGroup.rotation.x = THREE.MathUtils.damp(rig.torsoGroup.rotation.x, -1.35, 10, dt);
     rig.torsoGroup.position.y = THREE.MathUtils.damp(rig.torsoGroup.position.y, 0.36, 10, dt);
     rig.headMesh.position.y = THREE.MathUtils.damp(rig.headMesh.position.y, 0.56, 10, dt);
     rig.headMesh.position.z = THREE.MathUtils.damp(rig.headMesh.position.z, -0.62, 10, dt);
+    rig.headMesh.rotation.set(0, 0, 0);
     rig.leftLegPivot.rotation.x = THREE.MathUtils.damp(rig.leftLegPivot.rotation.x, -0.32, 10, dt);
     rig.rightLegPivot.rotation.x = THREE.MathUtils.damp(rig.rightLegPivot.rotation.x, -0.18, 10, dt);
     rig.leftArmPivot.rotation.x = THREE.MathUtils.damp(rig.leftArmPivot.rotation.x, -0.78, 10, dt);
@@ -361,59 +610,57 @@ export function animateRobloxRig3D(
     return;
   }
 
-  rig.torsoGroup.rotation.x = THREE.MathUtils.damp(rig.torsoGroup.rotation.x, 0, 12, dt);
-  rig.headMesh.position.z = THREE.MathUtils.damp(rig.headMesh.position.z, 0, 12, dt);
-
-  if (dance !== 'none' && moveSpeed < 0.3 && !isSliding) {
-    rig.walkPhase += dt * 7.2;
-    const t = rig.walkPhase;
-    if (dance === 'victory_spin') {
-      rig.root.rotation.y += dt * 3.8;
-      rig.leftArmPivot.rotation.x = -2.4 + Math.sin(t) * 0.35;
-      rig.rightArmPivot.rotation.x = -2.4 - Math.sin(t) * 0.35;
-      rig.leftLegPivot.rotation.x = Math.sin(t) * 0.25;
-      rig.rightLegPivot.rotation.x = -Math.sin(t) * 0.25;
-      rig.torsoGroup.position.y = 1.2 + Math.abs(Math.sin(t)) * 0.14;
-    } else if (dance === 'flame_groove') {
-      rig.leftArmPivot.rotation.z = -0.5 - Math.abs(Math.sin(t)) * 0.65;
-      rig.rightArmPivot.rotation.z = 0.5 + Math.abs(Math.cos(t)) * 0.65;
-      rig.leftArmPivot.rotation.x = Math.sin(t) * 0.6;
-      rig.rightArmPivot.rotation.x = -Math.sin(t) * 0.6;
-      rig.leftLegPivot.rotation.x = Math.sin(t * 0.5) * 0.4;
-      rig.rightLegPivot.rotation.x = -Math.sin(t * 0.5) * 0.4;
-      rig.torsoGroup.rotation.z = Math.sin(t) * 0.12;
-      rig.torsoGroup.position.y = 1.18 + Math.abs(Math.cos(t)) * 0.08;
-    } else if (dance === 'moon_hop') {
-      const bounce = Math.abs(Math.sin(t * 1.1));
-      rig.torsoGroup.position.y = 1.2 + bounce * 0.18;
-      rig.headMesh.position.y = 1.98 + bounce * 0.18;
-      rig.leftLegPivot.rotation.x = -bounce * 0.45;
-      rig.rightLegPivot.rotation.x = bounce * 0.35;
-      rig.leftArmPivot.rotation.x = -0.9 + Math.sin(t) * 0.5;
-      rig.rightArmPivot.rotation.x = -0.9 - Math.sin(t) * 0.5;
+  if (dance !== 'none' && moveSpeed < 0.35 && !isSliding) {
+    const beatsPerSec = (DANCE_BPM[dance] ?? 120) / 60;
+    let beatPhase: number;
+    if (syncOpts?.syncStartedAtMs && syncOpts.syncStartedAtMs > 0) {
+      const nowMs = syncOpts.nowMs ?? Date.now();
+      beatPhase = Math.max(0, (nowMs - syncOpts.syncStartedAtMs) / 1000) * beatsPerSec;
     } else {
-      // hero_salute
-      rig.rightArmPivot.rotation.x = -1.65;
-      rig.rightArmPivot.rotation.z = 0.35;
-      rig.leftArmPivot.rotation.x = 0.12;
-      rig.leftArmPivot.rotation.z = 0;
-      rig.torsoGroup.position.y = 1.2 + Math.sin(t * 0.5) * 0.03;
-      rig.headMesh.position.y = 1.98;
+      rig.walkPhase += dt * beatsPerSec;
+      beatPhase = rig.walkPhase;
     }
+
+    const pose = evaluateDancePose(dance, beatPhase, dt, syncOpts?.comedyMode);
+    if (pose.rootSpinDelta) {
+      rig.root.rotation.y += pose.rootSpinDelta;
+    }
+    rig.torsoGroup.position.y = pose.torsoPosY;
+    rig.torsoGroup.rotation.set(pose.torsoRotX, pose.torsoRotY, pose.torsoRotZ);
+    rig.headMesh.position.set(0, pose.headPosY, pose.headPosZ);
+    rig.headMesh.rotation.set(pose.headRotX, pose.headRotY, pose.headRotZ);
+    rig.leftArmPivot.rotation.set(pose.leftArmX, pose.leftArmY, pose.leftArmZ);
+    rig.rightArmPivot.rotation.set(pose.rightArmX, pose.rightArmY, pose.rightArmZ);
+    rig.leftLegPivot.rotation.set(pose.leftLegX, 0, pose.leftLegZ);
+    rig.rightLegPivot.rotation.set(pose.rightLegX, 0, pose.rightLegZ);
     return;
   }
 
+  rig.torsoGroup.rotation.x = THREE.MathUtils.damp(rig.torsoGroup.rotation.x, 0, 12, dt);
+  rig.torsoGroup.rotation.y = THREE.MathUtils.damp(rig.torsoGroup.rotation.y, 0, 12, dt);
   rig.torsoGroup.rotation.z = THREE.MathUtils.damp(rig.torsoGroup.rotation.z, 0, 10, dt);
+  rig.headMesh.position.z = THREE.MathUtils.damp(rig.headMesh.position.z, 0, 12, dt);
+  rig.headMesh.rotation.x = THREE.MathUtils.damp(rig.headMesh.rotation.x, 0, 12, dt);
+  rig.headMesh.rotation.y = THREE.MathUtils.damp(rig.headMesh.rotation.y, 0, 12, dt);
+  rig.headMesh.rotation.z = THREE.MathUtils.damp(rig.headMesh.rotation.z, 0, 12, dt);
+  rig.leftArmPivot.rotation.y = THREE.MathUtils.damp(rig.leftArmPivot.rotation.y, 0, 12, dt);
   rig.leftArmPivot.rotation.z = THREE.MathUtils.damp(rig.leftArmPivot.rotation.z, 0, 10, dt);
+  rig.rightArmPivot.rotation.y = THREE.MathUtils.damp(rig.rightArmPivot.rotation.y, 0, 12, dt);
   rig.rightArmPivot.rotation.z = THREE.MathUtils.damp(rig.rightArmPivot.rotation.z, 0, 10, dt);
+  rig.leftLegPivot.rotation.z = THREE.MathUtils.damp(rig.leftLegPivot.rotation.z, 0, 12, dt);
+  rig.rightLegPivot.rotation.z = THREE.MathUtils.damp(rig.rightLegPivot.rotation.z, 0, 12, dt);
 
   if (isSliding) {
-    rig.torsoGroup.position.y = 0.72;
-    rig.headMesh.position.y = 1.48;
-    rig.leftLegPivot.rotation.x = -1.25;
-    rig.rightLegPivot.rotation.x = -0.95;
-    rig.leftArmPivot.rotation.x = 0.65;
-    rig.rightArmPivot.rotation.x = -0.9;
+    rig.torsoGroup.position.y = THREE.MathUtils.damp(rig.torsoGroup.position.y, 0.64, 16, dt);
+    rig.torsoGroup.rotation.x = THREE.MathUtils.damp(rig.torsoGroup.rotation.x, 0.34, 16, dt);
+    rig.torsoGroup.rotation.z = THREE.MathUtils.damp(rig.torsoGroup.rotation.z, -0.16, 16, dt);
+    rig.headMesh.position.y = THREE.MathUtils.damp(rig.headMesh.position.y, 1.38, 16, dt);
+    rig.headMesh.position.z = THREE.MathUtils.damp(rig.headMesh.position.z, 0.16, 16, dt);
+    rig.leftLegPivot.rotation.x = THREE.MathUtils.damp(rig.leftLegPivot.rotation.x, -1.48, 16, dt);
+    rig.rightLegPivot.rotation.x = THREE.MathUtils.damp(rig.rightLegPivot.rotation.x, 0.52, 16, dt);
+    rig.leftArmPivot.rotation.x = THREE.MathUtils.damp(rig.leftArmPivot.rotation.x, 0.95, 16, dt);
+    rig.leftArmPivot.rotation.z = THREE.MathUtils.damp(rig.leftArmPivot.rotation.z, -0.28, 16, dt);
+    rig.rightArmPivot.rotation.x = THREE.MathUtils.damp(rig.rightArmPivot.rotation.x, -0.95, 16, dt);
     return;
   }
 

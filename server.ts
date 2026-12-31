@@ -1,15 +1,16 @@
 import crypto from 'crypto';
 import express from 'express';
+import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
 import type {
   ChainsAnimState,
   ChainsOnlinePlayerState,
   ChainsRoomStatePayload,
   CharacterAnimState,
+  CustomMapDef,
   FpsCustomRoomMode,
   FpsCustomRoomTeam,
   FpsMapId,
@@ -554,6 +555,15 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.get('/api/download/project.zip', (_req, res) => {
+    const zipPath = path.resolve(__dirname, 'downloads', 'shaashboon-android-project.zip');
+    if (!fs.existsSync(zipPath)) {
+      res.status(404).json({ error: 'ZIP archive not found' });
+      return;
+    }
+    res.download(zipPath, 'shaashboon-android-project.zip');
+  });
+
   app.get('/api/bosses', (_req, res) => {
     res.json({ bosses: ONLINE_BOSSES });
   });
@@ -673,6 +683,7 @@ async function startServer() {
     status: 'lobby' | 'launching' | 'in_match';
     matchRoomCode: string | null;
     members: FpsCustomRoomMemberRuntime[];
+    customMapData?: CustomMapDef | null;
   }
 
   interface JafaritoMemberRuntime {
@@ -769,10 +780,98 @@ async function startServer() {
       'ancient_ruins',
       'neon_harbor',
       'sky_citadel',
+      'desert_arena',
+      'space_station',
+      'mega_city',
+      'custom_map',
     ];
     return typeof raw === 'string' && valid.includes(raw as FpsMapId)
       ? (raw as FpsMapId)
       : 'cyber_city';
+  };
+
+  const sanitizeCustomMapData = (raw: unknown): CustomMapDef | null => {
+    if (!raw || typeof raw !== 'object') return null;
+    const obj = raw as Record<string, unknown>;
+    if (typeof obj.id !== 'string' || !Array.isArray(obj.objects)) return null;
+    const themeRaw = String(obj.theme || 'city_day');
+    const theme: CustomMapDef['theme'] =
+      themeRaw === 'desert' ||
+      themeRaw === 'cyber_night' ||
+      themeRaw === 'snow' ||
+      themeRaw === 'island'
+        ? themeRaw
+        : 'city_day';
+    const bs = (obj.blueSpawn && typeof obj.blueSpawn === 'object' ? obj.blueSpawn : {}) as Record<string, unknown>;
+    const rs = (obj.redSpawn && typeof obj.redSpawn === 'object' ? obj.redSpawn : {}) as Record<string, unknown>;
+    const impRaw = obj.importedModel && typeof obj.importedModel === 'object' ? (obj.importedModel as Record<string, unknown>) : null;
+    const importedModel: CustomMapDef['importedModel'] =
+      impRaw && Array.isArray(impRaw.parts)
+        ? {
+            sourceFormat:
+              impRaw.sourceFormat === 'gltf' || impRaw.sourceFormat === 'obj' || impRaw.sourceFormat === 'fbx'
+                ? impRaw.sourceFormat
+                : 'glb',
+            fileName: sanitizeText(impRaw.fileName, 48, 'imported.glb'),
+            triangleCount: clampNum(impRaw.triangleCount, 1, 50000, 100),
+            optimizedForMobile: Boolean(impRaw.optimizedForMobile ?? true),
+            scaleFactor: clampNum(impRaw.scaleFactor, 0.001, 500, 1),
+            parts: (impRaw.parts as unknown[]).slice(0, 24).map((p) => {
+              const part = (p && typeof p === 'object' ? p : {}) as Record<string, unknown>;
+              const pos = Array.isArray(part.positions)
+                ? part.positions.slice(0, 9000).map((n) => (Number.isFinite(Number(n)) ? Number(n) : 0))
+                : [];
+              return {
+                positions: pos,
+                colorHex: sanitizeText(part.colorHex, 16, '#64748b'),
+              };
+            }),
+            colliders: Array.isArray(impRaw.colliders)
+              ? (impRaw.colliders as unknown[]).slice(0, 48).map((c) => {
+                  const bx = (c && typeof c === 'object' ? c : {}) as Record<string, unknown>;
+                  return {
+                    minX: clampNum(bx.minX, -220, 220, -1),
+                    maxX: clampNum(bx.maxX, -220, 220, 1),
+                    minY: clampNum(bx.minY, -20, 200, 0),
+                    maxY: clampNum(bx.maxY, -20, 200, 2),
+                    minZ: clampNum(bx.minZ, -220, 220, -1),
+                    maxZ: clampNum(bx.maxZ, -220, 220, 1),
+                  };
+                })
+              : [],
+          }
+        : undefined;
+
+    return {
+      id: sanitizeText(obj.id, 64, 'custom_1'),
+      name: sanitizeText(obj.name, 40, 'خريطة مخصصة'),
+      ownerUid: sanitizeText(obj.ownerUid, 64, ''),
+      ownerName: sanitizeText(obj.ownerName, 32, 'مقاتل'),
+      theme,
+      groundSize: clampNum(obj.groundSize, 80, 320, 160),
+      blueSpawn: {
+        x: clampNum(bs.x, -150, 150, 0),
+        z: clampNum(bs.z, -150, 150, 58),
+      },
+      redSpawn: {
+        x: clampNum(rs.x, -150, 150, 0),
+        z: clampNum(rs.z, -150, 150, -58),
+      },
+      updatedAtMs: Number(obj.updatedAtMs || Date.now()),
+      ...(importedModel ? { importedModel } : {}),
+      objects: obj.objects.slice(0, 220).map((item) => {
+        const it = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+        return {
+          id: sanitizeText(it.id, 40, `obj_${Math.random().toString(36).slice(2, 7)}`),
+          kind: sanitizeText(it.kind, 24, 'wall') as CustomMapDef['objects'][number]['kind'],
+          x: clampNum(it.x, -160, 160, 0),
+          z: clampNum(it.z, -160, 160, 0),
+          rotY: Number.isFinite(Number(it.rotY)) ? Number(it.rotY) : 0,
+          scale: it.scale !== undefined ? clampNum(it.scale, 0.4, 3, 1) : undefined,
+          colorHex: typeof it.colorHex === 'string' ? sanitizeText(it.colorHex, 16, '#64748b') : undefined,
+        };
+      }),
+    };
   };
 
   const sanitizeJafaritoDifficulty = (raw: unknown): JafaritoDifficulty => {
@@ -846,15 +945,131 @@ async function startServer() {
 
 
   if (process.env.NODE_ENV !== 'production') {
+    app.get('/@vite/client', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(
+        [
+          'import "/@vite/env";',
+          'const sheetsMap = new Map();',
+          'const linkSheetsMap = new Map();',
+          'if (typeof document !== "undefined") {',
+          '  document.querySelectorAll("style[data-vite-dev-id]").forEach((el) => {',
+          '    sheetsMap.set(el.getAttribute("data-vite-dev-id"), el);',
+          '  });',
+          '  document.querySelectorAll(\'link[rel="stylesheet"][data-vite-dev-id]\').forEach((el) => {',
+          '    linkSheetsMap.set(el.getAttribute("data-vite-dev-id"), el);',
+          '  });',
+          '}',
+          'let lastInsertedStyle;',
+          'export function updateStyle(id, content) {',
+          '  if (linkSheetsMap.has(id)) return;',
+          '  let style = sheetsMap.get(id);',
+          '  if (!style) {',
+          '    style = document.createElement("style");',
+          '    style.setAttribute("type", "text/css");',
+          '    style.setAttribute("data-vite-dev-id", id);',
+          '    style.textContent = content;',
+          '    if (!lastInsertedStyle) {',
+          '      document.head.appendChild(style);',
+          '      setTimeout(() => { lastInsertedStyle = undefined; }, 0);',
+          '    } else {',
+          '      lastInsertedStyle.insertAdjacentElement("afterend", style);',
+          '    }',
+          '    lastInsertedStyle = style;',
+          '  } else if (style.textContent !== content) {',
+          '    style.textContent = content;',
+          '  }',
+          '  sheetsMap.set(id, style);',
+          '}',
+          'export function removeStyle(id) {',
+          '  if (linkSheetsMap.has(id)) {',
+          '    document.querySelectorAll(\'link[rel="stylesheet"][data-vite-dev-id="\' + CSS.escape(id) + \'"]\').forEach((el) => el.remove());',
+          '    linkSheetsMap.delete(id);',
+          '  }',
+          '  const style = sheetsMap.get(id);',
+          '  if (style) {',
+          '    style.remove();',
+          '    sheetsMap.delete(id);',
+          '  }',
+          '}',
+          'const hmrDataMap = new Map();',
+          'export function createHotContext(ownerPath) {',
+          '  if (!hmrDataMap.has(ownerPath)) hmrDataMap.set(ownerPath, {});',
+          '  return {',
+          '    get data() { return hmrDataMap.get(ownerPath); },',
+          '    accept() {},',
+          '    acceptExports() {},',
+          '    dispose() {},',
+          '    prune() {},',
+          '    decline() {},',
+          '    invalidate() {},',
+          '    on() {},',
+          '    off() {},',
+          '    send() {},',
+          '  };',
+          '}',
+          'export function injectQuery(url, queryToInject) {',
+          '  if (!url || (url[0] !== "." && url[0] !== "/")) return url;',
+          '  const pathname = url.replace(/[?#].*$/, "");',
+          '  const parsed = new URL(url, "http://vite.dev");',
+          '  return pathname + "?" + queryToInject + (parsed.search ? "&" + parsed.search.slice(1) : "") + (parsed.hash || "");',
+          '}',
+          'const BaseHTMLElement = typeof HTMLElement !== "undefined" ? HTMLElement : class {};',
+          'export class ErrorOverlay extends BaseHTMLElement {',
+          '  constructor(err) {',
+          '    super();',
+          '    if (err && err.message) console.error("[vite]", err.message);',
+          '  }',
+          '  close() {',
+          '    if (this.parentNode) this.parentNode.removeChild(this);',
+          '  }',
+          '}',
+          'if (typeof customElements !== "undefined" && !customElements.get("vite-error-overlay")) {',
+          '  customElements.define("vite-error-overlay", ErrorOverlay);',
+          '}',
+        ].join('\n')
+      );
+    });
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    const setNoCacheHeaders = (res: express.Response) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    };
+    app.use(
+      express.static(distDir, {
+        setHeaders(res, filePath) {
+          const base = path.basename(filePath);
+          if (
+            base === 'index.html' ||
+            base === 'sw.js' ||
+            base === 'manifest.webmanifest' ||
+            base.startsWith('workbox-')
+          ) {
+            setNoCacheHeaders(res);
+          } else if (
+            filePath.includes(`${path.sep}assets${path.sep}`) &&
+            !filePath.includes(`${path.sep}aistudio${path.sep}`)
+          ) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      setNoCacheHeaders(res);
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
@@ -989,6 +1204,7 @@ async function startServer() {
     status: room.status,
     matchRoomCode: room.matchRoomCode,
     members: room.members,
+    customMapData: room.customMapData ?? null,
   });
 
   const broadcastCustomRoom = (room: FpsCustomRoomRuntime) => {
@@ -1297,6 +1513,7 @@ async function startServer() {
         const hashHex = rawPassword && saltHex ? hashRoomPassword(rawPassword, saltHex) : null;
         const isPrivate = p.isPrivate !== undefined ? Boolean(p.isPrivate) : true;
         const durationSec = clampNum(p.durationSec, 120, 900, 300);
+        const customMapData = mapId === 'custom_map' ? sanitizeCustomMapData(p.customMapData) : null;
 
         const room: FpsCustomRoomRuntime = {
           roomCode: code,
@@ -1311,6 +1528,7 @@ async function startServer() {
           maxPerTeam: getCustomMaxPerTeam(mode),
           status: 'lobby',
           matchRoomCode: null,
+          customMapData,
           members: [
             {
               uid,
@@ -1411,6 +1629,13 @@ async function startServer() {
         }
         if (typeof p.mapId === 'string') {
           room.mapId = sanitizeMapId(p.mapId);
+          if (room.mapId === 'custom_map' && p.customMapData !== undefined) {
+            room.customMapData = sanitizeCustomMapData(p.customMapData);
+          } else if (room.mapId !== 'custom_map') {
+            room.customMapData = null;
+          }
+        } else if (p.customMapData !== undefined) {
+          room.customMapData = sanitizeCustomMapData(p.customMapData);
         }
         if (p.isPrivate !== undefined) {
           room.isPrivate = Boolean(p.isPrivate);
@@ -1587,6 +1812,7 @@ async function startServer() {
                 durationSec: room.durationSec,
                 noBots: true,
                 preferredTeam: m.team,
+                customMapData: room.mapId === 'custom_map' ? room.customMapData ?? null : null,
               },
             })
           );

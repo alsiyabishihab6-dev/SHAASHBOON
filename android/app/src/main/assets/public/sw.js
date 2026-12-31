@@ -78,27 +78,36 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
    */
   workbox.precacheAndRoute([{
     "url": "pwa-maskable-512x512.png",
-    "revision": "eb8c853f93ad945d4bd100fb6c02d409"
+    "revision": "3581db34a822570db8971b2e8a278dd7"
   }, {
     "url": "pwa-512x512.png",
-    "revision": "f0472eeddafbe62d44d9c771d336eaa7"
+    "revision": "3581db34a822570db8971b2e8a278dd7"
   }, {
     "url": "pwa-192x192.png",
-    "revision": "0fd5ec4c6cc1195f966506553274d60a"
+    "revision": "7946f56d5a9e02a0a2a4c02ea591d347"
   }, {
     "url": "index.html",
-    "revision": "72c30053ebdac44505e6a828d05f4278"
+    "revision": "86c44aeba04ab8545f60eb41b4eba0a8"
+  }, {
+    "url": "favicon.ico",
+    "revision": "75474e0283c26d1b5c794ce9bcd83146"
   }, {
     "url": "apple-touch-icon.png",
-    "revision": "6ab04499e5d91fb4df1390e784b79b26"
+    "revision": "5f99a7769928f81a3e58c9f5741a23d4"
+  }, {
+    "url": "icons/icon-512x512.png",
+    "revision": "c5b0044aa17829739d7ac475eee897d3"
+  }, {
+    "url": "icons/icon-192x192.png",
+    "revision": "82e8d5e0df8bcbb6d62023e3c691b26d"
   }, {
     "url": "assets/workbox-window.prod.es5-Bd17z0YL.js",
     "revision": null
   }, {
-    "url": "assets/index-CMu3zJzN.css",
+    "url": "assets/index-Dg_8rNXD.css",
     "revision": null
   }, {
-    "url": "assets/index-C1x-V6dZ.js",
+    "url": "assets/index-CeBWy9V0.js",
     "revision": null
   }, {
     "url": "assets/aistudio/vil__20261206_155055_119_0c228160.png",
@@ -131,34 +140,7 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/aistudio/harish_20261206_155018_967_f7f68314.png",
     "revision": null
   }, {
-    "url": "assets/aistudio/file_00000000dbbc81fa9f04245509d31387_65d62878.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/file_00000000d3e472469764bf8399f031ba_7341f0ac.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/file_0000000086e482118efc05d09c48b9d9_ad066e56.png",
-    "revision": null
-  }, {
     "url": "assets/aistudio/file_000000005e788211aed962dba4833f7f_ddbea088.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/file_000000005064820b97ef52d9e13f1ccb_6321c806.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/file_000000003e90820bb7e4d543de97dd2c_611abbb4.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/file_00000000231081fa90f9fa75b3df4129_5cbb55bd.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/file_000000001df481fa9e5dda24382e4233_a6702580.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/file_0000000017bc8230b31133d004538268_0b08643f.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/file_0000000016d081fa875fc3f2b5278745_c461b4dd.png",
     "revision": null
   }, {
     "url": "assets/aistudio/eheh_20261206_155126_999_5d84f721.png",
@@ -206,12 +188,6 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/aistudio/__20261206_155240_085_52e1a53f.png",
     "revision": null
   }, {
-    "url": "assets/aistudio/Texture_dd1dd2e4_dd1dd2e4.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/Texture_dd1dd2e4.png",
-    "revision": null
-  }, {
     "url": "assets/aistudio/Sr_sorridente_20261206_155036_185_eca98fbf.png",
     "revision": null
   }, {
@@ -245,23 +221,17 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/aistudio/Balresss_2027_20261206_154514_286_3d46fdf4.png",
     "revision": null
   }, {
-    "url": "assets/aistudio/1772187855634_6e2f31a7.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/1000028711_f52a5c9e.png",
-    "revision": null
-  }, {
     "url": "apple-touch-icon.png",
-    "revision": "6ab04499e5d91fb4df1390e784b79b26"
+    "revision": "5f99a7769928f81a3e58c9f5741a23d4"
   }, {
     "url": "pwa-192x192.png",
-    "revision": "0fd5ec4c6cc1195f966506553274d60a"
+    "revision": "7946f56d5a9e02a0a2a4c02ea591d347"
   }, {
     "url": "pwa-512x512.png",
-    "revision": "f0472eeddafbe62d44d9c771d336eaa7"
+    "revision": "3581db34a822570db8971b2e8a278dd7"
   }, {
     "url": "pwa-maskable-512x512.png",
-    "revision": "eb8c853f93ad945d4bd100fb6c02d409"
+    "revision": "3581db34a822570db8971b2e8a278dd7"
   }, {
     "url": "manifest.webmanifest",
     "revision": "f8f54017823e25799e4142913eaf46a0"

@@ -90,7 +90,10 @@ export const ShopModal: React.FC<ShopModalProps> = ({
           {displayedCharacters.map((ch) => {
             const isOwned = save.purchasedCharacters.includes(ch.id);
             const isSelected = save.selectedCharacterId === ch.id;
-            const isLevelUnlocked = save.highestUnlockedLevel >= ch.unlockLevel;
+            const fpsLevel = save.fpsProfile?.level ?? 1;
+            const fpsReq = ch.fpsUnlockLevel ?? 0;
+            const isMilestoneLocked = fpsReq > 0 && fpsLevel < fpsReq;
+            const isLevelUnlocked = !isMilestoneLocked && save.highestUnlockedLevel >= ch.unlockLevel;
             const canAfford = save.coins >= ch.price;
 
             return (
@@ -99,6 +102,8 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                 className={`rounded-2xl p-4 border-2 flex flex-col justify-between transition-all ${
                   isSelected
                     ? 'bg-slate-800 border-emerald-400 shadow-lg'
+                    : fpsReq > 0
+                    ? 'bg-gradient-to-br from-amber-950/55 via-slate-950 to-orange-950/35 border-amber-400/75'
                     : ch.isCustom
                     ? 'bg-gradient-to-br from-purple-950/60 to-slate-950 border-purple-500/60'
                     : 'bg-slate-950/80 border-slate-700'
@@ -169,7 +174,13 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                   <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-400">
                     <span>السرعة: {Math.round(ch.speedMultiplier * 100)}%</span>
                     <span>القفز: {Math.round(ch.jumpMultiplier * 100)}%</span>
-                    <span>{ch.isCustom ? 'بطل مخصص' : `فتح: مرحلة ${ch.unlockLevel}`}</span>
+                    <span>
+                      {ch.isCustom
+                        ? 'بطل مخصص'
+                        : fpsReq > 0
+                        ? `مكافأة Lv.${fpsReq}`
+                        : `فتح: مرحلة ${ch.unlockLevel}`}
+                    </span>
                   </div>
                 </div>
 
@@ -188,6 +199,11 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                       <Check className="w-4 h-4" />
                       <span>{isSelected ? 'الشخصية النشطة' : 'اختيار الشخصية'}</span>
                     </button>
+                  ) : isMilestoneLocked ? (
+                    <div className="w-full py-2.5 rounded-xl bg-amber-950/60 border border-amber-500/40 text-amber-200 font-bold text-xs flex items-center justify-center gap-1.5">
+                      <Lock className="w-4 h-4 text-amber-400" />
+                      <span>سكن أسطوري — يُفتح مجاناً عند مستوى {fpsReq} (حالي: {fpsLevel})</span>
+                    </div>
                   ) : !isLevelUnlocked ? (
                     <div className="w-full py-2.5 rounded-xl bg-slate-800/80 border border-slate-700 text-slate-400 font-bold text-xs flex items-center justify-center gap-1.5">
                       <Lock className="w-4 h-4" />

@@ -6,9 +6,11 @@ interface SplashScreenProps {
   onFinish: () => void;
 }
 
+const SHAASHBOON_SPLASH_BANNER = '/assets/aistudio/file_000000005e788211aed962dba4833f7f_ddbea088.png';
+
 /**
- * Pure black entry screen with animated golden light rays (شعاع),
- * greeting «مرحباً بك في لعبة شعشبون» and crisp logo typography.
+ * Pure black horizontal entry screen featuring the official «شعشبون» artwork
+ * at game start, plus the dedicated Harb 3D variant.
  */
 export const SplashScreen: React.FC<SplashScreenProps> = ({
   variant = 'main',
@@ -47,20 +49,21 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   return (
     <div
       onClick={handleSkip}
-      className={`fixed inset-0 z-[70] flex flex-col items-center justify-center overflow-hidden bg-black transition-opacity duration-300 cursor-pointer select-none ${
+      dir="rtl"
+      className={`fixed inset-0 z-[70] flex flex-col items-center justify-center overflow-hidden bg-black transition-opacity duration-300 cursor-pointer select-none px-6 py-4 ${
         fadeOut ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
     >
       {/* Animated Radiant Golden / Crimson Light Rays (شعاع) */}
       <div className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden">
         <div
-          className={`w-[580px] h-[580px] rounded-full blur-3xl animate-pulse ${
+          className={`w-[540px] h-[540px] rounded-full blur-3xl ${
             isHarb ? 'bg-rose-600/20' : 'bg-amber-400/18'
           }`}
         />
         <svg
           viewBox="0 0 400 400"
-          className="absolute w-[620px] h-[620px] opacity-30 animate-[spin_18s_linear_infinite]"
+          className="absolute w-[620px] h-[620px] opacity-28 animate-[spin_18s_linear_infinite]"
           aria-hidden="true"
         >
           <defs>
@@ -80,51 +83,38 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         </svg>
       </div>
 
-      {/* Centered Greeting + Emblem + Wordmark */}
-      <div className="relative z-10 flex flex-col items-center text-center px-6">
-        <div className="mb-3 px-4 py-1.5 rounded-full bg-amber-400/12 border border-amber-400/35 text-xs sm:text-sm font-black text-amber-200 tracking-wide">
+      {/* Centered Horizontal Splash Content */}
+      <div className="relative z-10 flex flex-col items-center text-center">
+        <div className="mb-3 px-4 py-1 rounded-full bg-amber-400/12 border border-amber-400/35 text-xs sm:text-sm font-black text-amber-200 tracking-wide">
           {isHarb ? 'مرحباً بك في ساحة القتال الثلاثية' : 'مرحباً بك في لعبة شعشبون'}
         </div>
 
-        <div className="relative mb-5">
-          <div
-            className={`w-28 h-28 sm:w-32 sm:h-32 rounded-full p-1 shadow-2xl ${
-              isHarb
-                ? 'bg-gradient-to-br from-rose-500 via-amber-400 to-orange-600 shadow-rose-500/40'
-                : 'bg-gradient-to-br from-yellow-200 via-amber-400 to-orange-600 shadow-amber-400/45'
-            }`}
-          >
-            <div className="w-full h-full rounded-full bg-black flex items-center justify-center relative">
-              {isHarb ? (
+        {isHarb ? (
+          <div className="relative mb-4">
+            <div className="w-28 h-28 sm:w-32 sm:h-32 rounded-full p-1 shadow-2xl bg-gradient-to-br from-rose-500 via-amber-400 to-orange-600 shadow-rose-500/40">
+              <div className="w-full h-full rounded-full bg-black flex items-center justify-center">
                 <Crosshair className="w-14 h-14 text-amber-400" />
-              ) : (
-                <svg viewBox="0 0 120 120" className="w-20 h-20 drop-shadow-[0_0_14px_rgba(251,191,36,0.75)]">
-                  <defs>
-                    <radialGradient id="sunEmblemGrad" cx="50%" cy="50%" r="50%">
-                      <stop offset="0%" stopColor="#fef9c3" />
-                      <stop offset="60%" stopColor="#facc15" />
-                      <stop offset="100%" stopColor="#ea580c" />
-                    </radialGradient>
-                  </defs>
-                  {Array.from({ length: 8 }).map((_, idx) => (
-                    <polygon
-                      key={idx}
-                      points="60,6 66,28 54,28"
-                      fill="#fde047"
-                      transform={`rotate(${idx * 45} 60 60)`}
-                    />
-                  ))}
-                  <circle cx="60" cy="60" r="26" fill="url(#sunEmblemGrad)" />
-                  <polygon points="48,54 53,42 60,50 67,42 72,54" fill="#451a03" />
-                </svg>
-              )}
+              </div>
+            </div>
+            <Sparkles className="w-6 h-6 text-amber-300 absolute -top-1 -right-1" />
+          </div>
+        ) : (
+          <div className="relative mb-4">
+            <div className="w-44 h-44 sm:w-52 sm:h-52 rounded-3xl p-1 bg-gradient-to-br from-yellow-200 via-amber-400 to-orange-600 shadow-[0_0_48px_rgba(251,191,36,0.4)]">
+              <div className="w-full h-full rounded-[20px] overflow-hidden bg-zinc-950">
+                <img
+                  src={SHAASHBOON_SPLASH_BANNER}
+                  alt="شعشبون"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              </div>
             </div>
           </div>
-          <Sparkles className="w-6 h-6 text-amber-300 absolute -top-1 -right-1 animate-bounce" />
-        </div>
+        )}
 
         <h1
-          className={`text-6xl sm:text-8xl font-black tracking-tight text-transparent bg-clip-text ${
+          className={`text-4xl sm:text-6xl font-black tracking-tight text-transparent bg-clip-text ${
             isHarb
               ? 'bg-gradient-to-b from-amber-200 via-orange-400 to-rose-500'
               : 'bg-gradient-to-b from-yellow-100 via-amber-400 to-orange-500'
@@ -134,7 +124,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         </h1>
 
         <div
-          className={`mt-2 px-4 py-1 rounded-full border text-xs sm:text-sm font-black tracking-[0.22em] ${
+          className={`mt-1.5 px-4 py-0.5 rounded-full border text-[11px] sm:text-xs font-black tracking-[0.22em] ${
             isHarb
               ? 'bg-rose-500/15 border-rose-400/50 text-rose-300'
               : 'bg-amber-400/10 border-amber-400/40 text-amber-300'
@@ -143,7 +133,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           {isHarb ? 'HARB SHAASHBOON • 3D COMBAT' : 'SHAASHBOON'}
         </div>
 
-        <div className="mt-8 w-64 sm:w-80">
+        <div className="mt-5 w-64 sm:w-80">
           <div className="h-2.5 w-full rounded-full bg-zinc-900 border border-zinc-700 overflow-hidden p-0.5">
             <div
               className={`h-full rounded-full transition-all duration-75 ${
@@ -154,7 +144,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
               style={{ width: `${progress}%` }}
             />
           </div>
-          <div className="mt-2 flex items-center justify-between text-[11px] font-bold text-zinc-400">
+          <div className="mt-1.5 flex items-center justify-between text-[11px] font-bold text-zinc-400">
             <span className="flex items-center gap-1 text-amber-300">
               <Volume2 className="w-3.5 h-3.5" />
               {isHarb ? 'جارٍ تجهيز ساحة القتال واللوبي...' : 'اضغط للمتابعة'}

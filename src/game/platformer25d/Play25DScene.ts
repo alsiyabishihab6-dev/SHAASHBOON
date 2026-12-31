@@ -308,6 +308,7 @@ export class Play25DScene implements AssetTracker25D {
 
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    soundEngine.playBiomeIntro(this.level.world);
     this.pushHudSnapshot(true, 'idle');
   }
 
@@ -503,14 +504,16 @@ export class Play25DScene implements AssetTracker25D {
         rig.group.add(bg, hpFillMesh);
       }
       this.scene.add(rig.group);
+      const isMajorBoss = Boolean(en.isBoss && this.level.id % 10 === 0);
+      const bossMaxHp = isMajorBoss ? 8 : 5;
       this.enemies.push({
         def: en,
         rig,
         x: en.x,
         y: en.y,
         baseY: en.y,
-        hp: en.isBoss ? 5 : 1,
-        maxHp: en.isBoss ? 5 : 1,
+        hp: en.isBoss ? bossMaxHp : 1,
+        maxHp: en.isBoss ? bossMaxHp : 1,
         dir: 1,
         alive: true,
         roared: false,
@@ -828,7 +831,7 @@ export class Play25DScene implements AssetTracker25D {
     const jumpJustPressed = this.touchJumpQueued;
     this.touchJumpQueued = false;
     if (jumpJustPressed) {
-      this.jumpBufferTimer = 0.14;
+      this.jumpBufferTimer = 0.16;
     } else {
       this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
     }
@@ -949,7 +952,7 @@ export class Play25DScene implements AssetTracker25D {
           soundEngine.playLand();
         }
       }
-      this.coyoteTimer = 0.11;
+      this.coyoteTimer = 0.13;
       this.airJumpUsed = false;
       this.meteorSlamDiving = false;
     } else {

@@ -6,26 +6,45 @@ import { CHARACTERS, getCharacterById, registerNewCharacter } from './game/chara
 import { soundEngine } from './game/audio/soundEngine';
 import { jafaritoAudio } from './game/jafarito3d/jafaritoAudio';
 import { gamepadManager } from './game/input/gamepadManager';
-import { getWsUrl } from './game/network/serverUrl';
 import {
+  deleteCustomMapFromCloud,
   fetchCloudAccount,
+  fetchUserCustomMaps,
+  getActiveGuestIdentity,
+  GuestPlayerIdentity,
   registerOrUpdateUsernameAndSave,
   registerWithUsername,
+  saveCustomMapToCloud,
+  signInAsGuestWithUsername,
+  signInWithGoogleAccount,
   signInWithUsername,
   signOutAccount,
   subscribeAuth,
   syncCloudProgress,
 } from './game/firebase/firebaseClient';
 import {
+  createInitialShaashboonMeta,
+  ShaashboonArenaHostController,
+  ShaashboonArenaMeta,
+} from './game/network/ShaashboonArenaHostController';
+import { UnifiedRoomSession } from './game/network/UnifiedMultiplayerTransport';
+import {
+  addDailyChallengeProgress,
+  applyFpsMilestoneUnlocks,
+  createDailyChallengeState,
   createInitialSave,
   DEFAULT_FPS_PROFILE,
+  DEFAULT_FPS_STATS,
   evaluateAchievements,
+  evaluateFpsAchievements,
+  getTodayDateKey,
   loadSaveData,
   persistSaveData,
 } from './game/systems/saveSystem';
 import {
   AchievementDef,
   CharacterDef,
+  CustomMapDef,
   FpsGameMode,
   FpsMapId,
   FpsPlayerProfile,
@@ -42,6 +61,7 @@ import { FpsMatchResult } from './game/fps3d/HarbShaashboonEngine';
 import { invalidateCharacterHeadTexture } from './game/fps3d/textures3d';
 import { TitleOverlay } from './components/TitleOverlay';
 import { SplashScreen } from './components/SplashScreen';
+import { IntroVideoModal } from './components/IntroVideoModal';
 import { LoadingOverlay } from './components/LoadingOverlay';
 import { CharacterCreatorModal } from './components/CharacterCreatorModal';
 import { HarbLobbyView } from './components/HarbLobbyView';
@@ -50,7 +70,12 @@ import { GameHud } from './components/GameHud';
 import { TouchControls } from './components/TouchControls';
 import { LevelSelectModal } from './components/LevelSelectModal';
 import { ShopModal } from './components/ShopModal';
-import { OnlineModal } from './components/OnlineModal';
+import {
+  OnlineModal,
+  sanitizeShaashboonRoomSize,
+  ShaashboonBattleLaunchOpts,
+} from './components/OnlineModal';
+import { GameEntryModeModal, UnifiedModeSelection } from './components/GameEntryModeModal';
 import { AchievementsModal } from './components/AchievementsModal';
 import { SettingsModal } from './components/SettingsModal';
 import { GameOverModal, PauseModal, VictoryModal } from './components/GameModals';
@@ -89,11 +114,12 @@ const INITIAL_HUD: HudSnapshot = {
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<Shaashboon25DHost | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
+  const arenaControllerRef = useRef<ShaashboonArenaHostController | null>(null);
   const onlineRewardClaimedRef = useRef<boolean>(false);
 
   const [showSplash, setShowSplash] = useState(true);
   const [splashVariant, setSplashVariant] = useState<'main' | 'harb'>('main');
+  const [showIntroVideo, setShowIntroVideo] = useState(false);
   const [loadingState, setLoadingState] = useState<{ message: string; subtitle?: string } | null>(null);
   const loadingTimerRef = useRef<number | null>(null);
   const [showCreator, setShowCreator] = useState(false);
@@ -102,7 +128,11 @@ export default function App() {
   const [harbSession, setHarbSession] = useState<{
     mode: FpsGameMode;
     mapId: FpsMapId;
+    customMapData?: CustomMapDef | null;
     roomCode: string;
+    transportMode?: 'solo' | 'online' | 'bluetooth';
+    bluetoothRole?: 'host' | 'join';
+    bluetoothEndpointId?: string;
     wmPlayerWeapon: FpsWeaponId;
     customDurationSec?: number;
     customNoBots?: boolean;
@@ -110,7 +140,9 @@ export default function App() {
   }>({
     mode: 'battle_royale',
     mapId: 'volcanic_fortress',
+    customMapData: null,
     roomCode: 'PUB_BATTLE_ROYALE',
+    transportMode: 'solo',
     wmPlayerWeapon: 'm416',
   });
 
@@ -159,9 +191,16 @@ export default function App() {
   const onlineUsernameRef = useRef<string | null>(null);
   onlineUsernameRef.current = onlineUsername;
 
+  const [guestIdentity, setGuestIdentity] = useState<GuestPlayerIdentity | null>(() =>
+    getActiveGuestIdentity()
+  );
+  const guestIdentityRef = useRef<GuestPlayerIdentity | null>(guestIdentity);
+  guestIdentityRef.current = guestIdentity;
+
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [onlineInitialTab, setOnlineInitialTab] = useState<'arena' | 'friends'>('arena');
+  const [onlineInitialTab, setOnlineInitialTab] = useState<'arena' | 'friends' | 'bluetooth'>('arena');
+  const [showShaashboonEntry, setShowShaashboonEntry] = useState(false);
 
   // Online Boss Room State
   const [onlineRoomState, setOnlineRoomState] = useState<OnlineRoomStatePayload | null>(null);
@@ -193,10 +232,17 @@ export default function App() {
     const unsub = subscribeAuth(async (user) => {
       setAuthUser(user);
       if (!user) {
-        setOnlineUsername(null);
+        const g = getActiveGuestIdentity();
+        setOnlineUsername(g ? g.username : null);
         return;
       }
       setAuthError(null);
+      if (user.isAnonymous) {
+        const g = getActiveGuestIdentity();
+        const guestName = g?.username || user.displayName?.trim() || 'ضيف_شعشبون';
+        setOnlineUsername(guestName);
+        return;
+      }
       try {
         const cloud = await fetchCloudAccount(user.uid);
         if (cloud && cloud.username) {
@@ -223,13 +269,51 @@ export default function App() {
               },
             };
           });
-        } else if (user.displayName && user.displayName.trim().length >= 2) {
-          const ensured = await registerOrUpdateUsernameAndSave(
-            user,
-            user.displayName.trim().slice(0, 24),
-            saveRef.current
-          );
+        } else {
+          const baseName = (
+            user.displayName?.trim() ||
+            user.email?.split('@')[0]?.trim() ||
+            'بطل_شعشبون'
+          )
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 18);
+          const safeBase = baseName.length >= 2 ? baseName : `بطل_${user.uid.slice(0, 4)}`;
+          let ensured;
+          try {
+            ensured = await registerOrUpdateUsernameAndSave(user, safeBase, saveRef.current);
+          } catch {
+            ensured = await registerOrUpdateUsernameAndSave(
+              user,
+              `${safeBase.slice(0, 19)}_${user.uid.slice(0, 4).toUpperCase()}`,
+              saveRef.current
+            );
+          }
           setOnlineUsername(ensured.username);
+          commitSave((prev) => ({
+            ...prev,
+            googleProfile: {
+              connected: true,
+              playerName: ensured.username,
+              lastSyncedAt: new Date().toISOString(),
+            },
+          }));
+        }
+
+        const cloudMaps = await fetchUserCustomMaps(user.uid).catch(() => []);
+        if (cloudMaps.length > 0) {
+          commitSave((prev) => {
+            const merged = new Map<string, CustomMapDef>();
+            for (const m of prev.customMaps ?? []) merged.set(m.id, m);
+            for (const m of cloudMaps) {
+              const ex = merged.get(m.id);
+              if (!ex || m.updatedAtMs >= ex.updatedAtMs) merged.set(m.id, m);
+            }
+            return {
+              ...prev,
+              customMaps: Array.from(merged.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs),
+            };
+          });
         }
       } catch {
         // Cloud account sync deferred until user completes profile
@@ -358,26 +442,30 @@ export default function App() {
               ? Math.min(existing.bestTimeSec, res.elapsedSec)
               : res.elapsedSec;
             const stars = Math.max(existing?.stars ?? 0, res.stars);
-            const nextUnlocked = Math.min(100, Math.max(prev.highestUnlockedLevel, res.levelId + 1));
+            const nextUnlocked = Math.min(120, Math.max(prev.highestUnlockedLevel, res.levelId + 1));
+            const totalGained = res.coinsCollected + res.rewardCoins;
 
-            return {
-              ...prev,
-              coins: prev.coins + res.coinsCollected + res.rewardCoins,
-              highestUnlockedLevel: nextUnlocked,
-              totalSecretsFound: prev.totalSecretsFound + res.secretsFound,
-              completedLevels: {
-                ...prev.completedLevels,
-                [res.levelId]: {
-                  completed: true,
-                  bestCoins,
-                  totalCoins: res.totalCoins,
-                  bestTimeSec,
-                  stars,
+            return addDailyChallengeProgress(
+              {
+                ...prev,
+                coins: prev.coins + totalGained,
+                highestUnlockedLevel: nextUnlocked,
+                totalSecretsFound: prev.totalSecretsFound + res.secretsFound,
+                completedLevels: {
+                  ...prev.completedLevels,
+                  [res.levelId]: {
+                    completed: true,
+                    bestCoins,
+                    totalCoins: res.totalCoins,
+                    bestTimeSec,
+                    stars,
+                  },
                 },
               },
-            };
+              totalGained
+            );
           });
-          setScreen(res.levelId >= 100 ? 'level100' : 'victory');
+          setScreen(res.levelId >= 120 ? 'level100' : 'victory');
         },
         onGameOver: () => {
           setScreen('gameover');
@@ -393,7 +481,8 @@ export default function App() {
         loadingTimerRef.current = null;
       }
       soundEngine.stopMusic();
-      wsRef.current?.close();
+      arenaControllerRef.current?.dispose();
+      arenaControllerRef.current = null;
       engine.dispose();
       engineRef.current = null;
     };
@@ -415,12 +504,9 @@ export default function App() {
   );
 
   const closeOnlineSocket = useCallback(() => {
-    if (wsRef.current) {
-      if (wsRef.current.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({ type: 'leave_room', payload: {} }));
-      }
-      wsRef.current.close();
-      wsRef.current = null;
+    if (arenaControllerRef.current) {
+      arenaControllerRef.current.dispose();
+      arenaControllerRef.current = null;
     }
     setOnlineRoomState(null);
   }, []);
@@ -452,115 +538,132 @@ export default function App() {
   }, [closeOnlineSocket]);
 
   const startOnlineBattle = useCallback(
-    (roomCode: string, mode: OnlineGameMode, boss: OnlineBossDef) => {
-      const user = authUserRef.current;
-      const uname = onlineUsernameRef.current;
-      if (!user || !uname) return;
+    async (
+      roomCode: string,
+      mode: OnlineGameMode,
+      boss: OnlineBossDef,
+      transportOpts?: Omit<ShaashboonBattleLaunchOpts, 'roomCode' | 'mode' | 'boss'>
+    ): Promise<boolean> => {
+      const tMode = transportOpts?.transportMode ?? 'online';
+      const uid =
+        tMode === 'online'
+          ? authUserRef.current?.uid
+          : authUserRef.current?.uid || guestIdentityRef.current?.uid;
+      const uname =
+        onlineUsernameRef.current ||
+        guestIdentityRef.current?.username ||
+        saveRef.current.googleProfile?.playerName ||
+        'بطل_شعشبون';
+
+      if (tMode === 'online' && !authUserRef.current) {
+        setAuthError(
+          'اللعب أونلاين عبر الإنترنت يتطلب تسجيل الدخول بحساب جوجل أو اسم المستخدم وكلمة المرور.'
+        );
+        return false;
+      }
+      if (!uid || !uname) {
+        setAuthError('يرجى اختيار اسم لاعب أولاً.');
+        return false;
+      }
 
       closeOnlineSocket();
       soundEngine.unlock();
       soundEngine.playUiClick();
-      setDrawer('none');
+      setAuthError(null);
       onlineRewardClaimedRef.current = false;
 
-      const ws = new WebSocket(getWsUrl('/ws/boss-arena'));
-      wsRef.current = ws;
+      try {
+        const session = await UnifiedRoomSession.connect<ShaashboonArenaMeta>({
+          mode: tMode,
+          game: 'shaashboon_25d',
+          roomCode,
+          maxPlayers: sanitizeShaashboonRoomSize(
+            transportOpts?.maxPlayers ?? (mode === '1v1' ? 2 : 4)
+          ),
+          player: {
+            uid,
+            username: uname,
+            characterId: saveRef.current.selectedCharacterId,
+            hp: 100,
+            maxHp: 100,
+            x: 280,
+            y: 520,
+            facing: 1,
+            anim: 'idle',
+          },
+          initialMeta: createInitialShaashboonMeta(mode, boss),
+          bluetoothRole: transportOpts?.bluetoothRole,
+          bluetoothEndpointId: transportOpts?.bluetoothEndpointId,
+        });
 
-      ws.addEventListener('open', () => {
-        ws.send(
-          JSON.stringify({
-            type: 'join_room',
-            payload: {
-              roomCode,
-              mode,
-              bossId: boss.id,
-              uid: user.uid,
-              username: uname,
-              characterId: saveRef.current.selectedCharacterId,
-            },
-          })
-        );
-      });
+        setDrawer('none');
+        setShowShaashboonEntry(false);
 
-      ws.addEventListener('message', (ev) => {
-        try {
-          const parsed = JSON.parse(String(ev.data)) as {
-            type?: string;
-            payload?: OnlineRoomStatePayload;
-          };
-          if (parsed.type === 'room_state' && parsed.payload) {
-            const st = parsed.payload;
-            setOnlineRoomState(st);
-            engineRef.current?.updateOnlineArenaState(st);
+        const controller = new ShaashboonArenaHostController(session, (st) => {
+          setOnlineRoomState(st);
+          engineRef.current?.updateOnlineArenaState(st);
 
-            if (st.status === 'victory' && !onlineRewardClaimedRef.current) {
-              onlineRewardClaimedRef.current = true;
-              const me = st.players.find((pl) => pl.id === user.uid);
-              const didWin = st.mode === 'coop_boss' || (me && st.winnerTeam === me.team);
-              if (didWin) {
-                soundEngine.playVictory();
-                commitSave((prev) => ({
-                  ...prev,
-                  coins: prev.coins + st.rewardCoins,
-                  totalBossesDefeated:
-                    st.mode === 'coop_boss'
-                      ? (prev.totalBossesDefeated ?? 0) + 1
-                      : prev.totalBossesDefeated ?? 0,
-                }));
-              }
+          if (st.status === 'victory' && !onlineRewardClaimedRef.current) {
+            onlineRewardClaimedRef.current = true;
+            const me = st.players.find((pl) => pl.id === session.myUid);
+            const didWin = st.mode === 'coop_boss' || (me && st.winnerTeam === me.team);
+            if (didWin) {
+              soundEngine.playVictory();
+              commitSave((prev) => ({
+                ...prev,
+                coins: prev.coins + st.rewardCoins,
+                totalBossesDefeated:
+                  st.mode === 'coop_boss'
+                    ? (prev.totalBossesDefeated ?? 0) + 1
+                    : prev.totalBossesDefeated ?? 0,
+              }));
             }
           }
-        } catch {
-          // ignore malformed messages
-        }
-      });
+        });
+        arenaControllerRef.current = controller;
 
-      const pvpArenaBiome = mode === '1v1' ? 'islands' : mode === '2v2' ? 'castles' : boss.biome;
-      const modeTitle =
-        mode === '1v1' ? 'مواجهة 1 ضد 1' : mode === '2v2' ? 'تحدي فرق 2 ضد 2' : boss.nameAr;
+        // Always respect the existing room's authoritative mode/biome/boss when joining
+        const resolvedMeta = session.getSnapshot().meta;
+        const resolvedMode = resolvedMeta?.mode ?? mode;
+        const pvpArenaBiome =
+          resolvedMeta?.biome ??
+          (resolvedMode === '1v1' ? 'islands' : resolvedMode === '2v2' ? 'castles' : boss.biome);
+        const modeTitle =
+          resolvedMeta?.bossNameAr ??
+          (resolvedMode === '1v1'
+            ? 'مواجهة 1 ضد 1'
+            : resolvedMode === '2v2'
+            ? 'تحدي فرق 2 ضد 2'
+            : boss.nameAr);
 
-      setScreen('online_arena');
-      engineRef.current?.startOnlineBoss({
-        localUid: user.uid,
-        localUsername: uname,
-        mode,
-        biome: pvpArenaBiome,
-        bossNameAr: modeTitle,
-        callbacks: {
-          onHudUpdate: (snapshot) => setHud(snapshot),
-          onPlayerStateUpdate: (st) => {
-            if (ws.readyState === WebSocket.OPEN) {
-              ws.send(
-                JSON.stringify({
-                  type: 'player_state',
-                  payload: { ...st, characterId: saveRef.current.selectedCharacterId },
-                })
-              );
-            }
+        setScreen('online_arena');
+        engineRef.current?.startOnlineBoss({
+          localUid: session.myUid,
+          localUsername: uname,
+          mode: resolvedMode,
+          biome: pvpArenaBiome,
+          bossNameAr: modeTitle,
+          callbacks: {
+            onHudUpdate: (snapshot) => setHud(snapshot),
+            onPlayerStateUpdate: (st) => {
+              controller.sendLocalPlayerState({
+                ...st,
+                characterId: saveRef.current.selectedCharacterId,
+              });
+            },
+            onAttackBoss: (damage) => controller.sendAttackBoss(damage),
+            onPlayerHurt: (damage) => controller.sendPlayerHurt(damage),
+            onFireShot: (shot) => controller.sendFireShot(shot),
+            onMeleeHit: (targetId, damage) => controller.sendMeleeHit(targetId, damage),
           },
-          onAttackBoss: (damage) => {
-            if (ws.readyState === WebSocket.OPEN) {
-              ws.send(JSON.stringify({ type: 'attack_boss', payload: { damage } }));
-            }
-          },
-          onPlayerHurt: (damage) => {
-            if (ws.readyState === WebSocket.OPEN) {
-              ws.send(JSON.stringify({ type: 'player_hurt', payload: { damage } }));
-            }
-          },
-          onFireShot: (shot) => {
-            if (ws.readyState === WebSocket.OPEN) {
-              ws.send(JSON.stringify({ type: 'fire_shot', payload: shot }));
-            }
-          },
-          onMeleeHit: (targetId, damage) => {
-            if (ws.readyState === WebSocket.OPEN) {
-              ws.send(JSON.stringify({ type: 'melee_hit', payload: { targetId, damage } }));
-            }
-          },
-        },
-      });
-      soundEngine.startMusic('play');
+        });
+        soundEngine.startMusic('play');
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'تعذر الاتصال بالغرفة.';
+        setAuthError(msg);
+        return false;
+      }
     },
     [closeOnlineSocket, commitSave]
   );
@@ -588,6 +691,7 @@ export default function App() {
         screenRef.current === 'menu' &&
         drawerRef.current === 'none' &&
         !showSplash &&
+        !showIntroVideo &&
         !showCreator
       ) {
         e.preventDefault();
@@ -596,7 +700,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [goMainMenu, showCreator, showSplash, startLevel, togglePause]);
+  }, [goMainMenu, showCreator, showIntroVideo, showSplash, startLevel, togglePause]);
 
   const handleToggleMusic = () => {
     soundEngine.unlock();
@@ -639,6 +743,27 @@ export default function App() {
       selectedCharacterId: ch.id,
     }));
     engineRef.current?.setSelectedCharacter(ch.id);
+  };
+
+  const handleLoginWithGoogle = async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const { account } = await signInWithGoogleAccount(saveRef.current);
+      setOnlineUsername(account.username);
+      commitSave((prev) => ({
+        ...prev,
+        googleProfile: {
+          connected: true,
+          playerName: account.username,
+          lastSyncedAt: new Date().toISOString(),
+        },
+      }));
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'تعذر تسجيل الدخول بحساب جوجل.');
+    } finally {
+      setAuthBusy(false);
+    }
   };
 
   const handleLoginWithUsername = async (username: string, password: string) => {
@@ -705,11 +830,34 @@ export default function App() {
     }
   };
 
+  const handleGuestLogin = async (guestName: string) => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const ident = await signInAsGuestWithUsername(guestName);
+      setGuestIdentity(ident);
+      setOnlineUsername(ident.username);
+      commitSave((prev) => ({
+        ...prev,
+        googleProfile: {
+          connected: true,
+          playerName: ident.username,
+          lastSyncedAt: new Date().toISOString(),
+        },
+      }));
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'تعذر الدخول كضيف.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
   const handleSignOut = async () => {
     setAuthBusy(true);
     setAuthError(null);
     try {
       await signOutAccount();
+      setGuestIdentity(null);
       setOnlineUsername(null);
       commitSave((prev) => ({
         ...prev,
@@ -831,12 +979,52 @@ export default function App() {
     }));
   };
 
+  const handleSaveCustomMap = async (mapDef: CustomMapDef) => {
+    commitSave((prev) => {
+      const list = (prev.customMaps ?? []).filter((m) => m.id !== mapDef.id);
+      return {
+        ...prev,
+        customMaps: [mapDef, ...list],
+        fpsProfile: {
+          ...(prev.fpsProfile ?? DEFAULT_FPS_PROFILE),
+          selectedMapId: 'custom_map',
+          selectedCustomMapId: mapDef.id,
+        },
+      };
+    });
+    const uid = authUserRef.current?.uid;
+    if (uid) {
+      await saveCustomMapToCloud(uid, mapDef).catch(() => {});
+    }
+  };
+
+  const handleDeleteCustomMap = async (mapId: string) => {
+    commitSave((prev) => {
+      const remaining = (prev.customMaps ?? []).filter((m) => m.id !== mapId);
+      const fp = prev.fpsProfile ?? DEFAULT_FPS_PROFILE;
+      const resetMap =
+        fp.selectedCustomMapId === mapId
+          ? { selectedCustomMapId: remaining[0]?.id ?? null, selectedMapId: remaining[0] ? ('custom_map' as const) : ('auto' as const) }
+          : {};
+      return {
+        ...prev,
+        customMaps: remaining,
+        fpsProfile: { ...fp, ...resetMap },
+      };
+    });
+    const uid = authUserRef.current?.uid;
+    if (uid) {
+      await deleteCustomMapFromCloud(uid, mapId).catch(() => {});
+    }
+  };
+
   const handleFpsMatchResult = (res: FpsMatchResult) => {
     commitSave((prev) => {
       const fp = prev.fpsProfile ?? DEFAULT_FPS_PROFILE;
+      const prevStats = { ...DEFAULT_FPS_STATS, ...(fp.stats ?? {}) };
       const nextXp = fp.xp + res.xpEarned;
       const nextLevel = 1 + Math.floor(nextXp / 100);
-      return {
+      const nextSave: SaveData = {
         ...prev,
         coins: prev.coins + res.coinsEarned,
         fpsProfile: {
@@ -846,9 +1034,47 @@ export default function App() {
           rankPoints: Math.max(0, fp.rankPoints + res.rpDelta),
           kills: fp.kills + res.kills,
           wins: fp.wins + (res.won ? 1 : 0),
+          stats: {
+            matchesPlayed: prevStats.matchesPlayed + 1,
+            headshots: prevStats.headshots + (res.headshots ?? 0),
+            bestKillstreak: Math.max(prevStats.bestKillstreak, res.bestKillstreak ?? 0),
+            survivalBestWave: Math.max(prevStats.survivalBestWave, res.survivalWave ?? 0),
+            dominationCaptures: prevStats.dominationCaptures + (res.dominationCaptures ?? 0),
+            totalDamage: prevStats.totalDamage + (res.damageDealt ?? 0),
+          },
+        },
+      };
+      const withMilestones = applyFpsMilestoneUnlocks(nextSave).save;
+      const withDaily = addDailyChallengeProgress(withMilestones, res.coinsEarned);
+      return evaluateFpsAchievements(withDaily).save;
+    });
+  };
+
+  const handleClaimDailyChest = (): number | null => {
+    const today = getTodayDateKey();
+    const curDaily =
+      saveRef.current.dailyChallenge?.dateKey === today
+        ? saveRef.current.dailyChallenge
+        : createDailyChallengeState(today);
+    if (!curDaily.completed || curDaily.claimedChest) return null;
+    const reward = 180 + Math.floor(Math.random() * 140);
+    soundEngine.unlock();
+    soundEngine.playChestOpen();
+    commitSave((prev) => {
+      const dc =
+        prev.dailyChallenge?.dateKey === today ? prev.dailyChallenge : createDailyChallengeState(today);
+      return {
+        ...prev,
+        coins: prev.coins + reward,
+        prizeChestsOpened: (prev.prizeChestsOpened ?? 0) + 1,
+        dailyChallenge: {
+          ...dc,
+          completed: true,
+          claimedChest: true,
         },
       };
     });
+    return reward;
   };
 
   const selectedChar = getCharacterById(save.selectedCharacterId);
@@ -858,7 +1084,7 @@ export default function App() {
 
   return (
     <div
-      className="relative w-screen h-screen overflow-hidden bg-slate-950 select-none"
+      className="relative w-screen h-dvh overflow-hidden bg-slate-950 select-none"
       style={
         isPortrait
           ? {
@@ -879,7 +1105,12 @@ export default function App() {
           return;
         }
         soundEngine.unlock();
-        if (screen === 'menu' && !showSplash && save.settings.musicEnabled) {
+        if (
+          screen === 'menu' &&
+          !showSplash &&
+          !showIntroVideo &&
+          save.settings.musicEnabled
+        ) {
           soundEngine.startMusic('menu');
         }
       }}
@@ -909,10 +1140,18 @@ export default function App() {
         <TitleOverlay
           save={save}
           selectedCharacter={selectedChar}
-          onlineUsername={onlineUsername}
-          isSignedIn={Boolean(authUser)}
+          onlineUsername={onlineUsername || guestIdentity?.username || null}
+          isSignedIn={Boolean(authUser || guestIdentity)}
           psControllerName={psControllerName}
-          onPlay={() => startLevel(save.highestUnlockedLevel)}
+          onPlay={() => {
+            soundEngine.playUiClick();
+            setShowShaashboonEntry(true);
+          }}
+          onWatchIntro={() => {
+            soundEngine.unlock();
+            soundEngine.playUiClick();
+            setShowIntroVideo(true);
+          }}
           onOpenLevels={() => {
             soundEngine.playUiClick();
             setDrawer('levels');
@@ -943,6 +1182,7 @@ export default function App() {
             setDrawer('settings');
           }}
           onToggleMusic={handleToggleMusic}
+          onClaimDailyChest={handleClaimDailyChest}
         />
       )}
 
@@ -1037,7 +1277,9 @@ export default function App() {
 
           {/* Victory / Defeat Overlay for Online 1v1, 2v2, and Co-op Boss */}
           {(onlineRoomState.status === 'victory' || onlineRoomState.status === 'defeat') && (() => {
-            const me = onlineRoomState.players.find((pl) => pl.id === authUser?.uid);
+            const activeLocalUid =
+              arenaControllerRef.current?.getLocalUid() || authUser?.uid || guestIdentity?.uid;
+            const me = onlineRoomState.players.find((pl) => pl.id === activeLocalUid);
             const didWin =
               onlineRoomState.status === 'victory' &&
               (onlineRoomState.mode === 'coop_boss' || (me && onlineRoomState.winnerTeam === me.team));
@@ -1092,7 +1334,7 @@ export default function App() {
                     <button
                       onClick={() => {
                         onlineRewardClaimedRef.current = false;
-                        wsRef.current?.send(JSON.stringify({ type: 'restart_battle', payload: {} }));
+                        arenaControllerRef.current?.sendRestartBattle();
                       }}
                       className="py-3 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black flex items-center justify-center gap-1.5 cursor-pointer"
                     >
@@ -1132,7 +1374,7 @@ export default function App() {
           stars={victoryInfo.stars}
           elapsedSec={victoryInfo.elapsedSec}
           isLevel100={screen === 'level100'}
-          onNextLevel={() => startLevel(Math.min(100, victoryInfo.levelId + 1))}
+          onNextLevel={() => startLevel(Math.min(120, victoryInfo.levelId + 1))}
           onReplay={() => startLevel(victoryInfo.levelId)}
           onMainMenu={goMainMenu}
         />
@@ -1202,13 +1444,17 @@ export default function App() {
           ownedCharacterIds={save.purchasedCharacters}
           coins={save.coins}
           fpsProfile={save.fpsProfile ?? DEFAULT_FPS_PROFILE}
+          customMaps={save.customMaps ?? []}
           settings={save.settings}
           psConnected={Boolean(psControllerName)}
-          isSignedIn={Boolean(authUser)}
-          onlineUsername={onlineUsername}
-          authUid={authUser?.uid ?? null}
+          isSignedIn={Boolean(authUser || guestIdentity)}
+          isFirebaseAuthed={Boolean(authUser)}
+          onlineUsername={onlineUsername || guestIdentity?.username || null}
+          authUid={authUser?.uid ?? guestIdentity?.uid ?? null}
           authBusy={authBusy}
           authError={authError}
+          onLoginWithGoogle={handleLoginWithGoogle}
+          onGuestLogin={handleGuestLogin}
           onLoginWithUsername={handleLoginWithUsername}
           onRegisterWithUsername={handleRegisterWithUsername}
           onSignOut={handleSignOut}
@@ -1222,7 +1468,15 @@ export default function App() {
             setEditingCharacter(charDef);
             setShowCreator(true);
           }}
+          onSaveCustomMap={handleSaveCustomMap}
+          onDeleteCustomMap={handleDeleteCustomMap}
           onUpdateFpsProfile={handleUpdateFpsProfile}
+          onSpendCoins={(amount) =>
+            commitSave((prev) => ({ ...prev, coins: Math.max(0, prev.coins - Math.max(0, amount)) }))
+          }
+          onRewardCoins={(amount) =>
+            commitSave((prev) => ({ ...prev, coins: prev.coins + Math.max(0, amount) }))
+          }
           onUpdateSettings={handleUpdateSettings}
           onStartMatch={(opts) => {
             runWithLoading('جاري الدخول إلى ساحة المعركة...', 'تجهيز الخريطة والمقاتلين', () => {
@@ -1244,16 +1498,28 @@ export default function App() {
           fpsProfile={save.fpsProfile ?? DEFAULT_FPS_PROFILE}
           mode={harbSession.mode}
           mapId={harbSession.mapId}
+          customMapData={
+            harbSession.customMapData ??
+            (harbSession.mapId === 'custom_map'
+              ? (save.customMaps ?? []).find(
+                  (m) => m.id === (save.fpsProfile?.selectedCustomMapId ?? '')
+                ) ?? (save.customMaps ?? [])[0] ?? null
+              : null)
+          }
           roomCode={harbSession.roomCode}
+          transportMode={harbSession.transportMode}
+          bluetoothRole={harbSession.bluetoothRole}
+          bluetoothEndpointId={harbSession.bluetoothEndpointId}
           wmPlayerWeapon={harbSession.wmPlayerWeapon}
           customDurationSec={harbSession.customDurationSec}
           customNoBots={harbSession.customNoBots}
           preferredTeam={harbSession.preferredTeam}
-          authUid={authUser?.uid ?? null}
-          onlineUsername={onlineUsername}
+          authUid={authUser?.uid ?? guestIdentity?.uid ?? null}
+          onlineUsername={onlineUsername || guestIdentity?.username || null}
           settings={save.settings}
           psConnected={Boolean(psControllerName)}
           onUpdateSettings={handleUpdateSettings}
+          onUpdateFpsProfile={handleUpdateFpsProfile}
           onDeductRp={handleDeductRp}
           onSelectCharacter={handleSelectCharacter}
           onRewardCoins={(coins) =>
@@ -1286,9 +1552,12 @@ export default function App() {
             psConnected={Boolean(psControllerName)}
             isCoarsePointer={isCoarsePointer}
             authUser={authUser}
+            guestIdentity={guestIdentity}
             onlineUsername={onlineUsername}
             authBusy={authBusy}
             authError={authError}
+            onLoginWithGoogle={handleLoginWithGoogle}
+            onGuestLogin={handleGuestLogin}
             onLoginWithUsername={handleLoginWithUsername}
             onRegisterWithUsername={handleRegisterWithUsername}
             onSignOut={handleSignOut}
@@ -1305,21 +1574,28 @@ export default function App() {
       {screen === 'chains_3d' && (
         <div className="fixed inset-0 z-40 bg-slate-950">
           <ChainsGameView
-            uid={authUser?.uid || `local_${save.googleProfile.playerName || 'hero'}`}
-            username={onlineUsername || save.googleProfile.playerName || 'بطل شعشبون'}
+            uid={authUser?.uid || guestIdentity?.uid || `local_${save.googleProfile.playerName || 'hero'}`}
+            username={onlineUsername || guestIdentity?.username || save.googleProfile.playerName || 'بطل شعشبون'}
             authUser={authUser}
+            isSignedIn={Boolean(authUser || guestIdentity)}
+            isFirebaseAuthed={Boolean(authUser)}
             authBusy={authBusy}
             authError={authError}
             selectedCharacterId={save.selectedCharacterId}
             unlockedCharacters={save.unlockedCharacters}
             settings={save.settings}
             isCoarsePointer={isCoarsePointer}
+            onLoginWithGoogle={handleLoginWithGoogle}
+            onGuestLogin={handleGuestLogin}
             onLoginWithUsername={handleLoginWithUsername}
             onRegisterWithUsername={handleRegisterWithUsername}
             onSignOut={handleSignOut}
             onSaveUsername={handleSaveUsername}
             onUpdateSettings={handleUpdateSettings}
             onSelectCharacter={handleSelectCharacter}
+            onRewardCoins={(coins) =>
+              commitSave((prev) => ({ ...prev, coins: prev.coins + coins }))
+            }
             onExitToMenu={() => {
               engineRef.current?.setPaused(false);
               goMainMenu();
@@ -1328,22 +1604,69 @@ export default function App() {
         </div>
       )}
 
+      {showShaashboonEntry && (
+        <GameEntryModeModal
+          gameId="shaashboon_25d"
+          gameTitleAr="الشعشبون 2.5D — اختر طريقة اللعب"
+          gameSubtitleAr="اختر اللعب الفردي عبر 120 مرحلة في 10 عوالم، أو اللعب أونلاين عبر Firebase، أو بلوتوث بدون إنترنت"
+          username={onlineUsername || guestIdentity?.username || save.googleProfile?.playerName || 'بطل_شعشبون'}
+          isFirebaseAuthenticated={Boolean(authUser)}
+          accentColor="sky"
+          defaultRoomPrefix="PVP"
+          externalError={authError}
+          onSelectSolo={() => {
+            setShowShaashboonEntry(false);
+            startLevel(save.highestUnlockedLevel);
+          }}
+          onStartMultiplayer={(sel: UnifiedModeSelection) => {
+            const defaultBoss: OnlineBossDef = {
+              id: 'forest_overlord',
+              nameAr: 'زعيم الغابة الأعظم',
+              titleAr: 'حارس الغابات العتيقة',
+              maxHp: 1800,
+              rewardCoins: 150,
+              biome: 'forest',
+              primaryColor: 0x16a34a,
+              accentColor: 0xfacc15,
+            };
+            const requestedMode =
+              (sel.roomMeta?.mode as OnlineGameMode | undefined) ?? '1v1';
+            return startOnlineBattle(sel.roomCode || 'PVP101', requestedMode, defaultBoss, {
+              transportMode: sel.transportMode ?? 'online',
+              bluetoothRole: sel.bluetoothRole,
+              bluetoothEndpointId: sel.bluetoothEndpointId,
+            });
+          }}
+          onOpenAuth={() => {
+            setShowShaashboonEntry(false);
+            setOnlineInitialTab('arena');
+            setDrawer('online');
+          }}
+          onClose={() => setShowShaashboonEntry(false)}
+        />
+      )}
+
       {drawer === 'online' && (
         <OnlineModal
-          isSignedIn={Boolean(authUser)}
-          authUid={authUser?.uid ?? null}
-          username={onlineUsername}
+          isSignedIn={Boolean(authUser || guestIdentity)}
+          isFirebaseAuthed={Boolean(authUser)}
+          authUid={authUser?.uid ?? guestIdentity?.uid ?? null}
+          username={onlineUsername || guestIdentity?.username || null}
           accountAvatarId={save.accountAvatarId ?? save.selectedCharacterId}
           selectedCharacterId={save.selectedCharacterId}
           initialTab={onlineInitialTab}
           authBusy={authBusy}
           authError={authError}
+          onLoginWithGoogle={handleLoginWithGoogle}
+          onGuestLogin={handleGuestLogin}
           onLoginWithUsername={handleLoginWithUsername}
           onRegisterWithUsername={handleRegisterWithUsername}
           onSaveUsername={handleSaveUsername}
           onSelectAccountAvatar={handleSelectAccountAvatar}
           onSignOut={handleSignOut}
-          onStartOnlineBattle={startOnlineBattle}
+          onStartOnlineBattle={(roomCode, mode, boss, opts) => {
+            void startOnlineBattle(roomCode, mode, boss, opts);
+          }}
           onClose={() => {
             soundEngine.playUiClick();
             setDrawer('none');
@@ -1384,6 +1707,14 @@ export default function App() {
             </span>
           </div>
         </div>
+      )}
+
+      {showIntroVideo && (
+        <IntroVideoModal
+          onClose={() => {
+            setShowIntroVideo(false);
+          }}
+        />
       )}
 
       {loadingState && (

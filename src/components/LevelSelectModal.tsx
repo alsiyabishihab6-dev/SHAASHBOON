@@ -39,16 +39,16 @@ export const LevelSelectModal: React.FC<LevelSelectModalProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 border-b border-slate-800">
           <div>
             <h2 className="text-xl sm:text-2xl font-black text-amber-300">
-              خريطة المغامرة والمراحل (1 – 100)
+              خريطة المغامرة والمراحل (1 – 120)
             </h2>
             <p className="text-xs text-slate-400">
-              8 عوالم متتابعة · زعيم ضخم في نهاية كل عالم · التقدم يُفتح تلقائياً عند الفوز
+              10 عوالم متتابعة · زعيم ضخم في نهاية كل عالم · التقدم يُفتح تلقائياً عند الفوز
             </p>
           </div>
           <div className="flex items-center gap-2.5">
             <div className="bg-slate-950 border border-amber-400/40 rounded-xl px-3 py-1.5 text-xs font-black text-amber-300 tabular-nums flex items-center gap-1.5">
               <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
-              <span>{totalStars} / 300</span>
+              <span>{totalStars} / 360</span>
             </div>
             <button
               onClick={() => onSelectLevel(save.highestUnlockedLevel)}
@@ -66,7 +66,7 @@ export const LevelSelectModal: React.FC<LevelSelectModalProps> = ({
           </div>
         </div>
 
-        {/* 8 World Tabs */}
+        {/* 10 World Tabs */}
         <div className="flex items-center gap-2 px-5 py-3 overflow-x-auto border-b border-slate-800 game-scroll">
           {WORLD_ORDER.map((w, idx) => {
             const wt = WORLD_THEMES[w];
@@ -97,7 +97,7 @@ export const LevelSelectModal: React.FC<LevelSelectModalProps> = ({
         <div className="px-5 py-2.5 bg-slate-950/70 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm border-b border-slate-800/80">
           <span className="text-slate-200 font-semibold">{theme.descriptionAr}</span>
           <span className="text-emerald-300 font-bold tabular-nums">
-            المراحل المكتملة: {completedTotal} / 100
+            المراحل المكتملة: {completedTotal} / 120
           </span>
         </div>
 

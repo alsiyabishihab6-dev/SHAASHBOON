@@ -5,7 +5,10 @@ import { soundEngine } from '../audio/soundEngine';
 import { gamepadManager } from '../input/gamepadManager';
 import {
   CharacterDef,
+  CustomMapDef,
+  CustomMapTheme,
   FpsBrDropPhase,
+  FpsCharacterCosmetics,
   FpsDanceId,
   FpsGameMode,
   FpsMapId,
@@ -37,6 +40,7 @@ import {
 import {
   animateRobloxRig3D,
   buildRobloxCharacterRig3D,
+  isSpinningDance,
   RobloxRig3D,
 } from './robloxRig3d';
 import {
@@ -45,8 +49,11 @@ import {
   buildHeldGunMesh3D,
   BuiltViewmodels,
   FPS_WEAPONS,
+  getUpgradedWeaponSpec,
   SCOPE_SPECS,
+  WeaponSpec3D,
 } from './weapons3d';
+import { buildImportedGroupFromPayload } from './modelMapImporter';
 
 export interface FpsMapMeta {
   id: FpsMapId;
@@ -104,6 +111,30 @@ export const FPS_MAPS: FpsMapMeta[] = [
     subtitleAr: 'بلاط رخامي ذهبي وجسور سماوية مرتفعة بين الغيوم',
     accentHex: '#fde047',
   },
+  {
+    id: 'mega_city',
+    nameAr: 'المدينة الكبرى والمركبات',
+    subtitleAr: 'خريطة ضخمة جداً تضم مدارس ومستشفيات وعمارات وسيارات ودراجات قابلة للقيادة',
+    accentHex: '#38bdf8',
+  },
+  {
+    id: 'desert_arena',
+    nameAr: 'ساحة الصحراء الكبرى',
+    subtitleAr: 'كثبان ذهبية وحصون رملية وأبراج مراقبة للمناورات السريعة',
+    accentHex: '#eab308',
+  },
+  {
+    id: 'space_station',
+    nameAr: 'محطة الفضاء المدارية',
+    subtitleAr: 'مجمع مجري بأرضيات سايبيرية وجدران تيتانيوم ومفاعلات مضيئة',
+    accentHex: '#a855f7',
+  },
+  {
+    id: 'custom_map',
+    nameAr: 'خريطتي المخصصة ثلاثية الأبعاد',
+    subtitleAr: 'خريطة مصممة أو مستوردة 3D عبر معالج الخرائط ومخزنة في حسابك',
+    accentHex: '#a855f7',
+  },
 ];
 
 export function getDefaultMapForMode(mode: FpsGameMode): FpsMapId {
@@ -113,6 +144,8 @@ export function getDefaultMapForMode(mode: FpsGameMode): FpsMapId {
       return 'cyber_city';
     case 'quad_team':
       return 'neon_harbor';
+    case 'survival':
+      return 'space_station';
     case 'arms_race':
     case 'search_destroy':
       return 'cargo_factory';
@@ -155,6 +188,12 @@ export interface FpsMatchResult {
   coinsEarned: number;
   summaryAr: string;
   praise?: FpsMatchPraise;
+  headshots?: number;
+  bestKillstreak?: number;
+  survivalWave?: number;
+  dominationCaptures?: number;
+  damageDealt?: number;
+  weaponUsed?: FpsWeaponId;
 }
 
 export interface FpsNearbyPickup {
@@ -244,6 +283,10 @@ export interface FpsHudSnapshot {
   brAltitude: number;
   brPlaneProgress: number;
   nearbyPickup: FpsNearbyPickup | null;
+  nearVehicleKind: 'car' | 'motorcycle' | null;
+  drivingVehicleKind: 'car' | 'motorcycle' | null;
+  vehicleSpeedKmh: number;
+  localTeam: 'blue' | 'red';
   radar: FpsRadarSnapshot | null;
   realPlayersCount: number;
   squadMates?: Array<{ uid: string; username: string; hp: number; alive: boolean; kills: number }>;
@@ -253,6 +296,39 @@ export interface FpsHudSnapshot {
   killFeed: FpsKillFeedItem[];
   matchEnded: FpsMatchResult | null;
   matchRemainingSec?: number;
+  survivalWave?: number;
+  killstreak?: number;
+  // Upgraded BR loot crates, backpack & safe zone preview
+  backpack?: {
+    medkits: number;
+    armorPlates: number;
+    grenades: number;
+    ammoPacks: number;
+  };
+  nearbyCrate?: {
+    id: string;
+    rarity: 'common' | 'rare' | 'epic' | 'legendary' | 'supply_drop';
+    rarityAr: string;
+    opened: boolean;
+    contents: string[];
+    weaponId?: FpsWeaponId;
+  } | null;
+  stormTimerSec?: number;
+}
+
+interface DriveableVehicle3D {
+  id: string;
+  kind: 'car' | 'motorcycle';
+  group: THREE.Group;
+  bodyGroup: THREE.Group;
+  wheels: THREE.Object3D[];
+  x: number;
+  z: number;
+  yaw: number;
+  speed: number;
+  maxSpeed: number;
+  accel: number;
+  turnRate: number;
 }
 
 interface BoxObstacle {
@@ -432,10 +508,54 @@ export class HarbShaashboonEngine {
   private materialsToDispose: THREE.Material[] = [];
 
   private obstacles: BoxObstacle[] = [];
+  private worldOccluders: THREE.Object3D[] = [];
+  private vehicles: DriveableVehicle3D[] = [];
+  private activeVehicle: DriveableVehicle3D | null = null;
+  private nearbyVehicle: DriveableVehicle3D | null = null;
+  private customMapData: CustomMapDef | null = null;
   private targetBoards: TargetBoard3D[] = [];
   private supplyCrates: SupplyCrate3D[] = [];
+  private lootCrates: Array<{
+    id: string;
+    rarity: 'common' | 'rare' | 'epic' | 'legendary' | 'supply_drop';
+    x: number;
+    y: number;
+    z: number;
+    mesh: THREE.Group;
+    opened: boolean;
+    weaponId: FpsWeaponId;
+    medkits: number;
+    armorPlates: number;
+    grenades: number;
+    ammoPacks: number;
+  }> = [];
   private weaponPickups: WeaponPickup3D[] = [];
   private nearbyPickup: WeaponPickup3D | null = null;
+  private backpackMedkits = 2;
+  private backpackArmorPlates = 2;
+  private backpackGrenades = 2;
+  private backpackAmmoPacks = 1;
+  private planeNavLights: THREE.Mesh[] = [];
+  private cullObjects: THREE.Object3D[] = [];
+  private cullTimer = 0;
+  private tabHidden = false;
+  private lastRenderMs = 0;
+  private autoScale = 1.0;
+  private fpsAccum = 0;
+  private fpsFrames = 0;
+  private lastAdaptMs = 0;
+  private walkableFloors: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; y: number }> = [];
+  private walkableStairs: Array<{
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    yStart: number;
+    yEnd: number;
+    axis: 'x' | 'z';
+  }> = [];
+  private smoothCamPos = new THREE.Vector3();
+  private smoothCamReady = false;
   private enemies: EnemyBot3D[] = [];
   private remotePeers = new Map<string, RemotePeerRuntime>();
   private tracers: BulletTracer[] = [];
@@ -453,6 +573,8 @@ export class HarbShaashboonEngine {
   private opponentPickedWmWeapon: FpsWeaponId;
   private activeDance: FpsDanceId = 'none';
   private preferredDance: FpsDanceId;
+  private weaponUpgrades: Partial<Record<FpsWeaponId, number>> = {};
+  private cosmetics?: FpsCharacterCosmetics;
 
   // Player Physics & Combat
   private arenaMinX = -35.8;
@@ -510,6 +632,12 @@ export class HarbShaashboonEngine {
   private kills = 0;
   private deaths = 0;
   private score = 0;
+  private headshots = 0;
+  private killstreak = 0;
+  private bestKillstreak = 0;
+  private damageDealt = 0;
+  private dominationCaptures = 0;
+  private survivalWave = 1;
   private blueScore = 0;
   private redScore = 0;
   private roundNumber = 1;
@@ -567,6 +695,9 @@ export class HarbShaashboonEngine {
     customDurationSec?: number;
     customNoBots?: boolean;
     preferredTeam?: 'blue' | 'red';
+    customMapData?: CustomMapDef | null;
+    weaponUpgrades?: Partial<Record<FpsWeaponId, number>>;
+    cosmetics?: FpsCharacterCosmetics;
     settings: GameSettings;
     onHudUpdate: (hud: FpsHudSnapshot) => void;
     onKillRewardCoins: (coins: number) => void;
@@ -605,7 +736,7 @@ export class HarbShaashboonEngine {
     this.skinHex = opts.skinHex;
     this.scopeType = opts.scopeType;
     this.perspective = opts.perspective;
-    this.preferredDance = opts.danceId === 'none' ? 'victory_spin' : opts.danceId;
+    this.preferredDance = opts.danceId === 'none' ? 'hero_salute' : opts.danceId;
     this.playerPickedWmWeapon = opts.wmPlayerWeapon ?? opts.weaponId;
     if (this.playerPickedWmWeapon === 'knife') this.playerPickedWmWeapon = 'm416';
     const oppDefault: FpsWeaponId =
@@ -614,6 +745,9 @@ export class HarbShaashboonEngine {
     this.customDurationSec = opts.customDurationSec ?? 0;
     this.customNoBots = Boolean(opts.customNoBots);
     this.preferredTeam = opts.preferredTeam ?? 'blue';
+    this.customMapData = opts.customMapData ?? null;
+    this.weaponUpgrades = opts.weaponUpgrades ?? {};
+    this.cosmetics = opts.cosmetics;
     this.settings = opts.settings;
     this.onHudUpdate = opts.onHudUpdate;
     this.onKillRewardCoins = opts.onKillRewardCoins;
@@ -628,13 +762,24 @@ export class HarbShaashboonEngine {
       this.arenaMaxX = 232;
       this.arenaMinZ = -232;
       this.arenaMaxZ = 232;
+    } else if (this.mapId === 'mega_city') {
+      this.arenaMinX = -172;
+      this.arenaMaxX = 172;
+      this.arenaMinZ = -172;
+      this.arenaMaxZ = 172;
+    } else if (this.mapId === 'custom_map') {
+      const half = Math.max(38, Math.min(176, (this.customMapData?.groundSize ?? 140) / 2 - 4));
+      this.arenaMinX = -half;
+      this.arenaMaxX = half;
+      this.arenaMinZ = -half;
+      this.arenaMaxZ = half;
     }
 
     this.magAmmo = Object.fromEntries(
-      (Object.keys(FPS_WEAPONS) as FpsWeaponId[]).map((k) => [k, FPS_WEAPONS[k].magSize])
+      (Object.keys(FPS_WEAPONS) as FpsWeaponId[]).map((k) => [k, this.getWeaponSpec(k).magSize])
     ) as Record<FpsWeaponId, number>;
     this.reserveAmmo = Object.fromEntries(
-      (Object.keys(FPS_WEAPONS) as FpsWeaponId[]).map((k) => [k, FPS_WEAPONS[k].reserveMax])
+      (Object.keys(FPS_WEAPONS) as FpsWeaponId[]).map((k) => [k, this.getWeaponSpec(k).reserveMax])
     ) as Record<FpsWeaponId, number>;
 
     this.initScene();
@@ -646,6 +791,10 @@ export class HarbShaashboonEngine {
 
     this.lastFrameMs = performance.now();
     this.scheduleNextFrame();
+  }
+
+  private getWeaponSpec(id: FpsWeaponId = this.weaponId): WeaponSpec3D {
+    return getUpgradedWeaponSpec(id, this.weaponUpgrades[id] ?? 1);
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
@@ -784,8 +933,67 @@ export class HarbShaashboonEngine {
         sunInt: 1.95,
         envInt: 0.8,
       },
+      mega_city: {
+        bg: 0x5ca4e6,
+        fog: 0x9bc7ee,
+        fogDensity: 0.0021,
+        hemiSky: 0xe0f2fe,
+        hemiGround: 0x475569,
+        hemiInt: 1.04,
+        sunCol: 0xfff7e0,
+        sunInt: 1.9,
+        envInt: 0.72,
+      },
+      desert_arena: {
+        bg: 0xd97706,
+        fog: 0xeab308,
+        fogDensity: 0.0058,
+        hemiSky: 0xfef3c7,
+        hemiGround: 0x78350f,
+        hemiInt: 1.02,
+        sunCol: 0xfffbeb,
+        sunInt: 2.05,
+        envInt: 0.7,
+      },
+      space_station: {
+        bg: 0x050816,
+        fog: 0x0f172a,
+        fogDensity: 0.0072,
+        hemiSky: 0x38bdf8,
+        hemiGround: 0x3b0764,
+        hemiInt: 0.96,
+        sunCol: 0xe0f2fe,
+        sunInt: 1.55,
+        envInt: 0.78,
+      },
+      custom_map: {
+        bg:
+          this.customMapData?.theme === 'cyber_night'
+            ? 0x0b132b
+            : this.customMapData?.theme === 'desert'
+            ? 0x85b6df
+            : this.customMapData?.theme === 'snow'
+            ? 0xcbe7fb
+            : 0x5da9e9,
+        fog:
+          this.customMapData?.theme === 'cyber_night'
+            ? 0x1e1b4b
+            : this.customMapData?.theme === 'desert'
+            ? 0xd9b382
+            : this.customMapData?.theme === 'snow'
+            ? 0xe0f2fe
+            : 0x99caf0,
+        fogDensity: 0.0026,
+        hemiSky: this.customMapData?.theme === 'cyber_night' ? 0x38bdf8 : 0xe0f2fe,
+        hemiGround: this.customMapData?.theme === 'desert' ? 0x9b7653 : 0x475569,
+        hemiInt: 1.0,
+        sunCol: 0xfff7e0,
+        sunInt: this.customMapData?.theme === 'cyber_night' ? 1.45 : 1.88,
+        envInt: 0.7,
+      },
     };
     const isOpenBr = this.mode === 'battle_royale';
+    const isLargeWorld = isOpenBr || this.mapId === 'mega_city' || this.mapId === 'custom_map';
     const atmos = isOpenBr
       ? {
           bg: 0x5da9e9,
@@ -806,7 +1014,7 @@ export class HarbShaashboonEngine {
       this.settings.fov ?? 74,
       w / h,
       0.08,
-      isOpenBr ? 900 : 260
+      isLargeWorld ? 900 : 260
     );
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
@@ -828,13 +1036,13 @@ export class HarbShaashboonEngine {
     this.scene.add(hemi);
 
     const sun = new THREE.DirectionalLight(atmos.sunCol, atmos.sunInt);
-    sun.position.set(isOpenBr ? -95 : -24, isOpenBr ? 150 : 42, isOpenBr ? 95 : 28);
+    sun.position.set(isLargeWorld ? -95 : -24, isLargeWorld ? 150 : 42, isLargeWorld ? 95 : 28);
     if (this.renderer.shadowMap.enabled) {
       sun.castShadow = true;
       sun.shadow.mapSize.set(1024, 1024);
       sun.shadow.camera.near = 2;
-      sun.shadow.camera.far = isOpenBr ? 420 : 120;
-      const d = isOpenBr ? 180 : 48;
+      sun.shadow.camera.far = isLargeWorld ? 420 : 120;
+      const d = isLargeWorld ? 180 : 48;
       sun.shadow.camera.left = -d;
       sun.shadow.camera.right = d;
       sun.shadow.camera.top = d;
@@ -868,13 +1076,18 @@ export class HarbShaashboonEngine {
     h: number,
     d: number,
     mat: THREE.Material,
-    registerCollision = true
+    registerCollision = true,
+    occludeBullets = registerCollision
   ): THREE.Mesh {
     const mesh = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(w, h, d)), mat);
     mesh.position.set(x, y, z);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     this.scene.add(mesh);
+
+    if (occludeBullets) {
+      this.worldOccluders.push(mesh);
+    }
 
     if (registerCollision) {
       this.obstacles.push({
@@ -924,16 +1137,37 @@ export class HarbShaashboonEngine {
       this.buildNeonHarborMap();
     } else if (this.mapId === 'sky_citadel') {
       this.buildSkyCitadelMap();
+    } else if (this.mapId === 'mega_city') {
+      this.buildMegaCityMap();
+    } else if (this.mapId === 'desert_arena') {
+      this.buildDesertArenaMap();
+    } else if (this.mapId === 'space_station') {
+      this.buildSpaceStationMap();
+    } else if (this.mapId === 'custom_map') {
+      this.buildCustomUserMap(this.customMapData);
     } else {
       this.buildDesertCampMap();
     }
 
     if (this.mode === 'domination') {
-      const domSpecs: Array<{ id: 'A' | 'B' | 'C'; x: number; z: number }> = [
-        { id: 'A', x: -20, z: -14 },
-        { id: 'B', x: 0, z: -14 },
-        { id: 'C', x: 20, z: -14 },
-      ];
+      const domSpecs: Array<{ id: 'A' | 'B' | 'C'; x: number; z: number }> =
+        this.mapId === 'mega_city'
+          ? [
+              { id: 'A', x: -65, z: 0 },
+              { id: 'B', x: 0, z: 0 },
+              { id: 'C', x: 65, z: 0 },
+            ]
+          : this.mapId === 'custom_map'
+          ? [
+              { id: 'A', x: -24, z: 0 },
+              { id: 'B', x: 0, z: 0 },
+              { id: 'C', x: 24, z: 0 },
+            ]
+          : [
+              { id: 'A', x: -20, z: -14 },
+              { id: 'B', x: 0, z: -14 },
+              { id: 'C', x: 20, z: -14 },
+            ];
       const padGeo = this.trackGeo(new THREE.RingGeometry(3.2, 4.1, 32));
       padGeo.rotateX(-Math.PI / 2);
       const poleGeo = this.trackGeo(new THREE.CylinderGeometry(0.12, 0.14, 5.2, 8));
@@ -1300,11 +1534,13 @@ export class HarbShaashboonEngine {
       chassis.castShadow = true;
       chassis.receiveShadow = true;
       car.add(chassis);
+      this.worldOccluders.push(chassis);
 
       const cabin = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.88, 0.66, 2.35)), bodyMat);
       cabin.position.set(0, 1.32, -0.15);
       cabin.castShadow = true;
       car.add(cabin);
+      this.worldOccluders.push(cabin);
 
       const glassBand = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.94, 0.44, 2.05)), cabinGlassMat);
       glassBand.position.set(0, 1.32, -0.15);
@@ -1480,6 +1716,151 @@ export class HarbShaashboonEngine {
       0x0284c7
     );
 
+    // 4 Enterable Two-Story Tactical Buildings with Open Doorways, Windows, Walkable Stairs & Interior Lights
+    const addTwoStoryBuilding = (cx: number, cz: number, cool: boolean) => {
+      const w = 13.0;
+      const d = 11.0;
+      const floorH = 3.8;
+      const t = 0.45;
+      const wMat = cool ? wallCoolMat : wallWarmMat;
+      const rMat = cool ? roofSlateMat : roofTerracottaMat;
+
+      // Ground floor tile
+      const gf = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(w - 0.3, d - 0.3)), floorIndoorMat);
+      gf.rotation.x = -Math.PI / 2;
+      gf.position.set(cx, 0.04, cz);
+      gf.receiveShadow = true;
+      this.scene.add(gf);
+
+      // Front wall (South) with wide open doorway
+      const doorW = 3.2;
+      const fSeg = (w - doorW) / 2;
+      this.addSolidBox(cx - (doorW + fSeg) / 2, floorH, cz + d / 2, fSeg, floorH * 2, t, wMat, true);
+      this.addSolidBox(cx + (doorW + fSeg) / 2, floorH, cz + d / 2, fSeg, floorH * 2, t, wMat, true);
+      this.addSolidBox(cx, floorH * 1.5, cz + d / 2, doorW, floorH, t, wMat, false);
+
+      // Back / Left / Right outer walls
+      this.addSolidBox(cx, floorH, cz - d / 2, w, floorH * 2, t, wMat, true);
+      this.addSolidBox(cx - w / 2, floorH, cz, t, floorH * 2, d, wMat, true);
+      this.addSolidBox(cx + w / 2, floorH, cz, t, floorH * 2, d, wMat, true);
+
+      // Windows on upper floor (exterior visual detail)
+      this.addSolidBox(cx - 3.6, floorH + 1.8, cz + d / 2 + 0.25, 2.2, 1.3, 0.08, windowGlassMat, false);
+      this.addSolidBox(cx + 3.6, floorH + 1.8, cz + d / 2 + 0.25, 2.2, 1.3, 0.08, windowGlassMat, false);
+
+      // Second floor slab (leaving stairwell opening on east side)
+      const slabW = w - 3.8;
+      this.addSolidBox(cx - 1.9, floorH, cz, slabW, 0.35, d - 0.5, floorIndoorMat, false);
+      this.walkableFloors.push({
+        minX: cx - w / 2 + 0.2,
+        maxX: cx + w / 2 - 3.6,
+        minZ: cz - d / 2 + 0.2,
+        maxZ: cz + d / 2 - 0.2,
+        y: floorH + 0.18,
+      });
+
+      // Walkable interior staircase ascending along Z on the east wing
+      const sx = cx + w / 2 - 1.9;
+      const stepCount = 9;
+      for (let i = 0; i < stepCount; i++) {
+        const frac = (i + 1) / stepCount;
+        const stepY = frac * (floorH + 0.18);
+        const stepZ = cz + 3.6 - i * 0.8;
+        this.addSolidBox(sx, stepY - 0.15, stepZ, 2.8, 0.3, 0.85, roofSlateMat, false);
+      }
+      this.walkableStairs.push({
+        minX: sx - 1.5,
+        maxX: sx + 1.5,
+        minZ: cz - 3.6,
+        maxZ: cz + 4.1,
+        yStart: 0.0,
+        yEnd: floorH + 0.18,
+        axis: 'z',
+      });
+
+      // Roof + low parapet
+      this.addSolidBox(cx, floorH * 2 + 0.2, cz, w + 0.9, 0.42, d + 0.9, rMat, false);
+
+      // Warm interior ceiling light strip
+      const lampMat = this.trackMat(
+        new THREE.MeshBasicMaterial({ color: 0xfef08a })
+      );
+      const lamp = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(2.6, 0.12, 0.5)), lampMat);
+      lamp.position.set(cx - 1.2, floorH - 0.22, cz);
+      this.scene.add(lamp);
+      this.cullObjects.push(lamp);
+    };
+
+    addTwoStoryBuilding(-44, -44, false);
+    addTwoStoryBuilding(44, -44, true);
+    addTwoStoryBuilding(-44, 44, true);
+    addTwoStoryBuilding(44, 44, false);
+
+    // Interactive Rarity Loot Crates inside buildings, towns & supply zones
+    const rarityColors: Record<
+      'common' | 'rare' | 'epic' | 'legendary' | 'supply_drop',
+      { body: number; glow: number }
+    > = {
+      common: { body: 0x64748b, glow: 0xcbd5e1 },
+      rare: { body: 0x0284c7, glow: 0x38bdf8 },
+      epic: { body: 0x7c3aed, glow: 0xc084fc },
+      legendary: { body: 0xd97706, glow: 0xfacc15 },
+      supply_drop: { body: 0xb91c1c, glow: 0xfb7185 },
+    };
+    const crateConfigs: Array<[number, number, number, 'common' | 'rare' | 'epic' | 'legendary' | 'supply_drop', FpsWeaponId]> = [
+      // Inside 2-story buildings (ground & 2nd floor!)
+      [-45, 0.5, -45, 'rare', 'm416'],
+      [-46, 4.45, -44, 'legendary', 'awm'],
+      [45, 0.5, -45, 'epic', 'aug'],
+      [42, 4.45, -44, 'legendary', 'death_machine'],
+      [-45, 0.5, 45, 'common', 'mp5'],
+      [-46, 4.45, 44, 'epic', 'p90'],
+      [45, 0.5, 45, 'rare', 'akm'],
+      [42, 4.45, 44, 'epic', 'spas12'],
+      // Supply drops & outer biome caches
+      [0, 0.5, -24, 'supply_drop', 'rpg7'],
+      [0, 0.5, 24, 'supply_drop', 'l96a1'],
+      [-115, 0.5, -115, 'rare', 'famas'],
+      [115, 0.5, -115, 'epic', 'dragunov'],
+      [-145, 0.5, 145, 'rare', 'vector'],
+      [145, 0.5, 145, 'legendary', 'm240'],
+    ];
+    this.lootCrates = [];
+    const crateBoxGeo = this.trackGeo(new THREE.BoxGeometry(1.15, 0.78, 0.85));
+    const crateTrimGeo = this.trackGeo(new THREE.BoxGeometry(1.22, 0.12, 0.92));
+    for (let i = 0; i < crateConfigs.length; i++) {
+      const [lx, ly, lz, rarity, weaponId] = crateConfigs[i];
+      const pal = rarityColors[rarity];
+      const grp = new THREE.Group();
+      const body = new THREE.Mesh(
+        crateBoxGeo,
+        this.trackMat(new THREE.MeshStandardMaterial({ color: pal.body, roughness: 0.45, metalness: 0.35 }))
+      );
+      const trim = new THREE.Mesh(
+        crateTrimGeo,
+        this.trackMat(new THREE.MeshStandardMaterial({ color: pal.glow, emissive: pal.glow, emissiveIntensity: 0.65 }))
+      );
+      trim.position.y = 0.36;
+      grp.add(body, trim);
+      grp.position.set(lx, ly, lz);
+      this.scene.add(grp);
+      this.cullObjects.push(grp);
+      this.lootCrates.push({
+        id: `crate_${i}`,
+        rarity,
+        x: lx,
+        y: ly,
+        z: lz,
+        mesh: grp,
+        opened: false,
+        weaponId,
+        medkits: rarity === 'supply_drop' ? 3 : rarity === 'legendary' || rarity === 'epic' ? 2 : 1,
+        armorPlates: rarity === 'supply_drop' || rarity === 'legendary' ? 2 : 1,
+        grenades: rarity === 'common' ? 0 : 1,
+        ammoPacks: 2,
+      });
+    }
+
     this.spawnBrWeaponPickups();
     this.buildPlaneAndParachute();
   }
@@ -1589,115 +1970,142 @@ export class HarbShaashboonEngine {
   }
 
   private buildPlaneAndParachute(): void {
-    // 11-part Transport Cargo Airplane
+    // Redesigned Futuristic Multi-Part Battle Royale Drop Aircraft
     const plane = new THREE.Group();
     const hullMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35, metalness: 0.45 })
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.25, metalness: 0.78 })
     );
-    const stripeMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.4, metalness: 0.35 })
-    );
-    const darkMetalMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.5, metalness: 0.65 })
+    const accentMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x0ea5e9, emissive: 0x0284c7, emissiveIntensity: 0.45, roughness: 0.3, metalness: 0.5 })
     );
     const glassMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.12, metalness: 0.75 })
+      new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.25, roughness: 0.08, metalness: 0.9 })
+    );
+    const glowMat = this.trackMat(
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
     );
 
-    // Fuselage + tapered nose + rear tail cone
-    const fuselage = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(1.85, 1.85, 14, 14)), hullMat);
+    // Sleek stealth fuselage + dorsal spine + nose cone
+    const fuselage = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(1.75, 2.1, 16, 12)), hullMat);
     fuselage.rotation.x = Math.PI / 2;
     plane.add(fuselage);
 
-    const nose = new THREE.Mesh(this.trackGeo(new THREE.ConeGeometry(1.85, 4.2, 14)), hullMat);
+    const spine = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.2, 0.85, 11.5)), accentMat);
+    spine.position.set(0, 1.55, -1.2);
+    plane.add(spine);
+
+    const nose = new THREE.Mesh(this.trackGeo(new THREE.ConeGeometry(1.75, 5.2, 12)), hullMat);
     nose.rotation.x = Math.PI / 2;
-    nose.position.z = 9.1;
+    nose.position.z = 10.6;
     plane.add(nose);
 
-    const cockpit = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(2.1, 0.85, 2.0)), glassMat);
-    cockpit.position.set(0, 1.1, 7.2);
+    const cockpit = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(2.2, 0.95, 3.0)), glassMat);
+    cockpit.position.set(0, 1.25, 7.6);
+    cockpit.rotation.x = 0.16;
     plane.add(cockpit);
 
-    // Swept Main Wings
-    const wing = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(22, 0.32, 3.6)), stripeMat);
-    wing.position.set(0, 0.85, 0.5);
-    plane.add(wing);
+    // Swept Delta Main Wings
+    for (const sx of [-1, 1]) {
+      const wing = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(11.5, 0.32, 4.2)), hullMat);
+      wing.position.set(sx * 6.8, 0.65, -0.4);
+      wing.rotation.y = sx * -0.32;
+      plane.add(wing);
 
-    // Tail Fins
-    const tailH = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(8.5, 0.26, 2.1)), stripeMat);
-    tailH.position.set(0, 0.9, -6.5);
-    const tailV = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.32, 4.4, 2.6)), stripeMat);
-    tailV.position.set(0, 2.8, -6.3);
-    plane.add(tailH, tailV);
+      const wingEdge = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(11.5, 0.14, 0.35)), accentMat);
+      wingEdge.position.set(sx * 6.8, 0.68, 1.55);
+      wingEdge.rotation.y = sx * -0.32;
+      plane.add(wingEdge);
 
-    // Twin Engine Pods + Spinning Propellers
+      // Angled twin tail stabilizers
+      const fin = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.32, 4.2, 2.8)), accentMat);
+      fin.position.set(sx * 2.4, 2.6, -6.8);
+      fin.rotation.z = sx * -0.32;
+      plane.add(fin);
+    }
+
+    // Twin Glowing Turbine Nacelles + Plasma Exhaust Cones
     this.planeProps = [];
+    this.planeNavLights = [];
     for (const sx of [-5.2, 5.2]) {
-      const pod = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.55, 0.5, 2.8, 10)), darkMetalMat);
+      const pod = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.85, 0.72, 4.2, 12)), hullMat);
       pod.rotation.x = Math.PI / 2;
-      pod.position.set(sx, 0.55, 2.1);
+      pod.position.set(sx, 0.35, 0.8);
       plane.add(pod);
 
-      const propGroup = new THREE.Group();
-      propGroup.position.set(sx, 0.55, 3.6);
-      const b1 = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(2.4, 0.18, 0.08)), darkMetalMat);
-      const b2 = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.18, 2.4, 0.08)), darkMetalMat);
-      propGroup.add(b1, b2);
-      plane.add(propGroup);
-      this.planeProps.push(propGroup);
+      const core = new THREE.Group();
+      core.position.set(sx, 0.35, -1.6);
+      const exhaust = new THREE.Mesh(this.trackGeo(new THREE.ConeGeometry(0.65, 2.8, 10)), glowMat);
+      exhaust.rotation.x = -Math.PI / 2;
+      exhaust.position.z = -1.2;
+      core.add(exhaust);
+      plane.add(core);
+      this.planeProps.push(core);
+    }
+
+    // Navigation & Strobe Lights (port red, starboard green, dorsal strobe white)
+    const navSpecs: Array<[number, number, number, number]> = [
+      [-11.8, 0.65, -2.0, 0xef4444],
+      [11.8, 0.65, -2.0, 0x22c55e],
+      [0, 2.15, -2.8, 0xffffff],
+    ];
+    const navGeo = this.trackGeo(new THREE.SphereGeometry(0.32, 8, 8));
+    for (const [nx, ny, nz, col] of navSpecs) {
+      const lm = new THREE.Mesh(navGeo, this.trackMat(new THREE.MeshBasicMaterial({ color: col })));
+      lm.position.set(nx, ny, nz);
+      plane.add(lm);
+      this.planeNavLights.push(lm);
     }
 
     plane.visible = false;
     this.scene.add(plane);
     this.planeGroup = plane;
 
-    // High-clearance Parachute Canopy so skydiving & drop sightlines remain 100% open below
+    // Upgraded Multi-Panel Tactical Parachute Canopy + Suspension Harness Lines
     const chute = new THREE.Group();
     const canopyMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xf97316,
-        roughness: 0.65,
-        metalness: 0.05,
+        roughness: 0.55,
+        metalness: 0.08,
         transparent: true,
-        opacity: 0.88,
+        opacity: 0.92,
         side: THREE.DoubleSide,
       })
     );
     const canopyStripeMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xfacc15,
-        roughness: 0.65,
+        roughness: 0.55,
         transparent: true,
-        opacity: 0.88,
+        opacity: 0.94,
         side: THREE.DoubleSide,
       })
     );
-    const cordMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xf8fafc }));
+    const cordMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xe2e8f0 }));
 
-    const dome = new THREE.Mesh(
-      this.trackGeo(new THREE.SphereGeometry(2.5, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.42)),
-      canopyMat
-    );
-    dome.position.y = 4.35;
-    chute.add(dome);
+    // Ribbed multi-panel wing canopy
+    for (let i = -2; i <= 2; i++) {
+      const panel = new THREE.Mesh(
+        this.trackGeo(new THREE.BoxGeometry(1.18, 0.24, 2.45)),
+        Math.abs(i) === 1 ? canopyStripeMat : canopyMat
+      );
+      panel.position.set(i * 1.12, 4.45 - Math.abs(i) * 0.22, 0);
+      panel.rotation.z = -i * 0.16;
+      chute.add(panel);
+    }
 
-    const stripeBand = new THREE.Mesh(
-      this.trackGeo(new THREE.CylinderGeometry(2.26, 2.48, 0.42, 16, 1, true)),
-      canopyStripeMat
-    );
-    stripeBand.position.y = 4.55;
-    chute.add(stripeBand);
-
-    const cordGeo = this.trackGeo(new THREE.CylinderGeometry(0.02, 0.02, 3.25, 5));
+    const cordGeo = this.trackGeo(new THREE.CylinderGeometry(0.02, 0.02, 3.65, 5));
     const cordOffsets: Array<[number, number, number, number]> = [
-      [-1.15, -0.7, 0.34, -0.2],
-      [1.15, -0.7, -0.34, -0.2],
-      [-1.15, 0.7, 0.34, 0.2],
-      [1.15, 0.7, -0.34, 0.2],
+      [-2.1, -0.75, 0.42, -0.18],
+      [2.1, -0.75, -0.42, -0.18],
+      [-2.1, 0.75, 0.42, 0.18],
+      [2.1, 0.75, -0.42, 0.18],
+      [-0.9, -0.75, 0.2, -0.18],
+      [0.9, 0.75, -0.2, 0.18],
     ];
     for (const [cx, cz, rz, rx] of cordOffsets) {
       const cord = new THREE.Mesh(cordGeo, cordMat);
-      cord.position.set(cx * 0.68, 3.15, cz * 0.68);
+      cord.position.set(cx * 0.55, 2.95, cz * 0.55);
       cord.rotation.z = rz;
       cord.rotation.x = rx;
       chute.add(cord);
@@ -2419,13 +2827,630 @@ export class HarbShaashboonEngine {
     );
   }
 
+  private spawnVehicle3D(
+    kind: 'car' | 'motorcycle',
+    x: number,
+    z: number,
+    yaw = 0,
+    bodyHex = 0x38bdf8
+  ): DriveableVehicle3D {
+    const group = new THREE.Group();
+    group.position.set(x, 0, z);
+    group.rotation.y = yaw;
+    const bodyGroup = new THREE.Group();
+    group.add(bodyGroup);
+    const wheels: THREE.Object3D[] = [];
+
+    const bodyMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: bodyHex, roughness: 0.28, metalness: 0.62 })
+    );
+    const glassMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.14, metalness: 0.78 })
+    );
+    const darkMetalMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.55, metalness: 0.5 })
+    );
+    const tireMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.88, metalness: 0.1 })
+    );
+    const rimMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.25, metalness: 0.85 })
+    );
+    const hlMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xfef08a }));
+    const tlMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xef4444 }));
+
+    if (kind === 'car') {
+      const chassis = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(2.2, 0.74, 4.5)), bodyMat);
+      chassis.position.y = 0.68;
+      chassis.castShadow = true;
+      chassis.receiveShadow = true;
+      bodyGroup.add(chassis);
+      this.worldOccluders.push(chassis);
+
+      const cabin = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.9, 0.68, 2.38)), bodyMat);
+      cabin.position.set(0, 1.34, 0.15);
+      cabin.castShadow = true;
+      bodyGroup.add(cabin);
+      this.worldOccluders.push(cabin);
+
+      const glassBand = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.96, 0.44, 2.08)), glassMat);
+      glassBand.position.set(0, 1.34, 0.15);
+      bodyGroup.add(glassBand);
+
+      const fBump = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(2.24, 0.24, 0.22)), darkMetalMat);
+      fBump.position.set(0, 0.42, -2.28);
+      const rBump = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(2.24, 0.24, 0.22)), darkMetalMat);
+      rBump.position.set(0, 0.42, 2.28);
+      bodyGroup.add(fBump, rBump);
+
+      // Front points toward local -Z (matching player forward yaw)
+      const hlL = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.4, 0.18, 0.08)), hlMat);
+      hlL.position.set(-0.72, 0.76, -2.26);
+      const hlR = hlL.clone();
+      hlR.position.x = 0.72;
+      const tlL = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.42, 0.18, 0.08)), tlMat);
+      tlL.position.set(-0.72, 0.76, 2.26);
+      const tlR = tlL.clone();
+      tlR.position.x = 0.72;
+      bodyGroup.add(hlL, hlR, tlL, tlR);
+
+      const wheelGeo = this.trackGeo(new THREE.CylinderGeometry(0.39, 0.39, 0.28, 14));
+      wheelGeo.rotateZ(Math.PI / 2);
+      const rimGeo = this.trackGeo(new THREE.CylinderGeometry(0.22, 0.22, 0.3, 10));
+      rimGeo.rotateZ(Math.PI / 2);
+      const wheelCoords: Array<[number, number]> = [
+        [-1.12, -1.42],
+        [1.12, -1.42],
+        [-1.12, 1.42],
+        [1.12, 1.42],
+      ];
+      for (const [wx, wz] of wheelCoords) {
+        const wPivot = new THREE.Group();
+        wPivot.position.set(wx, 0.39, wz);
+        const wMesh = new THREE.Mesh(wheelGeo, tireMat);
+        wMesh.castShadow = true;
+        const rMesh = new THREE.Mesh(rimGeo, rimMat);
+        wPivot.add(wMesh, rMesh);
+        group.add(wPivot);
+        wheels.push(wPivot);
+      }
+    } else {
+      // Sleek Sport Motorcycle
+      const frame = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.44, 0.48, 1.55)), bodyMat);
+      frame.position.set(0, 0.62, 0);
+      frame.castShadow = true;
+      bodyGroup.add(frame);
+      this.worldOccluders.push(frame);
+
+      const tank = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.48, 0.34, 0.62)), bodyMat);
+      tank.position.set(0, 0.92, -0.25);
+      bodyGroup.add(tank);
+
+      const seat = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.42, 0.16, 0.74)), darkMetalMat);
+      seat.position.set(0, 0.88, 0.36);
+      bodyGroup.add(seat);
+
+      const fairing = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.42, 0.4, 0.45)), glassMat);
+      fairing.position.set(0, 1.0, -0.72);
+      fairing.rotation.x = 0.35;
+      bodyGroup.add(fairing);
+
+      const handleBar = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.88, 0.08, 0.1)), rimMat);
+      handleBar.position.set(0, 1.08, -0.58);
+      bodyGroup.add(handleBar);
+
+      const hl = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.24, 0.14, 0.08)), hlMat);
+      hl.position.set(0, 0.88, -0.94);
+      const tl = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.24, 0.12, 0.08)), tlMat);
+      tl.position.set(0, 0.84, 0.86);
+      bodyGroup.add(hl, tl);
+
+      const wheelGeo = this.trackGeo(new THREE.CylinderGeometry(0.35, 0.35, 0.22, 14));
+      wheelGeo.rotateZ(Math.PI / 2);
+      const rimGeo = this.trackGeo(new THREE.CylinderGeometry(0.21, 0.21, 0.24, 10));
+      rimGeo.rotateZ(Math.PI / 2);
+      for (const wz of [-0.78, 0.78]) {
+        const wPivot = new THREE.Group();
+        wPivot.position.set(0, 0.35, wz);
+        const wMesh = new THREE.Mesh(wheelGeo, tireMat);
+        wMesh.castShadow = true;
+        const rMesh = new THREE.Mesh(rimGeo, rimMat);
+        wPivot.add(wMesh, rMesh);
+        bodyGroup.add(wPivot);
+        wheels.push(wPivot);
+      }
+    }
+
+    this.scene.add(group);
+    const vehicle: DriveableVehicle3D = {
+      id: `veh_${this.vehicles.length}`,
+      kind,
+      group,
+      bodyGroup,
+      wheels,
+      x,
+      z,
+      yaw,
+      speed: 0,
+      maxSpeed: kind === 'motorcycle' ? 30 : 24,
+      accel: kind === 'motorcycle' ? 22 : 16,
+      turnRate: kind === 'motorcycle' ? 2.5 : 1.9,
+    };
+    this.vehicles.push(vehicle);
+    return vehicle;
+  }
+
+  private addSchoolStructure(cx: number, cz: number, rot90 = false): void {
+    const wallTex = this.trackTex(createBuildingWallTexture('#fef3c7', '#0f766e'));
+    const wallMat = this.trackMat(new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.82 }));
+    const trimMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0x0d9488, roughness: 0.55 }));
+    const glassMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.16, metalness: 0.65 }));
+    const flagMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xfacc15 }));
+    const w = rot90 ? 12 : 20;
+    const d = rot90 ? 20 : 12;
+    const h = 7.4;
+    const t = 0.6;
+    const doorW = 3.4;
+
+    // Front + Back + Side walls with walkable classroom entrance
+    const segW = (w - doorW) / 2;
+    this.addSolidBox(cx - (doorW + segW) / 2, h / 2, cz + d / 2, segW, h, t, wallMat, true);
+    this.addSolidBox(cx + (doorW + segW) / 2, h / 2, cz + d / 2, segW, h, t, wallMat, true);
+    this.addSolidBox(cx, h - 1.1, cz + d / 2, doorW + 0.4, 2.2, t, trimMat, false, true);
+    this.addSolidBox(cx - (doorW + segW) / 2, h / 2, cz - d / 2, segW, h, t, wallMat, true);
+    this.addSolidBox(cx + (doorW + segW) / 2, h / 2, cz - d / 2, segW, h, t, wallMat, true);
+    this.addSolidBox(cx, h - 1.1, cz - d / 2, doorW + 0.4, 2.2, t, trimMat, false, true);
+    this.addSolidBox(cx - w / 2, h / 2, cz, t, h, d, wallMat, true);
+    this.addSolidBox(cx + w / 2, h / 2, cz, t, h, d, wallMat, true);
+
+    // Roof, upper trim, school sign & rooftop flag
+    this.addSolidBox(cx, h + 0.3, cz, w + 1.0, 0.6, d + 1.0, trimMat, false, true);
+    this.addSolidBox(cx, h * 0.68, cz + d / 2 + 0.34, w * 0.72, 1.3, 0.1, glassMat, false, false);
+    this.addSolidBox(cx, h * 0.68, cz - d / 2 - 0.34, w * 0.72, 1.3, 0.1, glassMat, false, false);
+    this.addSolidBox(cx, h + 2.4, cz, 0.18, 3.6, 0.18, trimMat, false, false);
+    this.addSolidBox(cx + 0.85, h + 3.6, cz, 1.5, 0.9, 0.08, flagMat, false, false);
+  }
+
+  private addHospitalStructure(cx: number, cz: number, rot90 = false): void {
+    const medWhiteMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.6 }));
+    const medCyanMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.45 }));
+    const crossRedMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xdc2626, emissiveIntensity: 0.45 })
+    );
+    const glassMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0x7dd3fc, roughness: 0.15, metalness: 0.65 }));
+    const w = rot90 ? 14 : 22;
+    const d = rot90 ? 22 : 14;
+    const h = 9.4;
+    const t = 0.65;
+    const doorW = 3.8;
+    const segW = (w - doorW) / 2;
+
+    // Ground & Upper floor shell with wide ER double doorway
+    this.addSolidBox(cx - (doorW + segW) / 2, h / 2, cz + d / 2, segW, h, t, medWhiteMat, true);
+    this.addSolidBox(cx + (doorW + segW) / 2, h / 2, cz + d / 2, segW, h, t, medWhiteMat, true);
+    this.addSolidBox(cx, h - 1.4, cz + d / 2, doorW + 0.4, 2.8, t, medCyanMat, false, true);
+    this.addSolidBox(cx - (doorW + segW) / 2, h / 2, cz - d / 2, segW, h, t, medWhiteMat, true);
+    this.addSolidBox(cx + (doorW + segW) / 2, h / 2, cz - d / 2, segW, h, t, medWhiteMat, true);
+    this.addSolidBox(cx, h - 1.4, cz - d / 2, doorW + 0.4, 2.8, t, medCyanMat, false, true);
+    this.addSolidBox(cx - w / 2, h / 2, cz, t, h, d, medWhiteMat, true);
+    this.addSolidBox(cx + w / 2, h / 2, cz, t, h, d, medWhiteMat, true);
+
+    // Roof + Red Cross Medical Sign on both facades & rooftop
+    this.addSolidBox(cx, h + 0.35, cz, w + 1.0, 0.7, d + 1.0, medCyanMat, false, true);
+    this.addSolidBox(cx, h * 0.45, cz + d / 2 + 0.38, w * 0.66, 1.1, 0.1, glassMat, false, false);
+    this.addSolidBox(cx, h * 0.78, cz + d / 2 + 0.38, 0.85, 2.4, 0.14, crossRedMat, false, false);
+    this.addSolidBox(cx, h * 0.78, cz + d / 2 + 0.38, 2.4, 0.85, 0.14, crossRedMat, false, false);
+    this.addSolidBox(cx, h + 0.76, cz, 1.4, 0.14, 4.4, crossRedMat, false, false);
+    this.addSolidBox(cx, h + 0.76, cz, 4.4, 0.14, 1.4, crossRedMat, false, false);
+  }
+
+  private addApartmentTower(cx: number, cz: number, w: number, d: number, h: number, hexWall = '#cbd5e1', hexTrim = '#334155'): void {
+    const tex = this.trackTex(createBuildingWallTexture(hexWall, hexTrim));
+    const wallMat = this.trackMat(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.72, metalness: 0.12 }));
+    const trimMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.55, metalness: 0.35 }));
+    const glassMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.18, metalness: 0.7 }));
+
+    this.addSolidBox(cx, h / 2, cz, w, h, d, wallMat, true, true);
+    this.addSolidBox(cx, h + 0.35, cz, w + 0.8, 0.7, d + 0.8, trimMat, false, true);
+    for (let fy = 4; fy < h - 2; fy += 4.2) {
+      this.addSolidBox(cx, fy, cz, w + 0.16, 1.05, d + 0.16, glassMat, false, false);
+    }
+    this.addSolidBox(cx + w * 0.2, h + 1.25, cz - d * 0.2, w * 0.28, 1.1, d * 0.28, trimMat, false, true);
+  }
+
+  private buildMegaCityMap(): void {
+    const horizonTex = this.trackTex(createGrassFieldTexture(64, 64));
+    const cityConcreteTex = this.trackTex(createConcreteTexture(36, 36));
+    const asphaltTexV = this.trackTex(createAsphaltRoadTexture(1, 32));
+    const asphaltTexH = this.trackTex(createAsphaltRoadTexture(1, 32));
+    asphaltTexH.rotation = Math.PI / 2;
+    asphaltTexH.center.set(0.5, 0.5);
+    const crateTex = this.trackTex(createCrateTexture());
+
+    // 760x760 Horizon Landscape Apron (eliminates void edges)
+    const horizonMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ map: horizonTex, roughness: 0.94, metalness: 0.02 })
+    );
+    const horizonFloor = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(760, 760)), horizonMat);
+    horizonFloor.rotation.x = -Math.PI / 2;
+    horizonFloor.position.y = -0.14;
+    horizonFloor.receiveShadow = true;
+    this.scene.add(horizonFloor);
+
+    // 360x360 Paved Mega-City District
+    const cityFloorMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ map: cityConcreteTex, roughness: 0.84, metalness: 0.06 })
+    );
+    const cityFloor = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(360, 360)), cityFloorMat);
+    cityFloor.rotation.x = -Math.PI / 2;
+    cityFloor.receiveShadow = true;
+    this.scene.add(cityFloor);
+
+    // Asphalt Boulevards & Intersections
+    const roadMatV = this.trackMat(
+      new THREE.MeshStandardMaterial({ map: asphaltTexV, roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -1 })
+    );
+    const roadMatH = this.trackMat(
+      new THREE.MeshStandardMaterial({ map: asphaltTexH, roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -1 })
+    );
+    const addStreet = (x: number, z: number, w: number, d: number, horiz: boolean) => {
+      const m = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(w, d)), horiz ? roadMatH : roadMatV);
+      m.rotation.x = -Math.PI / 2;
+      m.position.set(x, 0.03, z);
+      m.receiveShadow = true;
+      this.scene.add(m);
+    };
+    addStreet(0, 0, 15, 344, false);
+    addStreet(-85, 0, 12, 344, false);
+    addStreet(85, 0, 12, 344, false);
+    addStreet(0, 0, 344, 15, true);
+    addStreet(0, -85, 344, 12, true);
+    addStreet(0, 85, 344, 12, true);
+
+    // Blue & Red Team Base Plazas (Far Separated at +125 and -125)
+    const bluePadMat = this.trackMat(
+      new THREE.MeshBasicMaterial({ color: 0x0284c7, transparent: true, opacity: 0.35, side: THREE.DoubleSide })
+    );
+    const redPadMat = this.trackMat(
+      new THREE.MeshBasicMaterial({ color: 0xdc2626, transparent: true, opacity: 0.35, side: THREE.DoubleSide })
+    );
+    const bluePad = new THREE.Mesh(this.trackGeo(new THREE.CircleGeometry(11, 28)), bluePadMat);
+    bluePad.rotation.x = -Math.PI / 2;
+    bluePad.position.set(0, 0.05, 125);
+    const redPad = new THREE.Mesh(this.trackGeo(new THREE.CircleGeometry(11, 28)), redPadMat);
+    redPad.rotation.x = -Math.PI / 2;
+    redPad.position.set(0, 0.05, -125);
+    this.scene.add(bluePad, redPad);
+
+    // City Highway Perimeter Walls
+    const barrierMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.78 }));
+    this.addSolidBox(-176, 3.0, 0, 2.2, 6.0, 356, barrierMat, true);
+    this.addSolidBox(176, 3.0, 0, 2.2, 6.0, 356, barrierMat, true);
+    this.addSolidBox(0, 3.0, -176, 356, 6.0, 2.2, barrierMat, true);
+    this.addSolidBox(0, 3.0, 176, 356, 6.0, 2.2, barrierMat, true);
+
+    // Schools (مدارس)
+    this.addSchoolStructure(-42, 42, false);
+    this.addSchoolStructure(42, -42, false);
+    this.addSchoolStructure(-125, -42, true);
+
+    // Hospitals (مستشفيات)
+    this.addHospitalStructure(42, 42, false);
+    this.addHospitalStructure(-42, -42, false);
+
+    // Tall Apartment Towers (عمارات شاهقة)
+    const towers: Array<[number, number, number, number, number, string, string]> = [
+      [-45, 122, 15, 14, 24, '#e2e8f0', '#334155'],
+      [45, 122, 15, 14, 28, '#cbd5e1', '#1e293b'],
+      [-45, -122, 15, 14, 26, '#e2e8f0', '#475569'],
+      [45, -122, 15, 14, 30, '#f1f5f9', '#334155'],
+      [-125, 42, 16, 15, 25, '#fde68a', '#78350f'],
+      [125, 42, 16, 15, 29, '#bae6fd', '#0c4a6e'],
+      [125, -42, 16, 15, 27, '#fecdd3', '#881337'],
+      [-125, -122, 18, 16, 34, '#cbd5e1', '#0f172a'],
+      [125, -122, 18, 16, 32, '#e2e8f0', '#1e293b'],
+      [-125, 122, 18, 16, 30, '#cbd5e1', '#1e293b'],
+      [125, 122, 18, 16, 26, '#e2e8f0', '#334155'],
+    ];
+    for (const [tx, tz, tw, td, th, wHex, tHex] of towers) {
+      this.addApartmentTower(tx, tz, tw, td, th, wHex, tHex);
+    }
+
+    // Street Concrete Barricades & Tactical Crates
+    const crateMat = this.trackMat(new THREE.MeshStandardMaterial({ map: crateTex, roughness: 0.78 }));
+    for (const [bx, bz] of [
+      [-18, 22], [18, 22], [-18, -22], [18, -22],
+      [-16, 102], [16, 102], [-16, -102], [16, -102],
+      [-55, 0], [55, 0], [0, 55], [0, -55],
+    ]) {
+      this.addSolidBox(bx, 0.9, bz, 3.6, 1.8, 1.4, crateMat, true);
+    }
+
+    // Trees lining City Parks
+    const trunkGeo = this.trackGeo(new THREE.CylinderGeometry(0.3, 0.45, 3.5, 7));
+    const trunkMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.9 }));
+    const leafGeo = this.trackGeo(new THREE.ConeGeometry(2.3, 4.8, 8));
+    const leafMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.85 }));
+    for (let i = -3; i <= 3; i++) {
+      if (i === 0) continue;
+      for (const sx of [-16, 16]) {
+        const tz = i * 32;
+        const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+        trunk.position.set(sx, 1.75, tz);
+        const leaf = new THREE.Mesh(leafGeo, leafMat);
+        leaf.position.set(sx, 5.1, tz);
+        this.scene.add(trunk, leaf);
+        this.obstacles.push({ minX: sx - 0.55, maxX: sx + 0.55, minZ: tz - 0.55, maxZ: tz + 0.55, height: 3.6 });
+        this.worldOccluders.push(trunk);
+      }
+    }
+
+    // Drivable Cars & Motorcycles parked across the Mega City + both team bases!
+    const cityVehicles: Array<['car' | 'motorcycle', number, number, number, number]> = [
+      ['car', -6, 114, 0, 0x3b82f6],
+      ['car', 6, 114, 0, 0x0ea5e9],
+      ['motorcycle', -11, 120, 0.25, 0x38bdf8],
+      ['motorcycle', 11, 120, -0.25, 0x22c55e],
+      ['car', -6, -114, Math.PI, 0xef4444],
+      ['car', 6, -114, Math.PI, 0xf97316],
+      ['motorcycle', -11, -120, Math.PI - 0.25, 0xf43f5e],
+      ['motorcycle', 11, -120, Math.PI + 0.25, 0xfacc15],
+      ['car', -81, 18, 0, 0x10b981],
+      ['car', 81, -18, Math.PI, 0xa855f7],
+      ['motorcycle', 18, 4, Math.PI / 2, 0xeab308],
+      ['motorcycle', -18, -4, -Math.PI / 2, 0x06b6d4],
+      ['car', -81, -70, 0, 0x64748b],
+      ['car', 81, 70, Math.PI, 0xec4899],
+    ];
+    for (const [kind, vx, vz, vyaw, vcol] of cityVehicles) {
+      this.spawnVehicle3D(kind, vx, vz, vyaw, vcol);
+    }
+
+    this.addSupplyCrates([
+      [0, 0],
+      [-42, 32],
+      [42, -32],
+      [42, 32],
+      [-42, -32],
+      [0, 85],
+      [0, -85],
+    ]);
+  }
+
+  private buildCustomUserMap(def: CustomMapDef | null): void {
+    const theme: CustomMapTheme = def?.theme ?? 'city_day';
+    const groundSize = Math.max(80, Math.min(360, def?.groundSize ?? 140));
+    const half = groundSize / 2;
+
+    const horizonTex = this.trackTex(
+      theme === 'desert'
+        ? createSandTexture(40, 40)
+        : theme === 'snow'
+        ? createSnowTexture(40, 40)
+        : createGrassFieldTexture(48, 48)
+    );
+    const horizonMat = this.trackMat(new THREE.MeshStandardMaterial({ map: horizonTex, roughness: 0.92 }));
+    const horizonPlane = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(760, 760)), horizonMat);
+    horizonPlane.rotation.x = -Math.PI / 2;
+    horizonPlane.position.y = -0.14;
+    horizonPlane.receiveShadow = true;
+    this.scene.add(horizonPlane);
+
+    const floorTex = this.trackTex(
+      theme === 'cyber_night'
+        ? createNeonGridTexture(24, 24)
+        : theme === 'desert'
+        ? createSandstoneTexture(18, 18)
+        : theme === 'snow'
+        ? createSnowTexture(18, 18)
+        : theme === 'island'
+        ? createGrassFieldTexture(22, 22)
+        : createConcreteTexture(20, 20)
+    );
+    const floorMat = this.trackMat(new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.78 }));
+    const floorMesh = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(groundSize, groundSize)), floorMat);
+    floorMesh.rotation.x = -Math.PI / 2;
+    floorMesh.receiveShadow = true;
+    this.scene.add(floorMesh);
+
+    const wallMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: theme === 'cyber_night' ? 0x1e293b : theme === 'desert' ? 0xb45309 : theme === 'snow' ? 0x64748b : 0x475569,
+        roughness: 0.75,
+      })
+    );
+    // Perimeter Walls
+    this.addSolidBox(-half, 3.2, 0, 1.4, 6.4, groundSize + 1.4, wallMat, true);
+    this.addSolidBox(half, 3.2, 0, 1.4, 6.4, groundSize + 1.4, wallMat, true);
+    this.addSolidBox(0, 3.2, -half, groundSize + 1.4, 6.4, 1.4, wallMat, true);
+    this.addSolidBox(0, 3.2, half, groundSize + 1.4, 6.4, 1.4, wallMat, true);
+
+    const blueSpawn = def?.blueSpawn ?? { x: 0, z: half * 0.68 };
+    const redSpawn = def?.redSpawn ?? { x: 0, z: -half * 0.68 };
+    const bMarker = new THREE.Mesh(
+      this.trackGeo(new THREE.RingGeometry(2.2, 3.0, 24)),
+      this.trackMat(new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide }))
+    );
+    bMarker.rotation.x = -Math.PI / 2;
+    bMarker.position.set(blueSpawn.x, 0.06, blueSpawn.z);
+    const rMarker = new THREE.Mesh(
+      this.trackGeo(new THREE.RingGeometry(2.2, 3.0, 24)),
+      this.trackMat(new THREE.MeshBasicMaterial({ color: 0xf43f5e, side: THREE.DoubleSide }))
+    );
+    rMarker.rotation.x = -Math.PI / 2;
+    rMarker.position.set(redSpawn.x, 0.06, redSpawn.z);
+    this.scene.add(bMarker, rMarker);
+
+    const crateMat = this.trackMat(new THREE.MeshStandardMaterial({ map: this.trackTex(createCrateTexture()), roughness: 0.8 }));
+    const blockTexMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ map: this.trackTex(createBuildingWallTexture('#e2e8f0', '#334155')), roughness: 0.78 })
+    );
+    const trunkMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.9 }));
+    const leafMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.85 }));
+
+    const objs = def?.objects ?? [];
+    for (const obj of objs) {
+      const sc = obj.scale ?? 1;
+      const rot = obj.rotY ?? 0;
+      const colHex = obj.colorHex ? parseInt(obj.colorHex.replace('#', ''), 16) : 0x38bdf8;
+      const rot90 = Math.abs(Math.sin(rot)) > 0.7;
+
+      if (obj.kind === 'car' || obj.kind === 'motorcycle') {
+        this.spawnVehicle3D(obj.kind, obj.x, obj.z, rot, Number.isFinite(colHex) ? colHex : 0x38bdf8);
+      } else if (obj.kind === 'school') {
+        this.addSchoolStructure(obj.x, obj.z, rot90);
+      } else if (obj.kind === 'hospital') {
+        this.addHospitalStructure(obj.x, obj.z, rot90);
+      } else if (obj.kind === 'tower') {
+        this.addApartmentTower(obj.x, obj.z, 12 * sc, 12 * sc, 24 * sc);
+      } else if (obj.kind === 'building') {
+        this.addApartmentTower(obj.x, obj.z, 9 * sc, 8 * sc, 7 * sc, '#e7dcc8', '#475569');
+      } else if (obj.kind === 'wall') {
+        const w = (rot90 ? 1.4 : 10.5) * sc;
+        const d = (rot90 ? 10.5 : 1.4) * sc;
+        this.addSolidBox(obj.x, 2.0 * sc, obj.z, w, 4.0 * sc, d, blockTexMat, true);
+      } else if (obj.kind === 'ramp') {
+        this.addSolidBox(obj.x, 0.7 * sc, obj.z, 5.0 * sc, 1.4 * sc, 7.0 * sc, wallMat, true);
+      } else if (obj.kind === 'crate') {
+        this.addSolidBox(obj.x, 0.95 * sc, obj.z, 2.0 * sc, 1.9 * sc, 2.0 * sc, crateMat, true);
+      } else if (obj.kind === 'tree') {
+        this.addSolidBox(obj.x, 1.8 * sc, obj.z, 0.8 * sc, 3.6 * sc, 0.8 * sc, trunkMat, true);
+        const leaf = new THREE.Mesh(this.trackGeo(new THREE.ConeGeometry(2.3 * sc, 4.8 * sc, 8)), leafMat);
+        leaf.position.set(obj.x, 5.0 * sc, obj.z);
+        this.scene.add(leaf);
+      }
+    }
+
+    if (def?.importedModel && def.importedModel.parts.length > 0) {
+      const importedGroup = buildImportedGroupFromPayload(def.importedModel);
+      importedGroup.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          this.geometriesToDispose.push(child.geometry);
+          if (Array.isArray(child.material)) {
+            child.material.forEach((m) => this.materialsToDispose.push(m));
+          } else {
+            this.materialsToDispose.push(child.material);
+          }
+          this.worldOccluders.push(child);
+        }
+      });
+      this.scene.add(importedGroup);
+
+      for (const c of def.importedModel.colliders ?? []) {
+        this.obstacles.push({
+          minX: c.minX - 0.35,
+          maxX: c.maxX + 0.35,
+          minZ: c.minZ - 0.35,
+          maxZ: c.maxZ + 0.35,
+          height: c.maxY,
+        });
+      }
+    } else if (objs.length === 0) {
+      for (const [cx, cz] of [[-12, 0], [12, 0], [0, -14], [0, 14]]) {
+        this.addSolidBox(cx, 1.2, cz, 4.5, 2.4, 2.2, crateMat, true);
+      }
+    }
+    this.addSupplyCrates([[0, 0], [-14, 0], [14, 0]]);
+  }
+
+  private buildDesertArenaMap(): void {
+    const sandTex = this.trackTex(createSandTexture(24, 24));
+    const sandstoneTex = this.trackTex(createSandstoneTexture(12, 12));
+    const crateTex = this.trackTex(createCrateTexture());
+
+    const sandMat = this.trackMat(new THREE.MeshStandardMaterial({ map: sandTex, roughness: 0.9 }));
+    const fortMat = this.trackMat(new THREE.MeshStandardMaterial({ map: sandstoneTex, roughness: 0.78 }));
+    const crateMat = this.trackMat(new THREE.MeshStandardMaterial({ map: crateTex, roughness: 0.8 }));
+    const goldMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.3, metalness: 0.65 }));
+
+    const floor = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(80, 96)), sandMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set(0, 0, -12);
+    floor.receiveShadow = true;
+    this.scene.add(floor);
+
+    this.addSolidBox(-38, 3.2, -12, 1.4, 6.4, 96, fortMat, true);
+    this.addSolidBox(38, 3.2, -12, 1.4, 6.4, 96, fortMat, true);
+    this.addSolidBox(0, 3.2, -59, 80, 6.4, 1.4, fortMat, true);
+    this.addSolidBox(0, 3.2, 34, 80, 6.4, 1.4, fortMat, true);
+
+    // Central Fortress & Flanking Watchtowers
+    this.addSolidBox(0, 2.2, -12, 7.5, 4.4, 4.5, fortMat, true);
+    this.addSolidBox(0, 4.7, -12, 8.2, 0.5, 5.2, goldMat, false);
+    for (const [tx, tz] of [[-22, 6], [22, 6], [-22, -32], [22, -32]]) {
+      this.addSolidBox(tx, 3.6, tz, 4.2, 7.2, 4.2, fortMat, true);
+      this.addSolidBox(tx, 7.5, tz, 4.8, 0.6, 4.8, goldMat, false);
+    }
+    for (const [bx, bz] of [[-12, 12], [12, 12], [-14, -14], [14, -14], [-12, -38], [12, -38]]) {
+      this.addSolidBox(bx, 1.0, bz, 3.6, 2.0, 1.8, crateMat, true);
+    }
+    this.spawnVehicle3D('car', -24, 18, 0.2, 0xeab308);
+    this.spawnVehicle3D('motorcycle', 24, -44, Math.PI, 0xf97316);
+    this.addSupplyCrates([[0, -4], [-22, -12], [22, -12], [0, -42]], 0xfacc15, 0xb45309);
+  }
+
+  private buildSpaceStationMap(): void {
+    const gridTex = this.trackTex(createNeonGridTexture(22, 24));
+    const metalTex = this.trackTex(createIndustrialFloorTexture(14, 16));
+    const floorMat = this.trackMat(new THREE.MeshStandardMaterial({ map: gridTex, roughness: 0.42, metalness: 0.45 }));
+    const wallMat = this.trackMat(new THREE.MeshStandardMaterial({ map: metalTex, roughness: 0.35, metalness: 0.72 }));
+    const reactorMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xa855f7,
+        emissive: 0x7e22ce,
+        emissiveIntensity: 1.25,
+        roughness: 0.2,
+      })
+    );
+    const cyanTrimMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x0284c7,
+        emissiveIntensity: 0.9,
+      })
+    );
+
+    const floor = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(80, 96)), floorMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set(0, 0, -12);
+    floor.receiveShadow = true;
+    this.scene.add(floor);
+
+    this.addSolidBox(-38, 3.6, -12, 1.4, 7.2, 96, wallMat, true);
+    this.addSolidBox(38, 3.6, -12, 1.4, 7.2, 96, wallMat, true);
+    this.addSolidBox(0, 3.6, -59, 80, 7.2, 1.4, wallMat, true);
+    this.addSolidBox(0, 3.6, 34, 80, 7.2, 1.4, wallMat, true);
+
+    // Central Plasma Reactor Core & Symmetrical Bulkheads
+    this.addSolidBox(0, 2.8, -12, 5.2, 5.6, 5.2, wallMat, true);
+    this.addSolidBox(0, 6.2, -12, 3.2, 2.2, 3.2, reactorMat, false);
+    for (const [cx, cz, cw, cd] of [
+      [-18, 4, 7.5, 2.4], [18, 4, 7.5, 2.4],
+      [-18, -28, 7.5, 2.4], [18, -28, 7.5, 2.4],
+      [-11, -12, 2.4, 8.2], [11, -12, 2.4, 8.2],
+      [0, -40, 10.5, 2.6], [0, 14, 10.5, 2.6],
+    ]) {
+      this.addSolidBox(cx, 1.8, cz, cw, 3.6, cd, wallMat, true);
+      this.addSolidBox(cx, 3.7, cz, cw * 0.9, 0.2, cd * 0.9, cyanTrimMat, false);
+    }
+
+    // Overhead orbital star beacons
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      this.addSolidBox(Math.cos(a) * 28, 12, -12 + Math.sin(a) * 32, 1.6, 1.6, 1.6, reactorMat, false, false);
+    }
+    this.addSupplyCrates([[0, 4], [-18, -12], [18, -12], [0, -34]], 0xa855f7, 0x38bdf8);
+  }
+
   private buildPlayerVisuals(): void {
     this.viewmodels = buildFpsViewmodels(this.charDef.accentColor, this.skinHex);
+    this.viewmodels.setScopeType(this.scopeType);
     this.viewmodels.root.position.set(0.24, -0.22, -0.42);
     this.syncViewmodelWeaponVisibility();
     this.camera.add(this.viewmodels.root);
 
     this.playerRig = buildRobloxCharacterRig3D(this.charDef, false, this.weaponId, this.skinHex);
+    this.playerRig.setCosmetics(this.cosmetics);
     this.playerRig.root.visible = this.perspective === 'tps';
     this.scene.add(this.playerRig.root);
 
@@ -2441,6 +3466,12 @@ export class HarbShaashboonEngine {
     this.shieldDomeMesh = new THREE.Mesh(domeGeo, domeMat);
     this.shieldDomeMesh.visible = false;
     this.scene.add(this.shieldDomeMesh);
+  }
+
+  public setScopeType(scopeType: FpsScopeType): void {
+    this.scopeType = scopeType;
+    this.viewmodels?.setScopeType(scopeType);
+    this.pushHud(true);
   }
 
   private syncViewmodelWeaponVisibility(): void {
@@ -2467,6 +3498,12 @@ export class HarbShaashboonEngine {
     this.kills = 0;
     this.deaths = 0;
     this.score = 0;
+    this.headshots = 0;
+    this.killstreak = 0;
+    this.bestKillstreak = 0;
+    this.damageDealt = 0;
+    this.dominationCaptures = 0;
+    this.survivalWave = 1;
     this.blueScore = 0;
     this.redScore = 0;
     this.roundNumber = 1;
@@ -2475,13 +3512,22 @@ export class HarbShaashboonEngine {
     this.nearbyPickup = null;
     this.activeDance = 'none';
     this.hp = this.maxHp;
-    this.armor = nextMode === 'battle_royale' ? 100 : 50;
+    this.armor = nextMode === 'battle_royale' || nextMode === 'survival' ? 100 : 50;
     this.isReloading = false;
     this.isCrouching = false;
     this.isSliding = false;
     this.secAbilityCooldown = 0;
     this.adsHeld = false;
     this.adsFactor = 0;
+    this.smoothCamReady = false;
+    this.backpackMedkits = 2;
+    this.backpackArmorPlates = 2;
+    this.backpackGrenades = 2;
+    this.backpackAmmoPacks = 1;
+    for (const c of this.lootCrates) {
+      c.opened = false;
+      c.mesh.visible = true;
+    }
     this.domAccumTimer = 0;
     this.sdRoundTimer = 45;
     this.sdStatusAr =
@@ -2527,10 +3573,11 @@ export class HarbShaashboonEngine {
       this.setActiveWeaponInternal(primary);
     }
 
-    // Refill active mag
+    // Refill active mag with upgraded capacities
     for (const id of Object.keys(FPS_WEAPONS) as FpsWeaponId[]) {
-      this.magAmmo[id] = FPS_WEAPONS[id].magSize;
-      this.reserveAmmo[id] = FPS_WEAPONS[id].reserveMax;
+      const upgSpec = this.getWeaponSpec(id);
+      this.magAmmo[id] = upgSpec.magSize;
+      this.reserveAmmo[id] = upgSpec.reserveMax;
     }
 
     for (const wp of this.weaponPickups) {
@@ -2558,17 +3605,15 @@ export class HarbShaashboonEngine {
       }
       if (this.parachuteGroup) this.parachuteGroup.visible = false;
     } else {
+      const spawnPt = this.getTeamSpawn(this.preferredTeam, 0);
       this.brZoneCenter.set(0, -15);
       this.brZoneRadius = 38;
       this.brDropPhase = 'ground';
       this.grounded = true;
-      this.playerPos.set(
-        0,
-        0,
-        nextMode === 'domination' || nextMode === 'search_destroy' ? 24 : 20
-      );
+      this.activeVehicle = null;
+      this.playerPos.set(spawnPt.x, 0, spawnPt.z);
       this.playerVel.set(0, 0, 0);
-      this.yaw = 0;
+      this.yaw = spawnPt.yaw;
       this.pitch = 0;
       if (this.planeGroup) this.planeGroup.visible = false;
       if (this.parachuteGroup) this.parachuteGroup.visible = false;
@@ -2583,6 +3628,66 @@ export class HarbShaashboonEngine {
     this.zoneRingMesh.visible = nextMode === 'battle_royale';
     this.spawnEnemiesForMode();
     this.pushHud(true);
+  }
+
+  private getTeamSpawn(team: 'blue' | 'red' | 'ffa', index = 0): { x: number; z: number; yaw: number } {
+    const yawFacing = (sx: number, sz: number, tx: number, tz: number) =>
+      Math.atan2(-(tx - sx), -(tz - sz));
+    const spread = index === 0 ? 0 : ((index % 5) - 2) * 4.5;
+
+    if (this.mapId === 'custom_map' && this.customMapData) {
+      const b = this.customMapData.blueSpawn;
+      const r = this.customMapData.redSpawn;
+      const sameSpot = Math.hypot(b.x - r.x, b.z - r.z) < 6;
+      const half = Math.max(36, Math.min(170, (this.customMapData.groundSize ?? 140) / 2 - 8));
+      const bx = sameSpot ? 0 : b.x;
+      const bz = sameSpot ? half * 0.65 : b.z;
+      const rx = sameSpot ? 0 : r.x;
+      const rz = sameSpot ? -half * 0.65 : r.z;
+
+      if (team === 'blue') {
+        return {
+          x: THREE.MathUtils.clamp(bx + spread, this.arenaMinX + 4, this.arenaMaxX - 4),
+          z: THREE.MathUtils.clamp(bz, this.arenaMinZ + 4, this.arenaMaxZ - 4),
+          yaw: yawFacing(bx, bz, rx, rz),
+        };
+      }
+      if (team === 'red') {
+        return {
+          x: THREE.MathUtils.clamp(rx + spread, this.arenaMinX + 4, this.arenaMaxX - 4),
+          z: THREE.MathUtils.clamp(rz, this.arenaMinZ + 4, this.arenaMaxZ - 4),
+          yaw: yawFacing(rx, rz, bx, bz),
+        };
+      }
+      const ang = (index / 8) * Math.PI * 2;
+      const fx = Math.cos(ang) * (half * 0.55);
+      const fz = Math.sin(ang) * (half * 0.55);
+      return { x: fx, z: fz, yaw: yawFacing(fx, fz, 0, 0) };
+    }
+
+    if (this.mapId === 'mega_city') {
+      if (team === 'blue') {
+        return { x: spread, z: 125, yaw: 0 };
+      }
+      if (team === 'red') {
+        return { x: spread, z: -125, yaw: Math.PI };
+      }
+      const ang = (index / 10) * Math.PI * 2;
+      const fx = Math.cos(ang) * 72;
+      const fz = Math.sin(ang) * 72;
+      return { x: fx, z: fz, yaw: yawFacing(fx, fz, 0, 0) };
+    }
+
+    if (team === 'blue') {
+      return { x: spread, z: 24, yaw: 0 };
+    }
+    if (team === 'red') {
+      return { x: spread, z: -48, yaw: Math.PI };
+    }
+    const ang = (index / 10) * Math.PI * 2;
+    const fx = Math.cos(ang) * 24;
+    const fz = -14 + Math.sin(ang) * 22;
+    return { x: fx, z: fz, yaw: yawFacing(fx, fz, 0, -14) };
   }
 
   private createHpBarAttachment(parent: THREE.Object3D): HpBarAttachment {
@@ -2666,6 +3771,8 @@ export class HarbShaashboonEngine {
         ? 4
         : this.mode === 'battle_royale'
         ? 32
+        : this.mode === 'survival'
+        ? Math.min(14, 3 + this.survivalWave * 2)
         : this.isTeamMode()
         ? 7 // 3 Blue allies + 4 Red enemies (+ player = 4v4)
         : this.mode === 'weapon_master'
@@ -2709,7 +3816,16 @@ export class HarbShaashboonEngine {
           ? sniperPool[i % sniperPool.length]
           : (['m416', 'akm', 'vector', 'spas12', 'aug', 'p90', 'awm'][i % 7] as FpsWeaponId);
 
-      const rig = buildRobloxCharacterRig3D(pick, team !== 'blue', botWeapon, '#dc2626');
+      const isEnemyBot =
+        this.isTeamMode() || this.mode === 'weapon_master'
+          ? team !== this.preferredTeam
+          : true;
+      const rig = buildRobloxCharacterRig3D(
+        pick,
+        isEnemyBot,
+        botWeapon,
+        team === 'blue' ? '#2563eb' : '#dc2626'
+      );
       let spawnX = ((i % 4) - 1.5) * 9;
       let spawnZ = -18 - Math.floor(i / 4) * 14;
       let dropHeight = 0;
@@ -2736,21 +3852,17 @@ export class HarbShaashboonEngine {
         chuteMesh = new THREE.Mesh(chuteGeo, chuteMat);
         chuteMesh.position.set(0, 3.6, 0);
         rig.root.add(chuteMesh);
-      } else if (team === 'blue') {
-        spawnX = -12 + i * 12;
-        spawnZ = 18;
-      } else if (this.mode === 'weapon_master') {
-        spawnX = 0;
-        spawnZ = -26;
-      } else if (this.mode === 'ffa') {
-        const angle = (i / botCount) * Math.PI * 2;
-        spawnX = Math.cos(angle) * 24;
-        spawnZ = -14 + Math.sin(angle) * 22;
+      } else {
+        const sp = this.getTeamSpawn(team, i + 1);
+        spawnX = sp.x;
+        spawnZ = sp.z;
       }
 
       rig.root.position.set(spawnX, dropHeight, spawnZ);
       this.scene.add(rig.root);
 
+      const waveHp =
+        this.mode === 'survival' ? 90 + this.survivalWave * 16 : 100;
       const hpBar = this.createHpBarAttachment(rig.root);
       this.enemies.push({
         id: `bot_${this.spawnIndex++}`,
@@ -2760,8 +3872,8 @@ export class HarbShaashboonEngine {
         rig,
         weaponId: botWeapon,
         skinHex: '#dc2626',
-        hp: 100,
-        maxHp: 100,
+        hp: waveHp,
+        maxHp: waveHp,
         alive: true,
         respawnTimer: 0,
         strafePhase: Math.random() * Math.PI * 2,
@@ -2850,15 +3962,37 @@ export class HarbShaashboonEngine {
     this.setPerspective(this.perspective === 'fps' ? 'tps' : 'fps');
   }
 
+  public stopDance(silent = false): void {
+    if (this.activeDance === 'none') return;
+    this.activeDance = 'none';
+    soundEngine.stopDanceGroove(true);
+    if (this.playerRig) {
+      this.playerRig.root.visible = this.perspective === 'tps';
+    }
+    if (!silent) {
+      this.pushHud(true);
+    }
+  }
+
   public triggerDance(danceId?: FpsDanceId): void {
     if (this.matchEnded) return;
-    const chosen = danceId ?? this.preferredDance;
-    this.activeDance = this.activeDance === chosen ? 'none' : chosen;
-    this.adsHeld = false;
-    if (this.playerRig) {
-      this.playerRig.root.visible = this.perspective === 'tps' || this.activeDance !== 'none';
+    if (danceId === 'none') {
+      this.stopDance(false);
+      return;
     }
-    soundEngine.playUiClick();
+    const chosen = danceId ?? this.preferredDance;
+    if (!danceId && this.activeDance === chosen) {
+      this.stopDance(false);
+      return;
+    }
+    this.activeDance = chosen;
+    this.preferredDance = chosen;
+    this.adsHeld = false;
+    this.isSliding = false;
+    if (this.playerRig) {
+      this.playerRig.root.visible = true;
+    }
+    soundEngine.startDanceGroove(chosen);
     this.pushHud(true);
   }
 
@@ -2877,7 +4011,8 @@ export class HarbShaashboonEngine {
       let existing = this.remotePeers.get(rp.uid);
       if (!existing) {
         const ch = getCharacterById(rp.characterId);
-        const rig = buildRobloxCharacterRig3D(ch, rp.team === 'red', rp.weaponId, rp.skinHex);
+        const isHostile = this.isTeamMode() ? rp.team !== this.preferredTeam : true;
+        const rig = buildRobloxCharacterRig3D(ch, isHostile, rp.weaponId, rp.skinHex);
         rig.root.position.set(rp.x, rp.y, rp.z);
         this.scene.add(rig.root);
         const hpBar = this.createHpBarAttachment(rig.root);
@@ -2924,9 +4059,15 @@ export class HarbShaashboonEngine {
       this.playerRig.dispose();
     }
     this.playerRig = buildRobloxCharacterRig3D(this.charDef, false, this.weaponId, this.skinHex);
+    this.playerRig.setCosmetics(this.cosmetics);
     this.playerRig.root.visible = wasVisible;
     this.scene.add(this.playerRig.root);
     this.pushHud(true);
+  }
+
+  public setCosmetics(cosmetics?: FpsCharacterCosmetics): void {
+    this.cosmetics = cosmetics;
+    this.playerRig?.setCosmetics(cosmetics);
   }
 
   public updateSettings(settings: GameSettings): void {
@@ -2953,10 +4094,106 @@ export class HarbShaashboonEngine {
   }
 
   public addTouchLook(deltaX: number, deltaY: number): void {
-    const sens = 0.0042 * (this.settings.cameraSensitivity || 1);
-    const adsDamp = this.adsFactor > 0.3 ? 0.45 : 1;
+    // Reject micro-jitter & sudden multi-touch jump spikes (prevents scope shake / left-drift)
+    if (Math.abs(deltaX) > 120 || Math.abs(deltaY) > 120) return;
+    if (this.adsFactor > 0.3 && Math.abs(deltaX) < 0.25 && Math.abs(deltaY) < 0.25) return;
+    const sens = 0.004 * (this.settings.cameraSensitivity || 1);
+    const adsDamp = this.adsFactor > 0.3 ? 0.42 : 1;
     this.yaw -= deltaX * sens * adsDamp;
     this.pitch = THREE.MathUtils.clamp(this.pitch - deltaY * sens * adsDamp, -1.35, 1.35);
+  }
+
+  public getFloorHeightAt(x: number, z: number, curY: number): number {
+    let bestY = 0;
+    for (let i = 0; i < this.walkableStairs.length; i++) {
+      const st = this.walkableStairs[i];
+      if (x >= st.minX && x <= st.maxX && z >= st.minZ && z <= st.maxZ) {
+        const span = st.axis === 'z' ? st.maxZ - st.minZ : st.maxX - st.minX;
+        const pos = st.axis === 'z' ? st.maxZ - z : st.maxX - x;
+        const t = THREE.MathUtils.clamp(pos / Math.max(0.1, span), 0, 1);
+        const stairY = st.yStart + (st.yEnd - st.yStart) * t;
+        if (stairY <= curY + 1.1 && stairY > bestY) bestY = stairY;
+      }
+    }
+    for (let i = 0; i < this.walkableFloors.length; i++) {
+      const fl = this.walkableFloors[i];
+      if (x >= fl.minX && x <= fl.maxX && z >= fl.minZ && z <= fl.maxZ) {
+        if (fl.y <= curY + 0.85 && fl.y > bestY) bestY = fl.y;
+      }
+    }
+    return bestY;
+  }
+
+  private getNearbyLootCrate() {
+    let best = null;
+    let bestD = 3.2;
+    for (const c of this.lootCrates) {
+      if (c.opened) continue;
+      const d = Math.hypot(this.playerPos.x - c.x, this.playerPos.z - c.z);
+      if (d < bestD && Math.abs(this.playerPos.y - (c.y - 0.5)) < 2.2) {
+        bestD = d;
+        best = c;
+      }
+    }
+    return best;
+  }
+
+  public openNearbyLootCrate(): boolean {
+    const c = this.getNearbyLootCrate();
+    if (!c) return false;
+    c.opened = true;
+    c.mesh.visible = false;
+    this.backpackMedkits += c.medkits;
+    this.backpackArmorPlates += c.armorPlates;
+    this.backpackGrenades += c.grenades;
+    this.backpackAmmoPacks += c.ammoPacks;
+    if (c.weaponId && c.weaponId !== 'knife') {
+      const slotIdx = this.activeSlotIndex < 2 ? this.activeSlotIndex : 0;
+      this.loadoutSlots[slotIdx] = c.weaponId;
+      this.weaponId = c.weaponId;
+      const spec = this.getWeaponSpec(c.weaponId);
+      this.magAmmo[c.weaponId] = spec.magSize;
+      this.reserveAmmo[c.weaponId] = (this.reserveAmmo[c.weaponId] ?? 0) + Math.max(spec.magSize * 3, 45);
+    }
+    soundEngine.playPurchase();
+    this.pushHud(true);
+    return true;
+  }
+
+  public useBackpackMedkit(): boolean {
+    if (this.backpackMedkits <= 0 || this.hp >= this.maxHp || this.matchEnded) return false;
+    this.backpackMedkits -= 1;
+    this.hp = Math.min(this.maxHp, this.hp + 45);
+    soundEngine.playPurchase();
+    this.pushHud(true);
+    return true;
+  }
+
+  public useBackpackArmor(): boolean {
+    if (this.backpackArmorPlates <= 0 || this.armor >= 100 || this.matchEnded) return false;
+    this.backpackArmorPlates -= 1;
+    this.armor = Math.min(100, this.armor + 50);
+    soundEngine.playPurchase();
+    this.pushHud(true);
+    return true;
+  }
+
+  public useBackpackAmmo(): boolean {
+    if (this.backpackAmmoPacks <= 0 || this.weaponId === 'knife' || this.matchEnded) return false;
+    this.backpackAmmoPacks -= 1;
+    const spec = this.getWeaponSpec(this.weaponId);
+    this.reserveAmmo[this.weaponId] = (this.reserveAmmo[this.weaponId] ?? 0) + Math.max(spec.magSize * 2, 30);
+    soundEngine.playPurchase();
+    this.pushHud(true);
+    return true;
+  }
+
+  public dropBackpackItem(kind: 'medkit' | 'armor' | 'grenade' | 'ammo'): void {
+    if (kind === 'medkit' && this.backpackMedkits > 0) this.backpackMedkits -= 1;
+    else if (kind === 'armor' && this.backpackArmorPlates > 0) this.backpackArmorPlates -= 1;
+    else if (kind === 'grenade' && this.backpackGrenades > 0) this.backpackGrenades -= 1;
+    else if (kind === 'ammo' && this.backpackAmmoPacks > 0) this.backpackAmmoPacks -= 1;
+    this.pushHud(true);
   }
 
   public setTouchFire(firing: boolean): void {
@@ -2968,7 +4205,7 @@ export class HarbShaashboonEngine {
       this.adsHeld = false;
       return;
     }
-    this.activeDance = 'none';
+    this.stopDance(true);
     this.adsHeld = typeof force === 'boolean' ? force : !this.adsHeld;
   }
 
@@ -3015,9 +4252,51 @@ export class HarbShaashboonEngine {
     this.pushHud(true);
   }
 
+  public toggleVehicleMount(): void {
+    if (this.matchEnded || this.brDropPhase !== 'ground') return;
+    if (this.activeVehicle) {
+      const v = this.activeVehicle;
+      v.speed = 0;
+      const sideX = Math.cos(v.yaw) * 2.3;
+      const sideZ = -Math.sin(v.yaw) * 2.3;
+      const exitX = THREE.MathUtils.clamp(v.x + sideX, this.arenaMinX + 1, this.arenaMaxX - 1);
+      const exitZ = THREE.MathUtils.clamp(v.z + sideZ, this.arenaMinZ + 1, this.arenaMaxZ - 1);
+      if (!this.collidesAt(exitX, exitZ, 0)) {
+        this.playerPos.set(exitX, 0, exitZ);
+      } else {
+        this.playerPos.set(v.x, 0, v.z);
+      }
+      this.activeVehicle = null;
+      this.grounded = true;
+      this.playerVel.set(0, 0, 0);
+      soundEngine.playUiClick();
+      this.pushHud(true);
+      return;
+    }
+
+    if (this.nearbyVehicle) {
+      this.activeVehicle = this.nearbyVehicle;
+      this.isSliding = false;
+      this.isCrouching = false;
+      this.adsHeld = false;
+      this.stopDance(true);
+      this.playerPos.set(
+        this.activeVehicle.x,
+        this.activeVehicle.kind === 'motorcycle' ? 0.55 : 0.72,
+        this.activeVehicle.z
+      );
+      soundEngine.playUiClick();
+      this.pushHud(true);
+    }
+  }
+
   public triggerInteractOrReload(): void {
-    if (this.nearbyPickup && this.nearbyPickup.active) {
+    if (this.getNearbyLootCrate()) {
+      this.openNearbyLootCrate();
+    } else if (this.nearbyPickup && this.nearbyPickup.active) {
       this.pickupNearbyWeapon();
+    } else if (this.activeVehicle || this.nearbyVehicle) {
+      this.toggleVehicleMount();
     } else {
       this.triggerReload();
     }
@@ -3025,6 +4304,10 @@ export class HarbShaashboonEngine {
 
   public triggerJump(): void {
     if (this.matchEnded) return;
+    if (this.activeVehicle) {
+      this.toggleVehicleMount();
+      return;
+    }
     if (this.brDropPhase === 'plane') {
       this.jumpFromPlane();
       return;
@@ -3035,7 +4318,7 @@ export class HarbShaashboonEngine {
     }
     if (this.brDropPhase === 'parachute') return;
     if (!this.grounded && !this.isSliding) return;
-    this.activeDance = 'none';
+    this.stopDance(true);
     this.isSliding = false;
     this.isCrouching = false;
     this.playerVel.y = 7.4 * this.charDef.jumpMultiplier;
@@ -3044,24 +4327,35 @@ export class HarbShaashboonEngine {
   }
 
   public triggerSlide(): void {
-    if (!this.grounded || this.isSliding || this.slideCooldown > 0 || this.matchEnded) return;
-    this.activeDance = 'none';
+    if (!this.grounded || this.isSliding || this.slideCooldown > 0 || this.matchEnded || this.activeVehicle) return;
+    this.stopDance(true);
     this.isCrouching = false;
     this.isSliding = true;
-    this.slideTimer = 0.58;
-    this.slideCooldown = 0.78;
+    this.slideTimer = 0.62;
+    this.slideCooldown = 0.72;
     _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)).normalize();
     this.slideDir.copy(_forward);
     soundEngine.playSlide();
+
+    const dustGeo = this.trackGeo(new THREE.RingGeometry(0.35, 1.05, 18));
+    const dustMat = this.trackMat(
+      new THREE.MeshBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.7, side: THREE.DoubleSide })
+    );
+    const dust = new THREE.Mesh(dustGeo, dustMat);
+    dust.rotation.x = -Math.PI / 2;
+    dust.position.set(this.playerPos.x, this.playerPos.y + 0.08, this.playerPos.z);
+    this.scene.add(dust);
+    this.tracers.push({ mesh: dust, life: 0.28 });
   }
 
   public triggerCrouchOrSlide(forceCrouchOnly = false): void {
-    if (!this.grounded || this.matchEnded) return;
+    if (!this.grounded || this.matchEnded || this.activeVehicle) return;
     const horizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
-    if (!forceCrouchOnly && horizSpeed > 5.2 && !this.isSliding && this.slideCooldown <= 0) {
+    if (!forceCrouchOnly && horizSpeed > 5.0 && !this.isSliding && this.slideCooldown <= 0) {
       this.triggerSlide();
       return;
     }
+    this.stopDance(true);
     this.isSliding = false;
     this.isCrouching = !this.isCrouching;
     this.pushHud(true);
@@ -3069,10 +4363,11 @@ export class HarbShaashboonEngine {
 
   public triggerSecondaryPower(): void {
     if (this.secAbilityCooldown > 0 || this.matchEnded) return;
+    this.stopDance(true);
     this.secAbilityCooldown = 8.0;
     this.hp = Math.min(this.maxHp, this.hp + 22);
     this.armor = Math.min(100, this.armor + 25);
-    const spec = FPS_WEAPONS[this.weaponId];
+    const spec = this.getWeaponSpec();
     if (!spec.isMelee) {
       this.magAmmo[this.weaponId] = Math.min(spec.magSize, this.magAmmo[this.weaponId] + 12);
     }
@@ -3097,13 +4392,14 @@ export class HarbShaashboonEngine {
   }
 
   public triggerReload(): void {
-    const spec = FPS_WEAPONS[this.weaponId];
+    const spec = this.getWeaponSpec();
     if (spec.isMelee || this.isReloading) return;
     if (this.magAmmo[this.weaponId] >= spec.magSize) return;
     if (this.reserveAmmo[this.weaponId] <= 0) return;
 
+    this.stopDance(true);
     this.isReloading = true;
-    this.reloadDuration = Math.max(0.55, spec.reloadSec);
+    this.reloadDuration = Math.max(0.5, spec.reloadSec);
     this.reloadTimer = this.reloadDuration;
     this.reloadStageInPlayed = false;
     this.reloadStageRackPlayed = false;
@@ -3114,7 +4410,7 @@ export class HarbShaashboonEngine {
 
   public triggerEvoPower(): void {
     if (this.evoCooldown > 0 || this.matchEnded) return;
-    this.activeDance = 'none';
+    this.stopDance(true);
     this.evoCooldown = Math.max(2.3, this.charDef.cooldownSec * 1.4);
     soundEngine.playAbility(this.charDef.voiceProfile);
 
@@ -3151,7 +4447,7 @@ export class HarbShaashboonEngine {
         vel: dirVec.clone().multiplyScalar(speed),
         life: 2.2,
         isEnemy: false,
-        attackerTeam: 'blue',
+        attackerTeam: this.preferredTeam,
         attackerName: this.charDef.nameAr,
         damage,
         aoeRadius,
@@ -3206,9 +4502,9 @@ export class HarbShaashboonEngine {
       spawnFloorRing(this.charDef.accentColor, 2.2, 0.36);
       this.shieldTimer = 1.4;
       for (const bot of this.enemies) {
-        if (!bot.alive || bot.team === 'blue') continue;
+        if (!bot.alive || (this.isTeamMode() && bot.team === this.preferredTeam)) continue;
         if (bot.rig.root.position.distanceTo(this.playerPos) < 12.5) {
-          this.damageEnemyBot(bot, 86, false, this.charDef.abilityNameAr, 'blue', this.charDef.nameAr);
+          this.damageEnemyBot(bot, 86, false, this.charDef.abilityNameAr, this.preferredTeam, this.charDef.nameAr);
         }
       }
     } else if (
@@ -3233,6 +4529,19 @@ export class HarbShaashboonEngine {
     this.pushHud(true);
   }
 
+  private onContextLost = (e: Event): void => {
+    e.preventDefault();
+  };
+
+  private onVisibilityChange = (): void => {
+    this.tabHidden = typeof document !== 'undefined' && document.hidden;
+    if (!this.tabHidden) {
+      const now = performance.now();
+      this.lastFrameMs = now;
+      this.lastRenderMs = now;
+    }
+  };
+
   private bindEvents(): void {
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleKeyDown);
@@ -3242,6 +4551,8 @@ export class HarbShaashboonEngine {
     window.addEventListener('mouseup', this.handleMouseUp);
     window.addEventListener('contextmenu', this.handleContextMenu);
     document.addEventListener('pointerlockchange', this.handlePointerLockChange);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
+    this.renderer?.domElement?.addEventListener('webglcontextlost', this.onContextLost);
   }
 
   private unbindEvents(): void {
@@ -3253,6 +4564,8 @@ export class HarbShaashboonEngine {
     window.removeEventListener('mouseup', this.handleMouseUp);
     window.removeEventListener('contextmenu', this.handleContextMenu);
     document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    this.renderer?.domElement?.removeEventListener('webglcontextlost', this.onContextLost);
   }
 
   private handleResize = (): void => {
@@ -3310,6 +4623,7 @@ export class HarbShaashboonEngine {
     if (this.matchEnded) return;
     if (e.code === 'Space') this.triggerJump();
     else if (e.code === 'KeyF') this.triggerInteractOrReload();
+    else if (e.code === 'KeyG') this.toggleVehicleMount();
     else if (e.code === 'Tab') {
       e.preventDefault();
       this.switchWeaponSlot();
@@ -3372,13 +4686,62 @@ export class HarbShaashboonEngine {
 
   private tick(): void {
     if (this.disposed) return;
+    if (this.tabHidden) {
+      this.timeoutId = window.setTimeout(() => this.scheduleNextFrame(), 250);
+      return;
+    }
     const now = performance.now();
-    if (!this.isSoftwareGl && this.settings.fpsCap === 30 && now - this.lastFrameMs < 32) {
+    const cap = this.settings.fpsCap ?? 60;
+    const minInterval = cap >= 120 ? 0 : Math.max(0, 1000 / cap - 1.2);
+    if (!this.isSoftwareGl && minInterval > 0 && now - this.lastRenderMs < minInterval) {
       this.scheduleNextFrame();
       return;
     }
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameMs) / 1000));
     this.lastFrameMs = now;
+    this.lastRenderMs = now;
+
+    // Cooldown-safe adaptive DPR governor for weak browsers/tablets
+    this.fpsAccum += dt;
+    this.fpsFrames++;
+    if (this.fpsAccum >= 0.8) {
+      const fps = this.fpsFrames / this.fpsAccum;
+      if (!this.isSoftwareGl && this.settings.autoQuality && now - this.lastAdaptMs > 3000) {
+        if (fps < 26 && this.autoScale > 0.68) {
+          this.autoScale = Math.max(0.68, this.autoScale - 0.14);
+          const baseCap = this.settings.graphicsQuality === 'high' ? 1.6 : this.settings.graphicsQuality === 'low' ? 0.9 : 1.25;
+          this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, baseCap) * this.autoScale);
+          this.lastAdaptMs = now;
+        }
+      }
+      this.fpsAccum = 0;
+      this.fpsFrames = 0;
+    }
+
+    // Throttled spatial distance culling on large open worlds
+    if (this.cullObjects.length > 0) {
+      this.cullTimer += dt;
+      if (this.cullTimer >= 0.2) {
+        this.cullTimer = 0;
+        const maxDistSq = (this.settings.graphicsQuality === 'low' ? 140 : 210) ** 2;
+        const px = this.playerPos.x;
+        const pz = this.playerPos.z;
+        for (let i = 0; i < this.cullObjects.length; i++) {
+          const obj = this.cullObjects[i];
+          const dx = obj.position.x - px;
+          const dz = obj.position.z - pz;
+          obj.visible = dx * dx + dz * dz <= maxDistSq;
+        }
+      }
+    }
+
+    // Blink futuristic plane nav/strobe lights when flying
+    if (this.planeGroup?.visible && this.planeNavLights.length > 0) {
+      const blink = Math.floor(now / 380) % 2 === 0;
+      for (let i = 0; i < this.planeNavLights.length; i++) {
+        this.planeNavLights[i].visible = i === 2 ? blink : true;
+      }
+    }
 
     this.update(dt);
     this.renderer.render(this.scene, this.camera);
@@ -3459,7 +4822,7 @@ export class HarbShaashboonEngine {
         soundEngine.playReloadBoltRack();
       }
       if (this.reloadTimer <= 0) {
-        const spec = FPS_WEAPONS[this.weaponId];
+        const spec = this.getWeaponSpec();
         const needed = spec.magSize - this.magAmmo[this.weaponId];
         const loaded = Math.min(needed, this.reserveAmmo[this.weaponId]);
         this.magAmmo[this.weaponId] += loaded;
@@ -3487,7 +4850,7 @@ export class HarbShaashboonEngine {
     if (Math.abs(pad.moveY) > 0.16) inputZ = pad.moveY;
 
     if (Math.abs(inputX) > 0.15 || Math.abs(inputZ) > 0.15) {
-      this.activeDance = 'none';
+      this.stopDance(true);
     }
 
     const spec = FPS_WEAPONS[this.weaponId];
@@ -3575,12 +4938,56 @@ export class HarbShaashboonEngine {
         }
         soundEngine.playSlide();
       }
+    } else if (this.activeVehicle) {
+      const v = this.activeVehicle;
+      const throttle = -inputZ; // W gives inputZ = -1 -> throttle = +1
+      if (Math.abs(throttle) > 0.08) {
+        v.speed = THREE.MathUtils.clamp(
+          v.speed + throttle * v.accel * dt,
+          -v.maxSpeed * 0.45,
+          v.maxSpeed
+        );
+      } else {
+        v.speed = THREE.MathUtils.damp(v.speed, 0, 3.2, dt);
+      }
+      if (Math.abs(v.speed) > 0.4 && Math.abs(inputX) > 0.08) {
+        const steerSign = v.speed >= 0 ? -1 : 1;
+        v.yaw += inputX * steerSign * v.turnRate * dt;
+      }
+      if (v.kind === 'motorcycle') {
+        v.bodyGroup.rotation.z = THREE.MathUtils.damp(
+          v.bodyGroup.rotation.z,
+          -inputX * 0.34 * Math.min(1, Math.abs(v.speed) / 10),
+          10,
+          dt
+        );
+      }
+      const vx = -Math.sin(v.yaw) * v.speed;
+      const vz = -Math.cos(v.yaw) * v.speed;
+      const nx = THREE.MathUtils.clamp(v.x + vx * dt, this.arenaMinX + 2.5, this.arenaMaxX - 2.5);
+      const nz = THREE.MathUtils.clamp(v.z + vz * dt, this.arenaMinZ + 2.5, this.arenaMaxZ - 2.5);
+      if (!this.collidesAt(nx, v.z, 0.2)) v.x = nx;
+      else v.speed *= 0.25;
+      if (!this.collidesAt(v.x, nz, 0.2)) v.z = nz;
+      else v.speed *= 0.25;
+
+      v.group.position.set(v.x, 0, v.z);
+      v.group.rotation.y = v.yaw;
+      const wheelSpin = (v.speed / 0.38) * dt;
+      for (const wMesh of v.wheels) {
+        wMesh.rotation.x -= wheelSpin;
+      }
+      this.playerPos.set(v.x, v.kind === 'motorcycle' ? 0.55 : 0.72, v.z);
+      this.playerVel.set(vx, 0, vz);
+      this.grounded = true;
     } else {
       if (this.isSliding) {
         this.slideTimer -= dt;
-        const slideSpd = 12.6 * this.charDef.speedMultiplier;
-        this.playerVel.x = this.slideDir.x * slideSpd;
-        this.playerVel.z = this.slideDir.z * slideSpd;
+        const slideT = 1 - Math.max(0, Math.min(1, this.slideTimer / 0.62));
+        const slideSpd = THREE.MathUtils.lerp(15.6, 8.8, slideT) * this.charDef.speedMultiplier;
+        _right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+        this.playerVel.x = this.slideDir.x * slideSpd + _right.x * inputX * 2.2;
+        this.playerVel.z = this.slideDir.z * slideSpd + _right.z * inputX * 2.2;
         if (this.slideTimer <= 0) this.isSliding = false;
       } else {
         _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
@@ -3606,15 +5013,16 @@ export class HarbShaashboonEngine {
       if (!this.collidesAt(this.playerPos.x, nextZ, this.playerPos.y)) this.playerPos.z = nextZ;
 
       this.playerPos.y += this.playerVel.y * dt;
-      if (this.playerPos.y <= 0) {
-        this.playerPos.y = 0;
+      const floorH = this.getFloorHeightAt(this.playerPos.x, this.playerPos.z, this.playerPos.y);
+      if (this.playerPos.y <= floorH) {
+        this.playerPos.y = floorH;
         this.playerVel.y = 0;
         this.grounded = true;
       }
     }
 
     // ADS Zoom & FOV
-    this.adsFactor = THREE.MathUtils.lerp(
+    this.adsFactor = THREE.MathUtils.damp(
       this.adsFactor,
       this.brDropPhase === 'ground' &&
         (this.adsHeld || pad.l2Down || pad.adsDown || pad.actions.aim.down) &&
@@ -3623,7 +5031,8 @@ export class HarbShaashboonEngine {
         this.activeDance === 'none'
         ? 1
         : 0,
-      1 - Math.exp(-14 * dt)
+      18,
+      dt
     );
     const hasCustomOptic = Boolean(spec.supportsScope);
     const adsFov = hasCustomOptic ? SCOPE_SPECS[this.scopeType].fov : spec.defaultAdsFov;
@@ -3634,7 +5043,9 @@ export class HarbShaashboonEngine {
         : this.brDropPhase === 'parachute'
         ? groundFov + 4
         : this.isSliding
-        ? groundFov + 6
+        ? groundFov + 7
+        : this.activeVehicle
+        ? groundFov + Math.min(10, Math.abs(this.activeVehicle.speed) * 0.32)
         : groundFov;
     const targetFov = THREE.MathUtils.lerp(baseAirFov, adsFov, this.adsFactor);
     if (Math.abs(this.camera.fov - targetFov) > 0.08) {
@@ -3642,12 +5053,13 @@ export class HarbShaashboonEngine {
       this.camera.updateProjectionMatrix();
     }
 
-    // Camera Placement: Plane Overview, Skydiving (FPS body view + TPS), Parachute, Ground FPS/TPS
+    // Camera Placement: Plane Overview, Driving Chase Cam, Skydiving, Parachute, Ground FPS/TPS
     const targetEye = this.isSliding ? 0.94 : this.isCrouching ? 1.18 : 1.72;
     this.eyeHeight = THREE.MathUtils.lerp(this.eyeHeight, targetEye, 1 - Math.exp(-16 * dt));
     const inAirDrop = this.brDropPhase === 'freefall' || this.brDropPhase === 'parachute';
     const useThirdPersonCam =
       this.brDropPhase === 'plane' ||
+      Boolean(this.activeVehicle && this.adsFactor < 0.45) ||
       ((this.perspective === 'tps' || this.activeDance !== 'none') && this.adsFactor < 0.45);
 
     if (this.brDropPhase === 'plane') {
@@ -3655,6 +5067,15 @@ export class HarbShaashboonEngine {
       _camDesired
         .set(this.brPlanePos.x, this.brPlanePos.y + 5.2, this.brPlanePos.z)
         .addScaledVector(_forward, -15.5);
+      this.camera.position.copy(_camDesired);
+    } else if (this.activeVehicle && this.adsFactor < 0.45) {
+      _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+      const vBack = this.activeVehicle.kind === 'motorcycle' ? 4.8 : 6.6;
+      const vUp = this.activeVehicle.kind === 'motorcycle' ? 2.2 : 2.85;
+      _camDesired
+        .set(this.activeVehicle.x, vUp + Math.sin(this.pitch) * 1.4, this.activeVehicle.z)
+        .addScaledVector(_forward, -vBack);
+      _camDesired.y = Math.max(1.0, _camDesired.y);
       this.camera.position.copy(_camDesired);
     } else if (useThirdPersonCam) {
       _camOrigin.set(this.playerPos.x, this.playerPos.y + this.eyeHeight + 0.25, this.playerPos.z);
@@ -3672,23 +5093,37 @@ export class HarbShaashboonEngine {
       _camDesired.y = Math.max(0.7, _camDesired.y + Math.sin(this.pitch) * (inAirDrop ? 2.1 : 1.15));
       _camDesired.x = THREE.MathUtils.clamp(_camDesired.x, this.arenaMinX + 0.6, this.arenaMaxX - 0.6);
       _camDesired.z = THREE.MathUtils.clamp(_camDesired.z, this.arenaMinZ + 0.6, this.arenaMaxZ - 0.6);
-      this.camera.position.copy(_camDesired);
     } else {
-      this.camera.position.set(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
+      _camDesired.set(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
+    }
+
+    // Smooth camera position transition when toggling ADS/TPS (fixes violent sideways snap!)
+    if (this.brDropPhase !== 'plane' && !this.activeVehicle) {
+      if (!this.smoothCamReady) {
+        this.smoothCamPos.copy(_camDesired);
+        this.smoothCamReady = true;
+      } else {
+        const dampRate = this.adsFactor > 0.15 ? 24 : 20;
+        this.smoothCamPos.x = THREE.MathUtils.damp(this.smoothCamPos.x, _camDesired.x, dampRate, dt);
+        this.smoothCamPos.y = THREE.MathUtils.damp(this.smoothCamPos.y, _camDesired.y, dampRate, dt);
+        this.smoothCamPos.z = THREE.MathUtils.damp(this.smoothCamPos.z, _camDesired.z, dampRate, dt);
+      }
+      this.camera.position.copy(this.smoothCamPos);
     }
 
     this.camera.rotation.y = this.yaw;
     this.camera.rotation.x = THREE.MathUtils.clamp(this.pitch + this.recoilOffset * 0.55, -1.35, 1.35);
     this.camera.rotation.z = THREE.MathUtils.lerp(
       this.camera.rotation.z,
-      this.isSliding ? 0.065 : 0,
+      this.isSliding ? 0.085 : 0,
       1 - Math.exp(-12 * dt)
     );
-    this.recoilOffset = THREE.MathUtils.lerp(this.recoilOffset, 0, 1 - Math.exp(-16 * dt));
+    this.recoilOffset = THREE.MathUtils.damp(this.recoilOffset, 0, 14, dt);
 
     // Toggle First-Person Viewmodel vs Third-Person / Skydiving Full-Body Visibility!
+    // Keep 3D weapon + optic visible for red_dot & holo at full ADS; switch to magnified scope reticle for x4/x8
     const zoomedMagnifiedAds =
-      this.adsFactor > 0.62 && (hasCustomOptic || this.scopeType === 'x4' || this.scopeType === 'x8');
+      this.adsFactor > 0.88 && (this.scopeType === 'x4' || this.scopeType === 'x8');
     this.viewmodels.root.visible =
       this.brDropPhase === 'ground' && !useThirdPersonCam && !zoomedMagnifiedAds;
 
@@ -3697,7 +5132,6 @@ export class HarbShaashboonEngine {
     this.playerRig.root.visible = showRigBody;
 
     if (showRigBody) {
-      // In FPS skydive/parachute, keep hero head hidden so camera isn't blocked while player looks down to see their torso/legs/arms!
       this.playerRig.headMesh.visible = useThirdPersonCam;
       if (!useThirdPersonCam && inAirDrop) {
         _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
@@ -3709,8 +5143,8 @@ export class HarbShaashboonEngine {
         }
       }
 
-      if (this.activeDance !== 'victory_spin') {
-        this.playerRig.root.rotation.y = this.yaw + Math.PI;
+      if (!isSpinningDance(this.activeDance)) {
+        this.playerRig.root.rotation.y = (this.activeVehicle ? this.activeVehicle.yaw : this.yaw) + Math.PI;
       }
       this.playerRig.root.rotation.x =
         this.brDropPhase === 'freefall' ? -0.32 : 0;
@@ -3723,7 +5157,7 @@ export class HarbShaashboonEngine {
         this.playerRig.leftLegPivot.rotation.x = Math.sin(performance.now() * 0.008) * 0.28;
         this.playerRig.rightLegPivot.rotation.x = -Math.sin(performance.now() * 0.008) * 0.28;
       } else {
-        const horizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
+        const horizSpeed = this.activeVehicle ? 0 : Math.hypot(this.playerVel.x, this.playerVel.z);
         animateRobloxRig3D(
           this.playerRig,
           dt,
@@ -3731,7 +5165,8 @@ export class HarbShaashboonEngine {
           !spec.isMelee && this.activeDance === 'none',
           this.activeDance,
           this.isSliding,
-          reloadProgress
+          reloadProgress,
+          false
         );
       }
     }
@@ -3747,13 +5182,14 @@ export class HarbShaashboonEngine {
     if (!useThirdPersonCam && this.viewmodels.root.visible) {
       const horizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
       const bobTime = performance.now() * 0.008;
-      const bobScale = (1 - this.adsFactor * 0.85) * Math.min(1, horizSpeed / 7);
+      const bobScale = (1 - this.adsFactor * 0.9) * Math.min(1, horizSpeed / 7);
       const hipX = spec.isMelee ? 0.0 : 0.24;
       const reloadTilt = this.isReloading ? Math.sin(reloadProgress * Math.PI) : 0;
       const hipY = -0.22 - reloadTilt * 0.08;
       const hipZ = -0.42 + reloadTilt * 0.03;
-      const adsTargetY = spec.category === 'pistol' ? -0.118 : -0.138;
-      const adsTargetZ = spec.category === 'pistol' ? -0.31 : -0.34;
+      const eyeOpticY = this.viewmodels.getOpticEyeOffsetY(this.weaponId, this.scopeType);
+      const adsTargetY = -(eyeOpticY - 0.002);
+      const adsTargetZ = spec.category === 'pistol' ? -0.26 : -0.22;
 
       this.viewmodels.root.position.set(
         THREE.MathUtils.lerp(hipX, 0, this.adsFactor) + Math.cos(bobTime) * 0.012 * bobScale,
@@ -3803,6 +5239,20 @@ export class HarbShaashboonEngine {
       }
     }
 
+    // Nearby Drivable Vehicle detection
+    let closestVeh: DriveableVehicle3D | null = null;
+    let closestVehDist = 4.6;
+    if (!this.activeVehicle && this.brDropPhase === 'ground') {
+      for (const v of this.vehicles) {
+        const d = Math.hypot(v.x - this.playerPos.x, v.z - this.playerPos.z);
+        if (d < closestVehDist) {
+          closestVehDist = d;
+          closestVeh = v;
+        }
+      }
+    }
+    this.nearbyVehicle = closestVeh;
+
     // Shield dome follow
     this.shieldDomeMesh.visible = this.shieldTimer > 0;
     if (this.shieldDomeMesh.visible) {
@@ -3831,7 +5281,7 @@ export class HarbShaashboonEngine {
       }
     }
 
-    // Ground Weapon Pickups (inside containers, beside containers, inside small buildings)
+    // Ground Weapon Pickups
     let closestPickup: WeaponPickup3D | null = null;
     let closestPickupDist = 2.8;
     const bobNow = performance.now() * 0.003;
@@ -3858,7 +5308,6 @@ export class HarbShaashboonEngine {
       }
     }
     this.nearbyPickup = closestPickup;
-    // Auto-equip primary weapon if player only holds starter pistol/knife and steps directly onto it
     if (
       this.nearbyPickup &&
       closestPickupDist < 1.25 &&
@@ -3871,8 +5320,9 @@ export class HarbShaashboonEngine {
     if (this.mode === 'domination') {
       this.domAccumTimer += dt;
       for (const padObj of this.domPads) {
-        let blueCount = Math.hypot(this.playerPos.x - padObj.x, this.playerPos.z - padObj.z) < 4.6 ? 1 : 0;
-        let redCount = 0;
+        const playerNear = Math.hypot(this.playerPos.x - padObj.x, this.playerPos.z - padObj.z) < 4.6;
+        let blueCount = playerNear && this.preferredTeam === 'blue' ? 1 : 0;
+        let redCount = playerNear && this.preferredTeam === 'red' ? 1 : 0;
         for (const bot of this.enemies) {
           if (!bot.alive) continue;
           if (Math.hypot(bot.rig.root.position.x - padObj.x, bot.rig.root.position.z - padObj.z) < 4.6) {
@@ -3882,10 +5332,16 @@ export class HarbShaashboonEngine {
         }
         if (blueCount > redCount) {
           padObj.progress = Math.min(1, padObj.progress + dt * 0.34);
-          if (padObj.progress >= 1) padObj.owner = 'blue';
+          if (padObj.progress >= 1 && padObj.owner !== 'blue') {
+            padObj.owner = 'blue';
+            if (this.preferredTeam === 'blue') this.dominationCaptures += 1;
+          }
         } else if (redCount > blueCount) {
           padObj.progress = Math.max(-1, padObj.progress - dt * 0.34);
-          if (padObj.progress <= -1) padObj.owner = 'red';
+          if (padObj.progress <= -1 && padObj.owner !== 'red') {
+            padObj.owner = 'red';
+            if (this.preferredTeam === 'red') this.dominationCaptures += 1;
+          }
         }
         const colHex = padObj.owner === 'blue' ? 0x38bdf8 : padObj.owner === 'red' ? 0xf43f5e : 0x94a3b8;
         (padObj.ring.material as THREE.MeshBasicMaterial).color.setHex(colHex);
@@ -3898,11 +5354,11 @@ export class HarbShaashboonEngine {
           else if (padObj.owner === 'red') this.redScore += 1;
         }
         if (this.blueScore >= 150) {
-          this.finishMatch(true, 1, 'سيطر الفريق الأزرق على النقاط (150/150)!');
+          this.finishMatch(this.preferredTeam === 'blue', this.preferredTeam === 'blue' ? 1 : 2, 'فاز الفريق الأزرق بالسيطرة (150/150)!');
           return;
         }
         if (this.redScore >= 150) {
-          this.finishMatch(false, 2, 'سيطر الفريق الأحمر على النقاط (150)');
+          this.finishMatch(this.preferredTeam === 'red', this.preferredTeam === 'red' ? 1 : 2, 'فاز الفريق الأحمر بالسيطرة (150/150)!');
           return;
         }
       }
@@ -3911,23 +5367,28 @@ export class HarbShaashboonEngine {
     // Search & Destroy Mode Round Timer & Elimination Rounds
     if (this.mode === 'search_destroy') {
       this.sdRoundTimer = Math.max(0, this.sdRoundTimer - dt);
-      const redAlive = this.enemies.filter((b) => b.alive && b.team === 'red').length;
-      if (redAlive === 0) {
-        this.blueScore += 1;
-        if (this.blueScore >= 4) {
-          this.finishMatch(true, 1, 'انتصار الفريق الأزرق في البحث والتدمير!');
+      const enemyTeam = this.preferredTeam === 'blue' ? 'red' : 'blue';
+      const enemyAlive = this.enemies.filter((b) => b.alive && b.team === enemyTeam).length;
+      if (enemyAlive === 0 && !this.customNoBots) {
+        if (this.preferredTeam === 'blue') this.blueScore += 1;
+        else this.redScore += 1;
+        const myScore = this.preferredTeam === 'blue' ? this.blueScore : this.redScore;
+        if (myScore >= 4) {
+          this.finishMatch(true, 1, 'انتصار في البحث والتدمير!');
           return;
         }
         this.advanceSearchDestroyRound(true);
       } else if (this.sdRoundTimer <= 0) {
-        this.redScore += 1;
-        if (this.redScore >= 4) {
-          this.finishMatch(false, 2, 'حسم الفريق الأحمر البحث والتدمير');
+        if (enemyTeam === 'blue') this.blueScore += 1;
+        else this.redScore += 1;
+        const oppScore = enemyTeam === 'blue' ? this.blueScore : this.redScore;
+        if (oppScore >= 4) {
+          this.finishMatch(false, 2, 'حسم المنافس البحث والتدمير');
           return;
         }
         this.advanceSearchDestroyRound(false);
       } else {
-        this.sdStatusAr = `الجولة ${this.roundNumber} — متبقي ${Math.ceil(this.sdRoundTimer)}ث | الأعداء: ${redAlive}`;
+        this.sdStatusAr = `الجولة ${this.roundNumber} — متبقي ${Math.ceil(this.sdRoundTimer)}ث | الأعداء: ${enemyAlive}`;
       }
     }
 
@@ -3968,7 +5429,7 @@ export class HarbShaashboonEngine {
       this.viewmodels.minigunBarrels.rotation.z += dt * 24;
     }
     if (wantFire && this.fireCooldown <= 0 && !this.isReloading) {
-      this.activeDance = 'none';
+      this.stopDance(true);
       this.executeWeaponFire();
     }
 
@@ -4017,8 +5478,21 @@ export class HarbShaashboonEngine {
     return false;
   }
 
+  private hasLineOfSight(fromVec: THREE.Vector3, toVec: THREE.Vector3): boolean {
+    if (this.worldOccluders.length === 0) return true;
+    const dir = _forward.copy(toVec).sub(fromVec);
+    const dist = dir.length();
+    if (dist < 0.25) return true;
+    dir.divideScalar(dist);
+    _raycaster.set(fromVec, dir);
+    _raycaster.near = 0.05;
+    _raycaster.far = dist - 0.15;
+    const wallHits = _raycaster.intersectObjects(this.worldOccluders, false);
+    return wallHits.length === 0;
+  }
+
   private executeWeaponFire(): void {
-    const spec = FPS_WEAPONS[this.weaponId];
+    const spec = this.getWeaponSpec();
     if (!spec.isMelee) {
       if (this.magAmmo[this.weaponId] <= 0) {
         this.triggerReload();
@@ -4057,7 +5531,7 @@ export class HarbShaashboonEngine {
           vel: _forward.clone().multiplyScalar(22).add(new THREE.Vector3(0, 5.5, 0)),
           life: 1.85,
           isEnemy: false,
-          attackerTeam: 'blue',
+          attackerTeam: this.preferredTeam,
           attackerName: this.charDef.nameAr,
           damage: spec.damage,
           aoeRadius: spec.aoeRadius ?? 6.8,
@@ -4078,7 +5552,7 @@ export class HarbShaashboonEngine {
           vel: _forward.clone().multiplyScalar(42),
           life: 3.0,
           isEnemy: false,
-          attackerTeam: 'blue',
+          attackerTeam: this.preferredTeam,
           attackerName: this.charDef.nameAr,
           damage: spec.damage,
           aoeRadius: spec.aoeRadius ?? 6.2,
@@ -4089,16 +5563,18 @@ export class HarbShaashboonEngine {
 
     const hitTargets: THREE.Object3D[] = [];
     for (const bot of this.enemies) {
-      if (bot.alive && bot.team !== 'blue') hitTargets.push(...bot.rig.hitMeshes);
+      const botIsEnemy = !this.isTeamMode() && this.mode !== 'weapon_master' ? true : bot.team !== this.preferredTeam;
+      if (bot.alive && botIsEnemy) hitTargets.push(...bot.rig.hitMeshes);
     }
     for (const peer of this.remotePeers.values()) {
-      if (peer.data.alive && (!this.isTeamMode() || peer.data.team !== 'blue')) {
+      if (peer.data.alive && (!this.isTeamMode() || peer.data.team !== this.preferredTeam)) {
         hitTargets.push(...peer.rig.hitMeshes);
       }
     }
     for (const tb of this.targetBoards) {
       hitTargets.push(tb.mesh);
     }
+    const rayTargets = [...hitTargets, ...this.worldOccluders];
 
     const pelletCount = spec.pellets ?? 1;
     const baseSpread = spec.isMelee
@@ -4108,13 +5584,14 @@ export class HarbShaashboonEngine {
     for (let p = 0; p < pelletCount; p++) {
       _centerNdc.set((Math.random() - 0.5) * baseSpread, (Math.random() - 0.5) * baseSpread);
       _raycaster.setFromCamera(_centerNdc, this.camera);
+      _raycaster.near = 0.08;
       _raycaster.far = spec.range;
 
-      const hits = _raycaster.intersectObjects(hitTargets, false);
+      const hits = _raycaster.intersectObjects(rayTargets, false);
       const endPoint =
         hits.length > 0
           ? hits[0].point
-          : _raycaster.ray.origin.clone().addScaledVector(_raycaster.ray.direction, Math.min(48, spec.range));
+          : _raycaster.ray.origin.clone().addScaledVector(_raycaster.ray.direction, Math.min(55, spec.range));
 
       if (!spec.isMelee && p % 2 === 0) {
         const startPt = this.camera.position
@@ -4125,6 +5602,18 @@ export class HarbShaashboonEngine {
 
       if (hits.length === 0) continue;
       const hitMesh = hits[0].object as THREE.Mesh;
+
+      // Bullet blocked by solid wall / building / vehicle occluder!
+      if (!hitTargets.includes(hitMesh)) {
+        const spark = new THREE.Mesh(
+          this.trackGeo(new THREE.SphereGeometry(0.08, 6, 6)),
+          this.trackMat(new THREE.MeshBasicMaterial({ color: 0xfacc15 }))
+        );
+        spark.position.copy(hits[0].point);
+        this.scene.add(spark);
+        this.tracers.push({ mesh: spark, life: 0.11 });
+        continue;
+      }
 
       const board = this.targetBoards.find((t) => t.mesh === hitMesh);
       if (board) {
@@ -4138,11 +5627,12 @@ export class HarbShaashboonEngine {
 
       let matchedBot = false;
       for (const bot of this.enemies) {
-        if (!bot.alive || bot.team === 'blue') continue;
+        const botIsEnemy = !this.isTeamMode() && this.mode !== 'weapon_master' ? true : bot.team !== this.preferredTeam;
+        if (!bot.alive || !botIsEnemy) continue;
         if (bot.rig.hitMeshes.includes(hitMesh)) {
           const isHead = bot.rig.headHitMeshes.includes(hitMesh);
           const dmg = isHead ? spec.headshotDamage : spec.damage;
-          this.damageEnemyBot(bot, dmg, isHead, spec.nameAr, 'blue', this.charDef.nameAr);
+          this.damageEnemyBot(bot, dmg, isHead, spec.nameAr, this.preferredTeam, this.charDef.nameAr);
           matchedBot = true;
           break;
         }
@@ -4200,7 +5690,8 @@ export class HarbShaashboonEngine {
       bot.hpBar.timer = 0;
     }
 
-    if (attackerTeam === 'blue') {
+    if (attackerTeam === this.preferredTeam) {
+      this.damageDealt += Math.round(damage);
       this.hitmarkerKind = headshot ? 'head' : 'body';
       this.hitmarkerTimer = 0.18;
       soundEngine.playHitmarker(headshot);
@@ -4209,7 +5700,7 @@ export class HarbShaashboonEngine {
     if (bot.hp <= 0) {
       bot.alive = false;
       bot.respawnTimer =
-        this.mode === 'battle_royale' || this.mode === 'search_destroy'
+        this.mode === 'battle_royale' || this.mode === 'search_destroy' || this.mode === 'survival'
           ? 99999
           : this.mode === 'range'
           ? 2.2
@@ -4229,28 +5720,41 @@ export class HarbShaashboonEngine {
         ...this.killFeed.slice(0, 3),
       ];
 
-      if (attackerTeam === 'blue') {
+      if (attackerTeam === this.preferredTeam) {
         this.kills += 1;
+        this.killstreak += 1;
+        if (this.killstreak > this.bestKillstreak) {
+          this.bestKillstreak = this.killstreak;
+        }
+        if (headshot) {
+          this.headshots += 1;
+        }
         this.score += headshot ? 150 : 100;
         this.onKillRewardCoins(headshot ? 10 : 6);
 
         if (this.mode === 'tdm' || this.mode === 'sniper_only') {
-          this.blueScore += 1;
-          if (this.blueScore >= 25) {
-            this.finishMatch(true, 1, 'فاز الفريق الأزرق (25/25)!');
+          if (this.preferredTeam === 'blue') this.blueScore += 1;
+          else this.redScore += 1;
+          const myScore = this.preferredTeam === 'blue' ? this.blueScore : this.redScore;
+          if (myScore >= 25) {
+            this.finishMatch(true, 1, 'فاز فريقك (25/25)!');
           }
         } else if (this.mode === 'quad_team') {
-          this.blueScore += 1;
-          if (this.blueScore >= 35) {
-            this.finishMatch(true, 1, 'فاز الفريق الرباعي الأزرق (35/35)!');
+          if (this.preferredTeam === 'blue') this.blueScore += 1;
+          else this.redScore += 1;
+          const myScore = this.preferredTeam === 'blue' ? this.blueScore : this.redScore;
+          if (myScore >= 35) {
+            this.finishMatch(true, 1, 'فاز فريقك الرباعي (35/35)!');
           }
         } else if (this.mode === 'ffa') {
           if (this.kills >= 20) {
             this.finishMatch(true, 1, 'فزت بساحة كل ضد كل (20/20)!');
           }
         } else if (this.mode === 'weapon_master') {
-          this.blueScore += 1;
-          if (this.blueScore >= 5) {
+          if (this.preferredTeam === 'blue') this.blueScore += 1;
+          else this.redScore += 1;
+          const myScore = this.preferredTeam === 'blue' ? this.blueScore : this.redScore;
+          if (myScore >= 5) {
             this.finishMatch(true, 1, 'انتصار في سيد السلاح (5 جولات)!');
           } else {
             this.advanceWeaponMasterRound();
@@ -4283,8 +5787,10 @@ export class HarbShaashboonEngine {
     this.reserveAmmo[roundW] = FPS_WEAPONS[roundW].reserveMax;
     this.hp = this.maxHp;
     this.armor = 50;
-    this.playerPos.set(0, 0, 20);
-    this.yaw = 0;
+    this.activeVehicle = null;
+    const sp = this.getTeamSpawn(this.preferredTeam, 0);
+    this.playerPos.set(sp.x, 0, sp.z);
+    this.yaw = sp.yaw;
 
     for (const bot of this.enemies) {
       bot.alive = true;
@@ -4297,16 +5803,18 @@ export class HarbShaashboonEngine {
     soundEngine.playCheckpoint();
   }
 
-  private advanceSearchDestroyRound(blueWonRound: boolean): void {
+  private advanceSearchDestroyRound(playerWonRound: boolean): void {
     this.roundNumber += 1;
     this.sdRoundTimer = 45;
-    this.sdStatusAr = blueWonRound
+    this.sdStatusAr = playerWonRound
       ? `فزت بالجولة — تبدأ الجولة ${this.roundNumber}!`
       : `خسرت الجولة — تبدأ الجولة ${this.roundNumber}!`;
     this.hp = this.maxHp;
     this.armor = 50;
-    this.playerPos.set(0, 0, 24);
-    this.yaw = 0;
+    this.activeVehicle = null;
+    const sp = this.getTeamSpawn(this.preferredTeam, 0);
+    this.playerPos.set(sp.x, 0, sp.z);
+    this.yaw = sp.yaw;
     for (const bot of this.enemies) {
       bot.alive = true;
       bot.hp = bot.maxHp;
@@ -4334,7 +5842,10 @@ export class HarbShaashboonEngine {
 
     if (this.hp <= 0) {
       soundEngine.playDeath(this.charDef.voiceProfile);
+      this.stopDance(true);
       this.deaths += 1;
+      this.killstreak = 0;
+      this.activeVehicle = null;
       this.killFeed = [
         {
           id: this.nextKillId++,
@@ -4346,35 +5857,53 @@ export class HarbShaashboonEngine {
         ...this.killFeed.slice(0, 3),
       ];
 
+      if (this.mode === 'survival') {
+        this.finishMatch(
+          this.survivalWave >= 5,
+          1,
+          `انتهى طور البقاء عند الموجة ${this.survivalWave}! (${this.kills} قتلة)`
+        );
+        return;
+      }
+
       if (this.mode === 'battle_royale') {
         const remaining = 1 + this.enemies.filter((b) => b.alive).length;
         this.finishMatch(false, remaining, `تم القضاء عليك — المرتبة #${remaining}`);
         return;
       }
 
+      const enemyTeam: 'blue' | 'red' = this.preferredTeam === 'blue' ? 'red' : 'blue';
       if (this.mode === 'tdm' || this.mode === 'sniper_only') {
-        this.redScore += 1;
-        if (this.redScore >= 25) {
-          this.finishMatch(false, 2, 'فاز الفريق الأحمر (25 قتلة)');
+        if (enemyTeam === 'blue') this.blueScore += 1;
+        else this.redScore += 1;
+        const oppScore = enemyTeam === 'blue' ? this.blueScore : this.redScore;
+        if (oppScore >= 25) {
+          this.finishMatch(false, 2, 'فاز الفريق المنافس (25 قتلة)');
           return;
         }
       } else if (this.mode === 'quad_team') {
-        this.redScore += 1;
-        if (this.redScore >= 35) {
-          this.finishMatch(false, 2, 'فاز الفريق الأحمر (35 قتلة)');
+        if (enemyTeam === 'blue') this.blueScore += 1;
+        else this.redScore += 1;
+        const oppScore = enemyTeam === 'blue' ? this.blueScore : this.redScore;
+        if (oppScore >= 35) {
+          this.finishMatch(false, 2, 'فاز الفريق المنافس (35 قتلة)');
           return;
         }
       } else if (this.mode === 'search_destroy') {
-        this.redScore += 1;
-        if (this.redScore >= 4) {
-          this.finishMatch(false, 2, 'حسم الفريق الأحمر البحث والتدمير');
+        if (enemyTeam === 'blue') this.blueScore += 1;
+        else this.redScore += 1;
+        const oppScore = enemyTeam === 'blue' ? this.blueScore : this.redScore;
+        if (oppScore >= 4) {
+          this.finishMatch(false, 2, 'حسم الفريق المنافس البحث والتدمير');
           return;
         }
         this.advanceSearchDestroyRound(false);
         return;
       } else if (this.mode === 'weapon_master') {
-        this.redScore += 1;
-        if (this.redScore >= 5) {
+        if (enemyTeam === 'blue') this.blueScore += 1;
+        else this.redScore += 1;
+        const oppScore = enemyTeam === 'blue' ? this.blueScore : this.redScore;
+        if (oppScore >= 5) {
           this.finishMatch(false, 2, 'حسم المنافس بطولة سيد السلاح (5/5)');
           return;
         }
@@ -4382,10 +5911,12 @@ export class HarbShaashboonEngine {
         return;
       }
 
-      // Respawn cleanly
+      // Respawn cleanly at team's own base
       this.hp = this.maxHp;
       this.armor = 50;
-      this.playerPos.set((Math.random() - 0.5) * 14, 0, 20);
+      const sp = this.getTeamSpawn(this.preferredTeam, 0);
+      this.playerPos.set(sp.x + (Math.random() - 0.5) * 4, 0, sp.z);
+      this.yaw = sp.yaw;
     }
   }
 
@@ -4440,6 +5971,7 @@ export class HarbShaashboonEngine {
 
   private finishMatch(won: boolean, placement: number, summaryAr: string): void {
     if (this.matchEnded) return;
+    this.stopDance(true);
     if (typeof document !== 'undefined' && document.pointerLockElement === this.renderer?.domElement) {
       document.exitPointerLock?.();
     }
@@ -4466,6 +5998,12 @@ export class HarbShaashboonEngine {
       coinsEarned,
       summaryAr: displaySummary,
       praise,
+      headshots: this.headshots,
+      bestKillstreak: this.bestKillstreak,
+      survivalWave: this.mode === 'survival' ? this.survivalWave : undefined,
+      dominationCaptures: this.mode === 'domination' ? this.dominationCaptures : undefined,
+      damageDealt: this.damageDealt,
+      weaponUsed: this.weaponId,
     };
     this.matchEnded = res;
     if (won) soundEngine.playVictory();
@@ -4507,7 +6045,13 @@ export class HarbShaashboonEngine {
         orb.vel.z *= 0.72;
       }
 
-      let expired = orb.life <= 0 || (!orb.isGrenade && orb.mesh.position.y < 0.05);
+      const hitWall = this.collidesAt(orb.mesh.position.x, orb.mesh.position.z, orb.mesh.position.y);
+      if (hitWall && orb.isGrenade) {
+        orb.vel.x *= -0.45;
+        orb.vel.z *= -0.45;
+      }
+
+      let expired = orb.life <= 0 || (!orb.isGrenade && (orb.mesh.position.y < 0.05 || hitWall));
       let aoeTriggered = false;
       if (!expired) {
         if (orb.isEnemy) {
@@ -4523,7 +6067,7 @@ export class HarbShaashboonEngine {
           }
         } else {
           for (const bot of this.enemies) {
-            if (!bot.alive || bot.team === orb.attackerTeam) continue;
+            if (!bot.alive || (this.isTeamMode() && bot.team === orb.attackerTeam)) continue;
             if (
               Math.hypot(
                 orb.mesh.position.x - bot.rig.root.position.x,
@@ -4535,9 +6079,11 @@ export class HarbShaashboonEngine {
               for (const other of this.enemies) {
                 if (
                   other.alive &&
-                  other.team !== orb.attackerTeam &&
+                  (!this.isTeamMode() || other.team !== orb.attackerTeam) &&
                   other.rig.root.position.distanceTo(orb.mesh.position) <= orb.aoeRadius
                 ) {
+                  const chest = new THREE.Vector3(other.rig.root.position.x, 1.2, other.rig.root.position.z);
+                  if (!this.hasLineOfSight(orb.mesh.position, chest)) continue;
                   this.damageEnemyBot(
                     other,
                     orb.damage,
@@ -4559,9 +6105,11 @@ export class HarbShaashboonEngine {
           for (const other of this.enemies) {
             if (
               other.alive &&
-              other.team !== orb.attackerTeam &&
+              (!this.isTeamMode() || other.team !== orb.attackerTeam) &&
               other.rig.root.position.distanceTo(orb.mesh.position) <= orb.aoeRadius
             ) {
+              const chest = new THREE.Vector3(other.rig.root.position.x, 1.2, other.rig.root.position.z);
+              if (!this.hasLineOfSight(orb.mesh.position, chest)) continue;
               this.damageEnemyBot(
                 other,
                 orb.damage,
@@ -4601,7 +6149,7 @@ export class HarbShaashboonEngine {
         if (bot.hpBar.timer <= 0) bot.hpBar.sprite.visible = false;
       }
       if (!bot.alive) {
-        if (this.mode !== 'battle_royale' && this.mode !== 'search_destroy') {
+        if (this.mode !== 'battle_royale' && this.mode !== 'search_destroy' && this.mode !== 'survival') {
           bot.respawnTimer -= dt;
           if (bot.respawnTimer <= 0) {
             bot.alive = true;
@@ -4625,7 +6173,7 @@ export class HarbShaashboonEngine {
         continue;
       }
 
-      bot.strafePhase += dt * (this.mode === 'range' ? 1.4 : 2.1);
+      bot.strafePhase += dt * (this.mode === 'range' ? 1.4 : 2.35);
       let moveSpeed = 0;
 
       if (bot.isDummyTarget) {
@@ -4638,7 +6186,9 @@ export class HarbShaashboonEngine {
         // Pick nearest hostile target (player when on ground, or rival team bot)
         let targetX = this.playerPos.x;
         let targetZ = this.playerPos.z;
-        let targetIsPlayer = bot.team !== 'blue' && this.brDropPhase === 'ground';
+        let targetIsPlayer =
+          (this.isTeamMode() || this.mode === 'weapon_master' ? bot.team !== this.preferredTeam : true) &&
+          this.brDropPhase === 'ground';
         let bestDist = targetIsPlayer
           ? Math.hypot(targetX - bot.rig.root.position.x, targetZ - bot.rig.root.position.z)
           : 9999;
@@ -4646,7 +6196,7 @@ export class HarbShaashboonEngine {
 
         for (const other of this.enemies) {
           if (!other.alive || other === bot || (other.dropHeight && other.dropHeight > 0)) continue;
-          if (this.isTeamMode() && other.team === bot.team) continue;
+          if ((this.isTeamMode() || this.mode === 'survival') && other.team === bot.team) continue;
           const d = other.rig.root.position.distanceTo(bot.rig.root.position);
           if (d < bestDist) {
             bestDist = d;
@@ -4672,7 +6222,12 @@ export class HarbShaashboonEngine {
         const dx = targetX - bot.rig.root.position.x;
         const dz = targetZ - bot.rig.root.position.z;
         const dist = Math.hypot(dx, dz) || 1;
-        const desiredSpeed = this.mode === 'battle_royale' ? 4.3 : 3.5;
+        const desiredSpeed =
+          this.mode === 'battle_royale'
+            ? 4.4
+            : this.mode === 'survival'
+            ? 3.8 + Math.min(1.6, this.survivalWave * 0.2)
+            : 3.6;
 
         let vx = 0;
         let vz = 0;
@@ -4683,8 +6238,8 @@ export class HarbShaashboonEngine {
           vx -= (dx / dist) * desiredSpeed * 0.65;
           vz -= (dz / dist) * desiredSpeed * 0.65;
         }
-        vx += (-dz / dist) * Math.sin(bot.strafePhase) * desiredSpeed * 0.72;
-        vz += (dx / dist) * Math.sin(bot.strafePhase) * desiredSpeed * 0.72;
+        vx += (-dz / dist) * Math.sin(bot.strafePhase) * desiredSpeed * 0.78;
+        vz += (dx / dist) * Math.sin(bot.strafePhase) * desiredSpeed * 0.78;
 
         const nx = THREE.MathUtils.clamp(
           bot.rig.root.position.x + vx * dt,
@@ -4703,12 +6258,16 @@ export class HarbShaashboonEngine {
         bot.rig.root.lookAt(targetX, 0, targetZ);
 
         bot.fireCooldown -= dt;
-        const engageRange = this.mode === 'battle_royale' ? 42 : 34;
+        const engageRange = this.mode === 'battle_royale' ? 42 : 36;
         if (bot.fireCooldown <= 0 && dist < engageRange) {
-          bot.fireCooldown = 1.2 + Math.random() * 0.8;
+          bot.fireCooldown =
+            this.mode === 'survival'
+              ? Math.max(0.75, 1.35 - this.survivalWave * 0.06) + Math.random() * 0.55
+              : 1.1 + Math.random() * 0.75;
+          const botMuzzle = new THREE.Vector3(bot.rig.root.position.x, 1.48, bot.rig.root.position.z);
           if (targetBot && !targetIsPlayer) {
-            // Bot vs Bot duel
-            if (Math.random() < 0.52) {
+            const targetChest = new THREE.Vector3(targetBot.rig.root.position.x, 1.4, targetBot.rig.root.position.z);
+            if (this.hasLineOfSight(botMuzzle, targetChest) && Math.random() < 0.55) {
               this.damageEnemyBot(
                 targetBot,
                 26,
@@ -4718,48 +6277,67 @@ export class HarbShaashboonEngine {
                 bot.name
               );
               const scoreGoal = this.mode === 'quad_team' ? 35 : 25;
-              if (!targetBot.alive && (this.mode === 'tdm' || this.mode === 'sniper_only' || this.mode === 'quad_team') && bot.team === 'blue') {
-                this.blueScore += 1;
-                if (this.blueScore >= scoreGoal) this.finishMatch(true, 1, `فاز الفريق الأزرق (${scoreGoal}/${scoreGoal})!`);
-              } else if (!targetBot.alive && (this.mode === 'tdm' || this.mode === 'sniper_only' || this.mode === 'quad_team') && bot.team === 'red') {
-                this.redScore += 1;
-                if (this.redScore >= scoreGoal) this.finishMatch(false, 2, `فاز الفريق الأحمر (${scoreGoal}/${scoreGoal})`);
+              if (!targetBot.alive && (this.mode === 'tdm' || this.mode === 'sniper_only' || this.mode === 'quad_team')) {
+                if (bot.team === 'blue') {
+                  this.blueScore += 1;
+                  if (this.blueScore >= scoreGoal) this.finishMatch(this.preferredTeam === 'blue', this.preferredTeam === 'blue' ? 1 : 2, `فاز الفريق الأزرق (${scoreGoal}/${scoreGoal})!`);
+                } else if (bot.team === 'red') {
+                  this.redScore += 1;
+                  if (this.redScore >= scoreGoal) this.finishMatch(this.preferredTeam === 'red', this.preferredTeam === 'red' ? 1 : 2, `فاز الفريق الأحمر (${scoreGoal}/${scoreGoal})!`);
+                }
               }
             }
           } else if (targetIsPlayer) {
-            const muzzle = new THREE.Vector3(bot.rig.root.position.x, 1.48, bot.rig.root.position.z);
             const aimTarget = new THREE.Vector3(
-              this.playerPos.x + (Math.random() - 0.5) * 1.1,
-              this.playerPos.y + 1.45 + (Math.random() - 0.5) * 0.45,
-              this.playerPos.z + (Math.random() - 0.5) * 1.1
+              this.playerPos.x + (Math.random() - 0.5) * 0.95,
+              this.playerPos.y + 1.45 + (Math.random() - 0.5) * 0.4,
+              this.playerPos.z + (Math.random() - 0.5) * 0.95
             );
-            const dir = aimTarget.sub(muzzle).normalize();
-            const orbMesh = new THREE.Mesh(
-              this.trackGeo(new THREE.SphereGeometry(0.11, 8, 6)),
-              this.trackMat(new THREE.MeshBasicMaterial({ color: 0xf43f5e }))
-            );
-            orbMesh.position.copy(muzzle);
-            this.scene.add(orbMesh);
-            this.orbs.push({
-              mesh: orbMesh,
-              vel: dir.multiplyScalar(27),
-              life: 2.0,
-              isEnemy: true,
-              attackerTeam: bot.team,
-              attackerName: bot.name,
-              damage: this.mode === 'weapon_master' ? 16 : 11,
-              aoeRadius: 0,
-            });
+            if (this.hasLineOfSight(botMuzzle, aimTarget)) {
+              const dir = aimTarget.sub(botMuzzle).normalize();
+              const orbMesh = new THREE.Mesh(
+                this.trackGeo(new THREE.SphereGeometry(0.11, 8, 6)),
+                this.trackMat(new THREE.MeshBasicMaterial({ color: 0xf43f5e }))
+              );
+              orbMesh.position.copy(botMuzzle);
+              this.scene.add(orbMesh);
+              this.orbs.push({
+                mesh: orbMesh,
+                vel: dir.multiplyScalar(28),
+                life: 2.0,
+                isEnemy: true,
+                attackerTeam: bot.team,
+                attackerName: bot.name,
+                damage: this.mode === 'weapon_master' ? 16 : this.mode === 'survival' ? 12 + Math.min(8, this.survivalWave) : 11,
+                aoeRadius: 0,
+              });
+            }
           }
         }
       }
 
       animateRobloxRig3D(bot.rig, dt, moveSpeed, !bot.isDummyTarget, 'none', false);
     }
+
+    // Survival Wave Progression when all wave enemies are cleared
+    if (this.mode === 'survival' && !this.matchEnded && !this.customNoBots) {
+      const anyAlive = this.enemies.some((b) => b.alive);
+      if (!anyAlive && this.enemies.length > 0) {
+        this.survivalWave += 1;
+        this.hp = Math.min(this.maxHp, this.hp + 35);
+        this.armor = Math.min(100, this.armor + 30);
+        const curSpec = this.getWeaponSpec();
+        this.reserveAmmo[this.weaponId] = curSpec.reserveMax;
+        this.onKillRewardCoins(25);
+        soundEngine.playCheckpoint();
+        this.spawnEnemiesForMode();
+      }
+    }
   }
 
   private updateRemotePeers(dt: number): void {
     const t = performance.now() * 0.004;
+    const nowEpochMs = Date.now();
     for (const peer of this.remotePeers.values()) {
       if (peer.hpBar.timer > 0) {
         peer.hpBar.timer = Math.max(0, peer.hpBar.timer - dt);
@@ -4768,7 +6346,9 @@ export class HarbShaashboonEngine {
       if (!peer.data.alive) continue;
       peer.prevPos.copy(peer.rig.root.position);
       peer.rig.root.position.lerp(peer.targetPos, 1 - Math.exp(-16 * dt));
-      peer.rig.root.rotation.y = peer.data.yaw + Math.PI;
+      if (!isSpinningDance(peer.data.dance)) {
+        peer.rig.root.rotation.y = peer.data.yaw + Math.PI;
+      }
       if (peer.data.isCrouching) {
         peer.rig.root.position.y -= 0.22;
       }
@@ -4782,7 +6362,8 @@ export class HarbShaashboonEngine {
         peer.data.dance === 'none',
         peer.data.dance,
         peer.data.isSliding,
-        reloadFrac
+        reloadFrac,
+        false
       );
     }
   }
@@ -4800,7 +6381,7 @@ export class HarbShaashboonEngine {
       ? THREE.MathUtils.clamp(1 - this.reloadTimer / Math.max(0.1, this.reloadDuration), 0, 1)
       : 0;
     const squadMates = Array.from(this.remotePeers.values())
-      .filter((p) => p.data.team === 'blue')
+      .filter((p) => p.data.team === this.preferredTeam)
       .map((p) => ({
         uid: p.data.uid,
         username: p.data.username,
@@ -4874,6 +6455,10 @@ export class HarbShaashboonEngine {
               categoryAr: FPS_WEAPONS[this.nearbyPickup.weaponId].categoryAr,
             }
           : null,
+      nearVehicleKind: this.nearbyVehicle ? this.nearbyVehicle.kind : null,
+      drivingVehicleKind: this.activeVehicle ? this.activeVehicle.kind : null,
+      vehicleSpeedKmh: this.activeVehicle ? Math.round(Math.abs(this.activeVehicle.speed) * 4.2) : 0,
+      localTeam: this.preferredTeam,
       radar:
         this.mode === 'battle_royale'
           ? {
@@ -4897,11 +6482,45 @@ export class HarbShaashboonEngine {
       killFeed: this.killFeed,
       matchEnded: this.matchEnded,
       matchRemainingSec: this.matchRemainingSec >= 0 ? Math.ceil(this.matchRemainingSec) : undefined,
+      survivalWave: this.mode === 'survival' ? this.survivalWave : undefined,
+      killstreak: this.killstreak > 1 ? this.killstreak : undefined,
+      backpack: {
+        medkits: this.backpackMedkits,
+        armorPlates: this.backpackArmorPlates,
+        grenades: this.backpackGrenades,
+        ammoPacks: this.backpackAmmoPacks,
+      },
+      nearbyCrate: (() => {
+        const nc = this.getNearbyLootCrate();
+        if (!nc) return null;
+        const rarMap = {
+          common: 'عادي',
+          rare: 'نادر',
+          epic: 'ملحمي',
+          legendary: 'أسطوري',
+          supply_drop: 'إمداد جوي',
+        } as const;
+        return {
+          id: nc.id,
+          rarity: nc.rarity,
+          rarityAr: rarMap[nc.rarity],
+          opened: nc.opened,
+          weaponId: nc.weaponId,
+          contents: [
+            FPS_WEAPONS[nc.weaponId]?.nameAr || nc.weaponId,
+            nc.medkits > 0 ? `${nc.medkits} إسعاف` : '',
+            nc.armorPlates > 0 ? `${nc.armorPlates} درع` : '',
+            nc.grenades > 0 ? `${nc.grenades} قنبلة` : '',
+          ].filter(Boolean),
+        };
+      })(),
+      stormTimerSec: this.mode === 'battle_royale' ? Math.max(0, Math.round(this.brZoneRadius * 0.45)) : undefined,
     });
   }
 
   public dispose(): void {
     this.disposed = true;
+    soundEngine.stopDanceGroove(false);
     cancelAnimationFrame(this.rafId);
     clearTimeout(this.timeoutId);
     this.unbindEvents();

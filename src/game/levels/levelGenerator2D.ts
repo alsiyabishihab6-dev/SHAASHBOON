@@ -272,16 +272,18 @@ const ARABIC_STAGE_PREFIXES: Record<WorldBiome, string[]> = {
   castles: ['برج الفرسان', 'بوابة الملك', 'بهو الأبطال', 'جسر الحرس', 'قاعة التاج'],
   volcanic: ['فوهة اللهب', 'صخور الحمم', 'نهر الجمر', 'رماد البركان', 'جبل النار'],
   fantasy: ['مجرة شعشبون', 'قوس قزح', 'بوابة الأحلام', 'عالم النجوم', 'عرش الأسطورة'],
+  ocean_abyss: ['أعماق المرجان', 'تيار الهاوية', 'كهف اللؤلؤ', 'مد الأعماق', 'معبد المحيط'],
+  sky_paradise: ['جناح السحاب', 'معبر الشمس', 'سلم الفردوس', 'قبة النور', 'عرش السماء'],
 };
 
 type StageArchetype = 'valley_hills' | 'mountain_climb' | 'slide_gauntlet' | 'sky_bridges' | 'fortress_citadel';
 
 /**
- * Generates 100 distinct stages across 8 biomes using 5 rotating structural archetypes,
+ * Generates 120 distinct stages across 10 biomes using 5 rotating structural archetypes,
  * slide-under tunnels, stepped mountain staircases, floating island paths, and biome bosses!
  */
 export function getLevel2DDefinition(levelId: number): Level2DDef {
-  const clamped = Math.max(1, Math.min(100, Math.floor(levelId)));
+  const clamped = Math.max(1, Math.min(120, Math.floor(levelId)));
   if (CUSTOM_LEVELS[clamped]) {
     return CUSTOM_LEVELS[clamped];
   }
@@ -289,7 +291,7 @@ export function getLevel2DDefinition(levelId: number): Level2DDef {
   const world = getWorldForLevel(clamped);
   const theme = WORLD_THEMES[world];
   const rand = mulberry32(clamped * 7919 + 4211);
-  const difficulty = Math.min(10, 1 + Math.floor((clamped - 1) / 10));
+  const difficulty = Math.min(12, 1 + Math.floor((clamped - 1) / 10));
 
   const archetypes: StageArchetype[] = [
     'valley_hills',
@@ -328,7 +330,7 @@ export function getLevel2DDefinition(levelId: number): Level2DDef {
     kind:
       world === 'desert'
         ? 'cactus'
-        : world === 'caves' || world === 'fantasy'
+        : world === 'caves' || world === 'fantasy' || world === 'ocean_abyss'
         ? 'crystal'
         : world === 'castles' || world === 'volcanic'
         ? 'torch'
@@ -535,7 +537,7 @@ export function getLevel2DDefinition(levelId: number): Level2DDef {
       kind:
         world === 'desert'
           ? 'cactus'
-          : world === 'caves' || world === 'fantasy'
+          : world === 'caves' || world === 'fantasy' || world === 'ocean_abyss'
           ? 'crystal'
           : world === 'castles' || world === 'volcanic'
           ? 'torch'
@@ -576,11 +578,29 @@ export function getLevel2DDefinition(levelId: number): Level2DDef {
   const prefixes = ARABIC_STAGE_PREFIXES[world];
   const stageTitle = prefixes[(clamped - 1) % prefixes.length];
 
+  const specialNameAr =
+    clamped === 120
+      ? 'عرش الفردوس الأعلى (المرحلة 120)'
+      : clamped === 110
+      ? 'قلب أعماق المحيط (المرحلة 110)'
+      : clamped === 100
+      ? 'قمة مملكة السحر (المرحلة 100)'
+      : `${stageTitle} #${clamped}`;
+
+  const specialNameEn =
+    clamped === 120
+      ? 'Celestial Summit 120'
+      : clamped === 110
+      ? 'Abyssal Leviathan Sanctum'
+      : clamped === 100
+      ? 'Cosmic Fantasy Summit'
+      : `${theme.nameEn} Stage ${clamped}`;
+
   return {
     id: clamped,
     world,
-    nameAr: clamped === 100 ? 'قلعة الأسطورة النهائية' : `${stageTitle} #${clamped}`,
-    nameEn: clamped === 100 ? 'The Ultimate Summit' : `${theme.nameEn} Stage ${clamped}`,
+    nameAr: specialNameAr,
+    nameEn: specialNameEn,
     subtitleAr: theme.descriptionAr,
     difficulty,
     rewardCoins: 60 + clamped * 3,

@@ -8,6 +8,7 @@ import {
   Link2,
   Pause,
   RotateCcw,
+  Sparkles,
   Users,
   Wifi,
   WifiOff,
@@ -154,6 +155,11 @@ export const ChainsHud: React.FC<ChainsHudProps> = ({
               <Flag className="w-3 h-3" />
               {hud.nextCheckpointMeters}م
             </span>
+            <span aria-hidden="true" className="text-slate-500">·</span>
+            <span className="text-amber-300 flex items-center gap-1">
+              <Sparkles className="w-3 h-3" />
+              {hud.relicsCollected ?? 0}/{hud.totalRelics ?? 7}
+            </span>
           </div>
           <div className="mt-1.5 h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
             <div
@@ -274,7 +280,10 @@ export const ChainsHud: React.FC<ChainsHudProps> = ({
         )}
         {!hud.localHanging && hud.interactHintAr && (
           <div className="bg-emerald-950/92 border border-emerald-400 text-emerald-100 text-xs font-black px-4 py-1.5 rounded-xl shadow-lg">
-            {hud.interactHintAr} {glyphs ? `(${glyphs.pull})` : '(E / زر التفاعل)'}
+            {hud.interactHintAr}
+            {hud.interactHintAr.includes('اسحب') || hud.interactHintAr.includes('ساعد')
+              ? ` ${glyphs ? `(${glyphs.pull})` : '(E / زر التفاعل)'}`
+              : ''}
           </div>
         )}
       </div>

@@ -221,6 +221,211 @@
         }
       },
       "required": ["uid", "username", "characterId", "requestId", "createdAt"]
+    },
+    "OnlineRoom": {
+      "title": "OnlineRoom",
+      "description": "Serverless multiplayer room state for all 4 games (Shaashboon 2.5D, Harb Shaashboon 3D, The Butcher Jafarito 3D, Chains 3D), usable by registered and anonymous guest players.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 18
+        },
+        "game": {
+          "type": "string",
+          "enum": ["shaashboon_25d", "harb_fps", "jafarito_3d", "chains_3d"]
+        },
+        "hostUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["waiting", "playing", "finished"]
+        },
+        "maxPlayers": {
+          "type": "number"
+        },
+        "transport": {
+          "type": "string",
+          "enum": ["firestore", "rtdb", "bluetooth"]
+        },
+        "meta": {
+          "type": "object"
+        },
+        "players": {
+          "type": "object"
+        },
+        "latestEvent": {
+          "type": "object"
+        },
+        "createdAtMs": {
+          "type": "number"
+        },
+        "updatedAtMs": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "roomCode",
+        "game",
+        "hostUid",
+        "status",
+        "maxPlayers",
+        "transport",
+        "meta",
+        "players",
+        "createdAtMs",
+        "updatedAtMs"
+      ]
+    },
+    "RoomInvite": {
+      "title": "RoomInvite",
+      "description": "Direct game room invite sent between players across any of the 4 games.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromUsername": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "game": {
+          "type": "string",
+          "enum": ["shaashboon_25d", "harb_fps", "jafarito_3d", "chains_3d"]
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 18
+        },
+        "meta": {
+          "type": "object"
+        },
+        "createdAtMs": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "toUid",
+        "fromUid",
+        "fromUsername",
+        "game",
+        "roomCode",
+        "meta",
+        "createdAtMs"
+      ]
+    },
+    "OnlinePresence": {
+      "title": "OnlinePresence",
+      "description": "Heartbeat presence record for active online players (registered and anonymous guest).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "game": {
+          "type": "string",
+          "enum": ["shaashboon_25d", "harb_fps", "jafarito_3d", "chains_3d"]
+        },
+        "roomCode": {
+          "type": "string",
+          "maxLength": 18
+        },
+        "updatedAtMs": {
+          "type": "number"
+        }
+      },
+      "required": ["uid", "username", "game", "updatedAtMs"]
+    },
+    "CustomMap": {
+      "title": "CustomMap",
+      "description": "User-created or converted 3D FPS map saved under the owner's account and synced into multiplayer custom rooms.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["city_day", "desert", "cyber_night", "snow", "island"]
+        },
+        "groundSize": {
+          "type": "number"
+        },
+        "blueSpawn": {
+          "type": "object"
+        },
+        "redSpawn": {
+          "type": "object"
+        },
+        "objectsJson": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 180000
+        },
+        "updatedAtMs": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "ownerUid",
+        "ownerName",
+        "theme",
+        "groundSize",
+        "blueSpawn",
+        "redSpawn",
+        "objectsJson",
+        "updatedAtMs",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -231,6 +436,10 @@
     "/users/{userId}/friends/{friendUid}": {
       "schema": { "$ref": "#/entities/FriendLink" },
       "description": "Confirmed friend links owned by userId."
+    },
+    "/users/{userId}/customMaps/{mapId}": {
+      "schema": { "$ref": "#/entities/CustomMap" },
+      "description": "User-created and converted 3D maps saved per player account."
     },
     "/usernames/{usernameKey}": {
       "schema": { "$ref": "#/entities/UsernameClaim" },
@@ -243,6 +452,18 @@
     "/friendRequests/{requestId}": {
       "schema": { "$ref": "#/entities/FriendRequest" },
       "description": "Incoming and outgoing friend requests between registered players."
+    },
+    "/onlineRooms/{roomDocId}": {
+      "schema": { "$ref": "#/entities/OnlineRoom" },
+      "description": "Serverless multiplayer rooms and match state across all 4 games."
+    },
+    "/roomInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/RoomInvite" },
+      "description": "Room invites targeted to a specific recipient player."
+    },
+    "/onlinePresence/{uid}": {
+      "schema": { "$ref": "#/entities/OnlinePresence" },
+      "description": "Online player presence heartbeat owned by uid."
     }
   }
 }

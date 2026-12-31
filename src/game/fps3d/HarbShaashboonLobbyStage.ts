@@ -1,10 +1,17 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { getCharacterById } from '../characters/characterRegistry';
-import { FpsDanceId, FpsSquadSlot, FpsWeaponId, GameSettings } from '../types';
+import { CHARACTERS, getCharacterById } from '../characters/characterRegistry';
+import {
+  FpsCharacterCosmetics,
+  FpsDanceId,
+  FpsSquadSlot,
+  FpsWeaponId,
+  GameSettings,
+} from '../types';
 import {
   animateRobloxRig3D,
   buildRobloxCharacterRig3D,
+  isSpinningDance,
   RobloxRig3D,
 } from './robloxRig3d';
 
@@ -191,6 +198,7 @@ interface PedestalRuntime {
   promptSprite?: THREE.Sprite;
   rig: RobloxRig3D | null;
   rigDance: FpsDanceId;
+  rigDanceStartedAtMs?: number;
   rigWeaponId: FpsWeaponId;
   badgeSprite: THREE.Sprite | null;
   badgeTex: THREE.CanvasTexture | null;
@@ -220,7 +228,9 @@ export class HarbShaashboonLobbyStage {
   private weaponId: FpsWeaponId;
   private skinHex: string;
   private danceId: FpsDanceId;
+  private danceStartedAtMs = Date.now();
   private bgId: LobbyBgId;
+  private cosmetics?: FpsCharacterCosmetics;
   private onFriendPedestalClick?: (slotIndex: number) => void;
 
   private yawOffset = 0.18;
@@ -244,6 +254,7 @@ export class HarbShaashboonLobbyStage {
     skinHex: string;
     danceId: FpsDanceId;
     bgId: LobbyBgId;
+    cosmetics?: FpsCharacterCosmetics;
     settings: GameSettings;
     onFriendPedestalClick?: (slotIndex: number) => void;
   }) {
@@ -253,6 +264,7 @@ export class HarbShaashboonLobbyStage {
     this.skinHex = opts.skinHex;
     this.danceId = opts.danceId;
     this.bgId = opts.bgId;
+    this.cosmetics = opts.cosmetics;
     this.onFriendPedestalClick = opts.onFriendPedestalClick;
     this.isSoftwareGl = detectSoftwareWebGL();
 
@@ -446,6 +458,9 @@ export class HarbShaashboonLobbyStage {
     this.heroRig = buildRobloxCharacterRig3D(ch, false, this.weaponId, this.skinHex);
     this.heroRig.root.position.set(p0?.x ?? -0.52, p0?.baseY ?? 0.14, p0?.z ?? 0.62);
     this.heroRig.root.rotation.y = this.yawOffset;
+    if (this.cosmetics) {
+      this.heroRig.setCosmetics(this.cosmetics);
+    }
     this.scene.add(this.heroRig.root);
   }
 
@@ -525,6 +540,7 @@ export class HarbShaashboonLobbyStage {
         }
         runtime.rigWeaponId = member.weaponId;
         runtime.rigDance = member.dance;
+        runtime.rigDanceStartedAtMs = member.danceStartedAtMs;
 
         // Refresh floating username + ready badge
         if (runtime.badgeSprite) {
@@ -566,11 +582,29 @@ export class HarbShaashboonLobbyStage {
     this.heroRig?.setHeldWeapon(weaponId, skinHex);
   }
 
-  public setDance(danceId: FpsDanceId): void {
+  public setDance(
+    danceId: FpsDanceId,
+    opts?: { syncStartedAtMs?: number; comedyMode?: boolean }
+  ): void {
+    const changed = this.danceId !== danceId;
     this.danceId = danceId;
-    if (danceId === 'none' && this.heroRig) {
+    if (danceId === 'none') {
+      if (this.heroRig) {
+        this.heroRig.root.rotation.y = this.yawOffset;
+      }
+    } else if (opts?.syncStartedAtMs) {
+      this.danceStartedAtMs = opts.syncStartedAtMs;
+    } else if (changed) {
+      this.danceStartedAtMs = Date.now();
+    }
+    if (danceId !== 'none' && !isSpinningDance(danceId) && this.heroRig) {
       this.heroRig.root.rotation.y = this.yawOffset;
     }
+  }
+
+  public setCosmetics(cosmetics?: FpsCharacterCosmetics): void {
+    this.cosmetics = cosmetics;
+    this.heroRig?.setCosmetics(cosmetics);
   }
 
   public applySettings(settings: GameSettings): void {
@@ -616,15 +650,21 @@ export class HarbShaashboonLobbyStage {
       this.resizeObserver.observe(this.mountEl);
     }
     this.renderer.domElement.addEventListener('pointerdown', this.onDown);
+    this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost);
     window.addEventListener('pointermove', this.onMove);
     window.addEventListener('pointerup', this.onUp);
   }
+
+  private onContextLost = (e: Event): void => {
+    e.preventDefault();
+  };
 
   private unbindEvents(): void {
     window.removeEventListener('resize', this.handleResize);
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.renderer?.domElement?.removeEventListener('pointerdown', this.onDown);
+    this.renderer?.domElement?.removeEventListener('webglcontextlost', this.onContextLost);
     window.removeEventListener('pointermove', this.onMove);
     window.removeEventListener('pointerup', this.onUp);
   }
@@ -633,6 +673,7 @@ export class HarbShaashboonLobbyStage {
     if (this.disposed) return;
     const w = Math.max(320, this.mountEl.clientWidth || window.innerWidth);
     const h = Math.max(240, this.mountEl.clientHeight || window.innerHeight);
+    this.camera.fov = 44;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
@@ -718,33 +759,51 @@ export class HarbShaashboonLobbyStage {
   private tick(): void {
     if (this.disposed) return;
     const now = performance.now();
+    const nowEpochMs = Date.now();
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameMs) / 1000));
     this.lastFrameMs = now;
 
+    this.camera.position.y = THREE.MathUtils.lerp(this.camera.position.y, 1.85, 1 - Math.exp(-6 * dt));
+    this.camera.position.z = THREE.MathUtils.lerp(this.camera.position.z, 5.75, 1 - Math.exp(-6 * dt));
+    this.camera.lookAt(0, 1.25, 0);
+
+    const activeDanceForStage: FpsDanceId = this.danceId;
+
     if (this.heroRig) {
-      if (this.danceId !== 'victory_spin') {
+      if (!isSpinningDance(activeDanceForStage)) {
         this.heroRig.root.rotation.y = THREE.MathUtils.lerp(
           this.heroRig.root.rotation.y,
           this.yawOffset,
           1 - Math.exp(-10 * dt)
         );
       }
-      const holdingAim = this.danceId === 'none' && this.weaponId !== 'knife';
-      animateRobloxRig3D(this.heroRig, dt, 0, holdingAim, this.danceId, false);
+      const holdingAim = activeDanceForStage === 'none' && this.weaponId !== 'knife';
+      animateRobloxRig3D(this.heroRig, dt, 0, holdingAim, activeDanceForStage, false, 0, false, {
+        syncStartedAtMs: this.danceStartedAtMs,
+        nowMs: nowEpochMs,
+      });
     }
 
     for (const p of this.pedestals) {
       if (p.slotIndex === 0) continue;
       if (p.rig) {
+        p.rig.root.visible = true;
         animateRobloxRig3D(
           p.rig,
           dt,
           0,
           p.rigDance === 'none' && p.rigWeaponId !== 'knife',
           p.rigDance,
-          false
+          false,
+          0,
+          false,
+          {
+            syncStartedAtMs: p.rigDanceStartedAtMs || this.danceStartedAtMs,
+            nowMs: nowEpochMs,
+          }
         );
       } else if (p.promptSprite) {
+        p.promptSprite.visible = true;
         p.promptSprite.position.y =
           p.baseY + 1.25 + Math.sin(now * 0.003 + p.slotIndex * 1.1) * 0.07;
       }

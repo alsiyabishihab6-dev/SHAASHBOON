@@ -60,7 +60,8 @@ const VOICE_CATALOG: Record<
   },
   monologue_forever: {
     src: AUDIO_PATHS.voiceMonologueForever,
-    textAr: 'أنت لست سوى حشرة صغيرة بالنسبة إليّ... ستبقى محبوساً في هذا المنزل إلى الأبد! ههههاهاهاها!',
+    textAr:
+      'أنت لست سوى حشرة صغيرة بالنسبة إليّ... ستبقى محبوساً في هذا المنزل إلى الأبد! ههههاهاهاها!',
     mood: 'taunt',
     fallbackDurationMs: 10200,
   },
@@ -79,8 +80,7 @@ const VOICE_CATALOG: Record<
 };
 
 /**
- * Isolated Horror Audio + Voice + Synchronized Subtitle Engine for THE BUTCHER JAFARITO (SXF4).
- * Integrates all 14 real horror .mp3 assets plus low-latency Web Audio synthesis fallback.
+ * Isolated 3D Spatial Horror Audio + Voice + Synchronized Subtitle Engine for THE BUTCHER JAFARITO (SXF4).
  */
 class JafaritoAudioEngine {
   private ctx: AudioContext | null = null;
@@ -92,15 +92,14 @@ class JafaritoAudioEngine {
   private ambienceGain: GainNode | null = null;
   private ambienceRunning = false;
   private ambienceMood: 'menu' | 'play' | 'ending' = 'menu';
+  private outdoorFactor = 0.25;
 
-  // Looping MP3 ambience stems
   private droneAudio: HTMLAudioElement | null = null;
   private rainAudio: HTMLAudioElement | null = null;
   private windAudio: HTMLAudioElement | null = null;
   private heartbeatAudio: HTMLAudioElement | null = null;
   private heartbeatIdleTimer: number | null = null;
 
-  // One-shot clip throttles & active voice tracking
   private activeVoiceAudio: HTMLAudioElement | null = null;
   private activeVoiceClearTimer: number | null = null;
   private lastDoorAudioMs = 0;
@@ -136,9 +135,7 @@ class JafaritoAudioEngine {
   private tryPlayLoop(el: HTMLAudioElement | null): void {
     if (!el) return;
     if (el.paused) {
-      void el.play().catch(() => {
-        // Browser autoplay blocked until first user pointer/key unlock
-      });
+      void el.play().catch(() => {});
     }
   }
 
@@ -211,9 +208,6 @@ class JafaritoAudioEngine {
     this.emitSubtitle(null);
   }
 
-  /**
-   * Plays one of Jafarito's 5 real spoken Arabic lines while publishing synchronized subtitles.
-   */
   public playVoiceLine(
     id: JafaritoVoiceLineId,
     options?: { force?: boolean; volumeBoost?: number }
@@ -252,15 +246,29 @@ class JafaritoAudioEngine {
     if (el) {
       el.addEventListener('ended', clearIfCurrent, { once: true });
       el.addEventListener('error', clearIfCurrent, { once: true });
-      void el.play().catch(() => {
-        // Still keep subtitle visible for dramatic readable duration if autoplay is paused
-      });
+      void el.play().catch(() => {});
     }
 
     if (typeof window !== 'undefined') {
       this.activeVoiceClearTimer = window.setTimeout(clearIfCurrent, meta.fallbackDurationMs);
     }
     return true;
+  }
+
+  /**
+   * Dynamically blends rain & wind volume smoothly depending on whether the player is
+   * outdoors in the storm (1.0), inside the mansion (0.28), or deep in catacombs (0.06).
+   */
+  public setEnvironmentExposure(exposure: number): void {
+    this.outdoorFactor = Math.max(0.05, Math.min(1.0, exposure));
+    if (!this.musicEnabled || this.ambienceMood !== 'play') return;
+    const mv = this.musicVolume;
+    if (this.rainAudio) {
+      this.rainAudio.volume = Math.min(1, (0.08 + this.outdoorFactor * 0.58) * mv);
+    }
+    if (this.windAudio) {
+      this.windAudio.volume = Math.min(1, (0.1 + this.outdoorFactor * 0.42) * mv);
+    }
   }
 
   public applySettings(settings: GameSettings): void {
@@ -278,14 +286,19 @@ class JafaritoAudioEngine {
 
     const mv = this.musicEnabled ? this.musicVolume : 0;
     if (this.droneAudio) {
-      this.droneAudio.volume = (this.ambienceMood === 'menu' ? 0.52 : 0.42) * mv;
+      this.droneAudio.volume = (this.ambienceMood === 'menu' ? 0.52 : 0.4) * mv;
     }
     if (this.rainAudio) {
       this.rainAudio.volume =
-        (this.ambienceMood === 'ending' ? 0.65 : this.ambienceMood === 'menu' ? 0.38 : 0.16) * mv;
+        (this.ambienceMood === 'ending'
+          ? 0.72
+          : this.ambienceMood === 'menu'
+          ? 0.38
+          : 0.08 + this.outdoorFactor * 0.56) * mv;
     }
     if (this.windAudio) {
-      this.windAudio.volume = (this.ambienceMood === 'menu' ? 0.34 : 0.24) * mv;
+      this.windAudio.volume =
+        (this.ambienceMood === 'menu' ? 0.34 : 0.1 + this.outdoorFactor * 0.4) * mv;
     }
     if (this.activeVoiceAudio) {
       this.activeVoiceAudio.volume = this.sfxVolume <= 0.01 ? 0 : Math.min(1, this.sfxVolume * 0.95);
@@ -305,26 +318,23 @@ class JafaritoAudioEngine {
     this.droneAudio = this.createAudioEl(
       AUDIO_PATHS.drone,
       true,
-      (mood === 'menu' ? 0.52 : mood === 'ending' ? 0.32 : 0.4) * mv
+      (mood === 'menu' ? 0.52 : mood === 'ending' ? 0.34 : 0.38) * mv
     );
     this.rainAudio = this.createAudioEl(
       AUDIO_PATHS.rain,
       true,
-      (mood === 'ending' ? 0.65 : mood === 'menu' ? 0.38 : 0.16) * mv
+      (mood === 'ending' ? 0.72 : mood === 'menu' ? 0.38 : 0.08 + this.outdoorFactor * 0.56) * mv
     );
     this.windAudio = this.createAudioEl(
       AUDIO_PATHS.wind,
       true,
-      (mood === 'menu' ? 0.34 : 0.24) * mv
+      (mood === 'menu' ? 0.34 : 0.1 + this.outdoorFactor * 0.4) * mv
     );
 
     this.tryPlayLoop(this.droneAudio);
-    if (mood !== 'play' || mv > 0.05) {
-      this.tryPlayLoop(this.rainAudio);
-      this.tryPlayLoop(this.windAudio);
-    }
+    this.tryPlayLoop(this.rainAudio);
+    this.tryPlayLoop(this.windAudio);
 
-    // Subtle sub-bass reinforcement via Web Audio
     const ctx = this.ensureContext();
     if (ctx) {
       const master = ctx.createGain();
@@ -376,7 +386,7 @@ class JafaritoAudioEngine {
         }
         node.disconnect();
       } catch {
-        // Ignore already-stopped nodes
+        // Ignore
       }
     }
     this.ambienceNodes = [];
@@ -388,6 +398,93 @@ class JafaritoAudioEngine {
       }
       this.ambienceGain = null;
     }
+  }
+
+  /**
+   * 3D Spatial stereo panner helper (-1 left .. +1 right) + distance rolloff for floorboards, clocks & monster cues.
+   */
+  public playSpatialToneCue(
+    kind: 'floor_creak' | 'clock_chime' | 'bookshelf_grind' | 'altar_chime' | 'metal_latch',
+    pan = 0,
+    distance = 1
+  ): void {
+    const ctx = this.ensureContext();
+    if (!ctx || this.sfxVolume <= 0.01) return;
+    const now = ctx.currentTime;
+    const atten = Math.max(0.08, Math.min(1, 1 - (distance - 1) / 20));
+    const vol = atten * this.sfxVolume;
+
+    const panner =
+      typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
+    if (panner) {
+      panner.pan.setValueAtTime(Math.max(-1, Math.min(1, pan)), now);
+      panner.connect(ctx.destination);
+    }
+    const out: AudioNode = panner || ctx.destination;
+
+    if (kind === 'floor_creak') {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(145, now);
+      osc.frequency.exponentialRampToValueAtTime(92, now + 0.18);
+      gain.gain.setValueAtTime(0.08 * vol, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+      osc.connect(gain);
+      gain.connect(out);
+      osc.start(now);
+      osc.stop(now + 0.22);
+      return;
+    }
+
+    if (kind === 'bookshelf_grind') {
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(68, now);
+      osc.frequency.linearRampToValueAtTime(52, now + 1.3);
+      filter.type = 'lowpass';
+      filter.frequency.value = 180;
+      gain.gain.setValueAtTime(0.28 * vol, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 1.4);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(out);
+      osc.start(now);
+      osc.stop(now + 1.45);
+      return;
+    }
+
+    if (kind === 'clock_chime' || kind === 'altar_chime') {
+      const freqs = kind === 'clock_chime' ? [220, 277.18, 329.63] : [293.66, 440, 587.33];
+      freqs.forEach((f, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f, now + idx * 0.26);
+        gain.gain.setValueAtTime(0.22 * vol, now + idx * 0.26);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.26 + 0.9);
+        osc.connect(gain);
+        gain.connect(out);
+        osc.start(now + idx * 0.26);
+        osc.stop(now + idx * 0.26 + 0.95);
+      });
+      return;
+    }
+
+    // metal_latch
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(240, now + 0.14);
+    gain.gain.setValueAtTime(0.22 * vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    osc.connect(gain);
+    gain.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.18);
   }
 
   public playThunder(volumeScale = 0.85): void {
@@ -434,10 +531,9 @@ class JafaritoAudioEngine {
     }
   }
 
-  public playFootstep(sprint: boolean): void {
+  public playFootstep(sprint: boolean, isWoodFloor = true): void {
     if (this.sfxVolume <= 0.01) return;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    // Use real layered footsteps-3.mp3 burst throttled smoothly to cadence
     if (now - this.lastStepAudioMs >= (sprint ? 260 : 420)) {
       this.lastStepAudioMs = now;
       this.playOneShotMp3(
@@ -446,12 +542,15 @@ class JafaritoAudioEngine {
         sprint ? 1.24 : 0.96,
         sprint ? 360 : 460
       );
+      if (isWoodFloor && Math.random() < (sprint ? 0.25 : 0.14)) {
+        this.playSpatialToneCue('floor_creak', (Math.random() - 0.5) * 0.6, 1.5);
+      }
     }
   }
 
   public playMonsterFootstep(distance: number): void {
-    if (this.sfxVolume <= 0.01 || distance > 18) return;
-    const atten = Math.max(0.08, 1 - distance / 18);
+    if (this.sfxVolume <= 0.01 || distance > 22) return;
+    const atten = Math.max(0.08, 1 - distance / 22);
     this.playOneShotMp3(AUDIO_PATHS.footsteps, atten * 0.65 * this.sfxVolume, 0.74, 480);
   }
 
@@ -475,34 +574,14 @@ class JafaritoAudioEngine {
   public playDoorSound(kind: 'open' | 'close' | 'locked' | 'slam'): void {
     if (this.sfxVolume <= 0.01) return;
     if (kind === 'open' || kind === 'close') {
-      this.playOneShotMp3(
-        AUDIO_PATHS.door,
-        0.65 * this.sfxVolume,
-        kind === 'open' ? 1.0 : 0.88,
-        1600
-      );
+      this.playOneShotMp3(AUDIO_PATHS.door, 0.65 * this.sfxVolume, kind === 'open' ? 1.0 : 0.88, 1600);
       return;
     }
     if (kind === 'slam') {
       this.playOneShotMp3(AUDIO_PATHS.door, 0.85 * this.sfxVolume, 1.25, 1100);
       return;
     }
-
-    // Sharp metallic rattle for locked latch
-    const ctx = this.ensureContext();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(220, now);
-    osc.frequency.setValueAtTime(160, now + 0.06);
-    gain.gain.setValueAtTime(0.24 * this.sfxVolume, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.15);
+    this.playSpatialToneCue('metal_latch', 0, 1);
   }
 
   public playPickup(): void {
@@ -521,23 +600,6 @@ class JafaritoAudioEngine {
       osc.start(now + i * 0.07);
       osc.stop(now + i * 0.07 + 0.18);
     });
-  }
-
-  public playBreakerSpark(): void {
-    const ctx = this.ensureContext();
-    if (!ctx || this.sfxVolume <= 0.01) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(120, now);
-    osc.frequency.linearRampToValueAtTime(480, now + 0.25);
-    gain.gain.setValueAtTime(0.28 * this.sfxVolume, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.32);
   }
 
   public playKeypadTone(kind: 'beep' | 'success' | 'error'): void {

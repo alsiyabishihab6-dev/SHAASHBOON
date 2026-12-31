@@ -2,7 +2,9 @@ import {
   AchievementDef,
   ChainsSaveData,
   CharacterDef,
+  CustomMapDef,
   FpsPlayerProfile,
+  FpsWeaponId,
   GameSettings,
   JafaritoSaveData,
   SaveData,
@@ -13,6 +15,22 @@ import { DEFAULT_PS_BINDINGS, normalizePsBindings } from '../input/gamepadManage
 const SAVE_STORAGE_KEY = 'shaashboon_2d_platformer_save_v2';
 const JAFARITO_SAVE_KEY = 'jafarito_sxf4_save_v1';
 const CHAINS_SAVE_KEY = 'shaashboon_chains_3d_save_v1';
+
+export const DEFAULT_FPS_COSMETICS = {
+  visorColor: '#38bdf8',
+  auraColor: '#f59e0b',
+  armorTint: '#1e293b',
+  glowIntensity: 0.65,
+};
+
+export const DEFAULT_FPS_STATS = {
+  matchesPlayed: 0,
+  headshots: 0,
+  bestKillstreak: 0,
+  survivalBestWave: 0,
+  dominationCaptures: 0,
+  totalDamage: 0,
+};
 
 export const DEFAULT_FPS_PROFILE: FpsPlayerProfile = {
   level: 1,
@@ -27,7 +45,68 @@ export const DEFAULT_FPS_PROFILE: FpsPlayerProfile = {
   lobbyBgId: 'neon_stage',
   selectedDance: 'hero_salute',
   friends: [],
+  weaponUpgrades: {},
+  cosmetics: { ...DEFAULT_FPS_COSMETICS },
+  stats: { ...DEFAULT_FPS_STATS },
+  fpsAchievements: {},
 };
+
+export interface FpsAchievementDef {
+  id: string;
+  titleAr: string;
+  descAr: string;
+  rewardCoins: number;
+}
+
+export const FPS_ACHIEVEMENTS: FpsAchievementDef[] = [
+  { id: 'fps_first_blood', titleAr: 'أول انتصار', descAr: 'حقق أول فوز في حرب شعشبون.', rewardCoins: 100 },
+  { id: 'fps_sharpshooter', titleAr: 'قناص محترف', descAr: 'حقق 25 إصابة رأس دقيقة.', rewardCoins: 180 },
+  { id: 'fps_slayer_50', titleAr: 'أسطورة الساحة', descAr: 'اجمع 50 قتلاً في حرب شعشبون.', rewardCoins: 240 },
+  { id: 'fps_survivor_w5', titleAr: 'صامد العاصفة', descAr: 'اوصل للموجة 5 في طور البقاء.', rewardCoins: 220 },
+  { id: 'fps_armorer', titleAr: 'مهندس الترسانة', descAr: 'طوّر أي سلاح إلى المستوى 3 على الأقل.', rewardCoins: 150 },
+];
+
+export function evaluateFpsAchievements(save: SaveData): {
+  save: SaveData;
+  newlyUnlocked: FpsAchievementDef[];
+} {
+  const fp = save.fpsProfile ?? DEFAULT_FPS_PROFILE;
+  const stats = fp.stats ?? DEFAULT_FPS_STATS;
+  const unlocked = { ...(fp.fpsAchievements ?? {}) };
+  const upgrades = fp.weaponUpgrades ?? {};
+  const maxUpgrade = Object.values(upgrades).reduce((mx, v) => Math.max(mx, v), 1);
+  const newlyUnlocked: FpsAchievementDef[] = [];
+  let bonusCoins = 0;
+
+  const grant = (id: string, cond: boolean) => {
+    if (cond && !unlocked[id]) {
+      unlocked[id] = true;
+      const def = FPS_ACHIEVEMENTS.find((a) => a.id === id);
+      if (def) {
+        bonusCoins += def.rewardCoins;
+        newlyUnlocked.push(def);
+      }
+    }
+  };
+
+  grant('fps_first_blood', fp.wins >= 1);
+  grant('fps_sharpshooter', stats.headshots >= 25);
+  grant('fps_slayer_50', fp.kills >= 50);
+  grant('fps_survivor_w5', stats.survivalBestWave >= 5);
+  grant('fps_armorer', maxUpgrade >= 3);
+
+  return {
+    save: {
+      ...save,
+      coins: save.coins + bonusCoins,
+      fpsProfile: {
+        ...fp,
+        fpsAchievements: unlocked,
+      },
+    },
+    newlyUnlocked,
+  };
+}
 
 export const DEFAULT_SETTINGS: GameSettings = {
   musicVolume: 0.55,
@@ -101,11 +180,108 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   {
     id: 'master_100',
     titleAr: 'أسطورة شعشبون',
-    descAr: 'أكمل جميع المراحل المئة!',
+    descAr: 'أكمل المرحلة المئة (100)!',
     rewardCoins: 1000,
     icon: 'crown',
   },
+  {
+    id: 'master_120',
+    titleAr: 'ملك الفردوس 120',
+    descAr: 'أكمل جميع المراحل الـ 120 عبر العوالم العشرة!',
+    rewardCoins: 1500,
+    icon: 'crown',
+  },
 ];
+
+export interface FpsLevelMilestoneReward {
+  level: number;
+  weaponId: FpsWeaponId;
+  weaponNameAr: string;
+  characterId: string;
+  characterNameAr: string;
+}
+
+export const LEVEL_MILESTONE_REWARDS: FpsLevelMilestoneReward[] = [
+  {
+    level: 100,
+    weaponId: 'solar_phoenix_ar',
+    weaponNameAr: 'فونيكس الشمس الأسطوري',
+    characterId: 'legend_100_solaris',
+    characterNameAr: 'فارس الشمس الأسطوري (Lv.100)',
+  },
+  {
+    level: 200,
+    weaponId: 'void_reaper_sniper',
+    weaponNameAr: 'قناصة حاصد الفراغ الخارق',
+    characterId: 'legend_200_abyss',
+    characterNameAr: 'شبح الهاوية الأسطوري (Lv.200)',
+  },
+  {
+    level: 300,
+    weaponId: 'dragon_emperor_lmg',
+    weaponNameAr: 'مدفع إمبراطور التنين',
+    characterId: 'legend_300_drakon',
+    characterNameAr: 'إمبراطور التنين الذهبي (Lv.300)',
+  },
+  {
+    level: 400,
+    weaponId: 'nebula_plasma_smg',
+    weaponNameAr: 'رشاش السديم البلازمي',
+    characterId: 'legend_400_tempest',
+    characterNameAr: 'عاصفة النجوم النيون (Lv.400)',
+  },
+  {
+    level: 500,
+    weaponId: 'celestial_nova_cannon',
+    weaponNameAr: 'مدفع النوفا السماوي الأعظم',
+    characterId: 'legend_500_celestial',
+    characterNameAr: 'الحارس السماوي الأعظم (Lv.500)',
+  },
+];
+
+export function applyFpsMilestoneUnlocks(save: SaveData): {
+  save: SaveData;
+  newlyUnlockedMilestones: FpsLevelMilestoneReward[];
+} {
+  const fpsLevel = save.fpsProfile?.level ?? 1;
+  const unlockedChars = [...save.unlockedCharacters];
+  const purchasedChars = [...save.purchasedCharacters];
+  const newlyUnlockedMilestones: FpsLevelMilestoneReward[] = [];
+
+  for (const m of LEVEL_MILESTONE_REWARDS) {
+    if (fpsLevel >= m.level) {
+      const hadBefore = purchasedChars.includes(m.characterId);
+      if (!unlockedChars.includes(m.characterId)) unlockedChars.push(m.characterId);
+      if (!purchasedChars.includes(m.characterId)) purchasedChars.push(m.characterId);
+      if (!hadBefore) {
+        newlyUnlockedMilestones.push(m);
+      }
+    }
+  }
+
+  return {
+    save: {
+      ...save,
+      unlockedCharacters: unlockedChars,
+      purchasedCharacters: purchasedChars,
+    },
+    newlyUnlockedMilestones,
+  };
+}
+
+export function getTodayDateKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function createDailyChallengeState(dateKey = getTodayDateKey()): NonNullable<SaveData['dailyChallenge']> {
+  return {
+    dateKey,
+    completed: false,
+    targetCoins: 150,
+    progressCoins: 0,
+    claimedChest: false,
+  };
+}
 
 export function createInitialSave(): SaveData {
   return {
@@ -118,11 +294,14 @@ export function createInitialSave(): SaveData {
     selectedCharacterId: 'mc_flame_hood',
     accountAvatarId: 'mc_flame_hood',
     customCharacters: [],
+    customMaps: [],
     fpsProfile: { ...DEFAULT_FPS_PROFILE, friends: [] },
     achievements: {},
     totalEnemiesDefeated: 0,
     totalBossesDefeated: 0,
     totalSecretsFound: 0,
+    dailyChallenge: createDailyChallengeState(),
+    prizeChestsOpened: 0,
     settings: { ...DEFAULT_SETTINGS },
     googleProfile: {
       connected: false,
@@ -233,17 +412,37 @@ export function loadSaveData(): SaveData {
     const migratedAvatar = migrateCharId(parsed.accountAvatarId ?? safeSelected);
     const safeAvatar = validIds.has(migratedAvatar) ? migratedAvatar : safeSelected;
 
-    return {
+    const loadedSave: SaveData = {
       ...base,
       ...parsed,
       totalBossesDefeated: parsed.totalBossesDefeated ?? 0,
       selectedCharacterId: safeSelected,
       accountAvatarId: safeAvatar,
       customCharacters: customChars,
+      customMaps: Array.isArray(parsed.customMaps)
+        ? parsed.customMaps.filter((m): m is CustomMapDef => Boolean(m && m.id && m.name))
+        : [],
       fpsProfile: {
         ...DEFAULT_FPS_PROFILE,
         ...(parsed.fpsProfile ?? {}),
+        selectedDance: (
+          ['none', 'victory_spin', 'flame_groove', 'moon_hop', 'hero_salute'].includes(
+            String(parsed.fpsProfile?.selectedDance ?? '')
+          )
+            ? parsed.fpsProfile!.selectedDance
+            : 'hero_salute'
+        ),
         friends: Array.isArray(parsed.fpsProfile?.friends) ? parsed.fpsProfile.friends : [],
+        weaponUpgrades: { ...(parsed.fpsProfile?.weaponUpgrades ?? {}) },
+        cosmetics: {
+          ...DEFAULT_FPS_COSMETICS,
+          ...(parsed.fpsProfile?.cosmetics ?? {}),
+        },
+        stats: {
+          ...DEFAULT_FPS_STATS,
+          ...(parsed.fpsProfile?.stats ?? {}),
+        },
+        fpsAchievements: { ...(parsed.fpsProfile?.fpsAchievements ?? {}) },
       },
       settings: {
         ...DEFAULT_SETTINGS,
@@ -262,7 +461,19 @@ export function loadSaveData(): SaveData {
       unlockedCharacters: unlocked,
       purchasedCharacters: purchased,
       achievements,
+      dailyChallenge:
+        parsed.dailyChallenge && parsed.dailyChallenge.dateKey === getTodayDateKey()
+          ? {
+              dateKey: parsed.dailyChallenge.dateKey,
+              completed: Boolean(parsed.dailyChallenge.completed),
+              targetCoins: parsed.dailyChallenge.targetCoins || 150,
+              progressCoins: parsed.dailyChallenge.progressCoins ?? 0,
+              claimedChest: Boolean(parsed.dailyChallenge.claimedChest),
+            }
+          : createDailyChallengeState(),
+      prizeChestsOpened: parsed.prizeChestsOpened ?? 0,
     };
+    return applyFpsMilestoneUnlocks(loadedSave).save;
   } catch {
     return createInitialSave();
   }
@@ -315,8 +526,26 @@ export function evaluateAchievements(save: SaveData): {
   check('enemy_buster', next.totalEnemiesDefeated >= 15);
   check('boss_slayer', (next.totalBossesDefeated ?? 0) >= 1);
   check('master_100', Boolean(next.completedLevels[100]?.completed));
+  check('master_120', Boolean(next.completedLevels[120]?.completed));
 
   return { save: next, newlyUnlocked };
+}
+
+export function addDailyChallengeProgress(save: SaveData, gainedCoins: number): SaveData {
+  const today = getTodayDateKey();
+  const current =
+    save.dailyChallenge && save.dailyChallenge.dateKey === today
+      ? save.dailyChallenge
+      : createDailyChallengeState(today);
+  const nextProgress = Math.min(current.targetCoins, (current.progressCoins ?? 0) + Math.max(0, gainedCoins));
+  return {
+    ...save,
+    dailyChallenge: {
+      ...current,
+      progressCoins: nextProgress,
+      completed: current.completed || nextProgress >= current.targetCoins,
+    },
+  };
 }
 
 export function createInitialJafaritoSave(): JafaritoSaveData {
@@ -327,6 +556,7 @@ export function createInitialJafaritoSave(): JafaritoSaveData {
     bestEscapeSecByDifficulty: {},
     totalCaptures: 0,
     totalEscapes: 0,
+    endingsUnlocked: [],
     highestCheckpoint: null,
   };
 }
@@ -347,6 +577,9 @@ export function loadJafaritoSave(): JafaritoSaveData {
       bestEscapeSecByDifficulty: {
         ...(parsed.bestEscapeSecByDifficulty ?? {}),
       },
+      endingsUnlocked: Array.isArray(parsed.endingsUnlocked)
+        ? Array.from(new Set(parsed.endingsUnlocked))
+        : [],
     };
   } catch {
     return createInitialJafaritoSave();
