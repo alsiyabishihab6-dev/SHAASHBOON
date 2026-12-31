@@ -234,7 +234,7 @@
         },
         "game": {
           "type": "string",
-          "enum": ["shaashboon_25d", "harb_fps", "jafarito_3d", "chains_3d", "dimensions_3d"]
+          "enum": ["shaashboon_25d", "harb_fps", "jafarito_3d", "chains_3d"]
         },
         "hostUid": {
           "type": "string",
@@ -308,7 +308,7 @@
         },
         "game": {
           "type": "string",
-          "enum": ["shaashboon_25d", "harb_fps", "jafarito_3d", "chains_3d", "dimensions_3d"]
+          "enum": ["shaashboon_25d", "harb_fps", "jafarito_3d", "chains_3d"]
         },
         "roomCode": {
           "type": "string",
@@ -350,7 +350,7 @@
         },
         "game": {
           "type": "string",
-          "enum": ["shaashboon_25d", "harb_fps", "jafarito_3d", "chains_3d", "dimensions_3d"]
+          "enum": ["shaashboon_25d", "harb_fps", "jafarito_3d", "chains_3d"]
         },
         "roomCode": {
           "type": "string",
@@ -426,36 +426,6 @@
         "updatedAtMs",
         "updatedAt"
       ]
-    },
-    "DimensionsSave": {
-      "title": "DimensionsSave",
-      "description": "Cloud save progress for Shaashboon Dimensions stored under the owning player account.",
-      "type": "object",
-      "properties": {
-        "ownerUid": {
-          "type": "string",
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "slotId": {
-          "type": "string",
-          "maxLength": 64,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "payloadJson": {
-          "type": "string",
-          "minLength": 2,
-          "maxLength": 120000
-        },
-        "updatedAtMs": {
-          "type": "number"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "required": ["ownerUid", "slotId", "payloadJson", "updatedAtMs", "updatedAt"]
     }
   },
   "firestore": {
@@ -470,10 +440,6 @@
     "/users/{userId}/customMaps/{mapId}": {
       "schema": { "$ref": "#/entities/CustomMap" },
       "description": "User-created and converted 3D maps saved per player account."
-    },
-    "/users/{userId}/dimensionsSaves/{slotId}": {
-      "schema": { "$ref": "#/entities/DimensionsSave" },
-      "description": "Persistent Shaashboon Dimensions progression and active run snapshot owned by userId."
     },
     "/usernames/{usernameKey}": {
       "schema": { "$ref": "#/entities/UsernameClaim" },

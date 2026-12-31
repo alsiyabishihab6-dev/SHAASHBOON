@@ -62,10 +62,22 @@ export interface OpenRoomInfo {
   bossMaxHp: number;
 }
 
+export const SHAASHBOON_ALLOWED_ROOM_SIZES = [2, 3, 4, 5, 6, 7, 8, 9, 11] as const;
+export type ShaashboonRoomSize = (typeof SHAASHBOON_ALLOWED_ROOM_SIZES)[number];
+
+export function sanitizeShaashboonRoomSize(raw: number, fallback: ShaashboonRoomSize = 4): ShaashboonRoomSize {
+  const n = Math.floor(Number(raw));
+  return (SHAASHBOON_ALLOWED_ROOM_SIZES as readonly number[]).includes(n)
+    ? (n as ShaashboonRoomSize)
+    : fallback;
+}
+
 export interface ShaashboonBattleLaunchOpts {
   roomCode: string;
   mode: OnlineGameMode;
   boss: OnlineBossDef;
+  maxPlayers?: ShaashboonRoomSize;
+  isPrivate?: boolean;
   transportMode?: 'online' | 'bluetooth';
   bluetoothRole?: 'host' | 'join';
   bluetoothEndpointId?: string;
@@ -172,9 +184,12 @@ export const OnlineModal: React.FC<OnlineModalProps> = ({
   const [draftName, setDraftName] = useState(username ?? '');
   const [bosses] = useState<OnlineBossDef[]>(FALLBACK_BOSSES);
   const [selectedMode, setSelectedMode] = useState<OnlineGameMode>('1v1');
+  const [selectedMaxPlayers, setSelectedMaxPlayers] = useState<ShaashboonRoomSize>(2);
+  const [isPrivateRoom, setIsPrivateRoom] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
   const [selectedBossId, setSelectedBossId] = useState<string>('forest_overlord');
   const [roomCodeInput, setRoomCodeInput] = useState<string>(() =>
-    `PVP${Math.floor(10 + Math.random() * 89)}`
+    `PVP${Math.floor(11 + Math.random() * 88)}`
   );
   const [openRooms, setOpenRooms] = useState<OpenRoomInfo[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(false);
@@ -306,11 +321,15 @@ export const OnlineModal: React.FC<OnlineModalProps> = ({
       );
       onStartOnlineBattle(match.roomCode, selectedMode, selectedBoss, {
         transportMode: 'online',
+        maxPlayers: sanitizeShaashboonRoomSize(selectedMaxPlayers),
+        isPrivate: false,
       });
     } catch {
       const prefix = selectedMode === '1v1' ? 'PVP' : selectedMode === '2v2' ? 'TEAM' : 'RAID';
       onStartOnlineBattle(`${prefix}${Math.floor(100 + Math.random() * 899)}`, selectedMode, selectedBoss, {
         transportMode: 'online',
+        maxPlayers: sanitizeShaashboonRoomSize(selectedMaxPlayers),
+        isPrivate: false,
       });
     } finally {
       setMatchingBusy(false);
@@ -444,8 +463,12 @@ export const OnlineModal: React.FC<OnlineModalProps> = ({
     await handleDismissInvite(inv.id);
     const invBossId = typeof inv.meta?.bossId === 'string' ? inv.meta.bossId : selectedBoss.id;
     const invMode = (inv.meta?.mode as OnlineGameMode | undefined) ?? '1v1';
+    const invMax = sanitizeShaashboonRoomSize(Number(inv.meta?.maxPlayers ?? (invMode === '1v1' ? 2 : 4)));
     const boss = bosses.find((b) => b.id === invBossId) ?? selectedBoss;
-    onStartOnlineBattle(inv.roomCode, invMode, boss, { transportMode: 'online' });
+    onStartOnlineBattle(inv.roomCode, invMode, boss, {
+      transportMode: 'online',
+      maxPlayers: invMax,
+    });
   };
 
   const friendNotifCount = incomingReqs.length + roomInvites.length;
@@ -799,8 +822,9 @@ export const OnlineModal: React.FC<OnlineModalProps> = ({
                             key={mode}
                             onClick={() => {
                               setSelectedMode(mode);
+                              setSelectedMaxPlayers(mode === '1v1' ? 2 : mode === '2v2' ? 4 : 6);
                               const prefix = mode === '1v1' ? 'PVP' : mode === '2v2' ? 'TEAM' : 'RAID';
-                              setRoomCodeInput(`${prefix}${Math.floor(10 + Math.random() * 89)}`);
+                              setRoomCodeInput(`${prefix}${Math.floor(11 + Math.random() * 88)}`);
                             }}
                             className={`rounded-2xl p-3 border-2 text-right transition-all cursor-pointer ${
                               active
@@ -858,6 +882,43 @@ export const OnlineModal: React.FC<OnlineModalProps> = ({
                     </div>
                   )}
 
+                  {/* Exact Supported Group Sizes (NO 10 allowed) */}
+                  <div className="bg-slate-950/90 border border-slate-700 rounded-2xl p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs sm:text-sm font-black text-amber-300">
+                        عدد اللاعبين في الغرفة (المسموح: 2–9 أو 11):
+                      </span>
+                      <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={isPrivateRoom}
+                          onChange={(e) => setIsPrivateRoom(e.target.checked)}
+                          className="accent-amber-400"
+                        />
+                        <span>غرفة خاصة (بالرمز والدعوات فقط)</span>
+                      </label>
+                    </div>
+                    <div className="grid grid-cols-5 sm:grid-cols-9 gap-1.5">
+                      {SHAASHBOON_ALLOWED_ROOM_SIZES.map((sz) => {
+                        const active = selectedMaxPlayers === sz;
+                        return (
+                          <button
+                            key={sz}
+                            type="button"
+                            onClick={() => setSelectedMaxPlayers(sz)}
+                            className={`py-2 rounded-xl border text-xs font-black tabular-nums cursor-pointer transition ${
+                              active
+                                ? 'bg-amber-400 border-white text-slate-950 shadow'
+                                : 'bg-slate-900 border-slate-700 text-slate-200 hover:border-amber-400/60'
+                            }`}
+                          >
+                            {sz}P
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   {/* Quick Matchmaking + Custom Room */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div className="bg-gradient-to-l from-indigo-950/90 to-purple-950/90 border-2 border-indigo-400/60 rounded-2xl p-4 flex flex-col justify-between gap-3">
@@ -893,21 +954,38 @@ export const OnlineModal: React.FC<OnlineModalProps> = ({
                           maxLength={18}
                           value={roomCodeInput}
                           onChange={(e) => setRoomCodeInput(e.target.value)}
-                          placeholder="PVP10"
-                          className="bg-slate-900 border border-slate-600 focus:border-purple-400 rounded-xl px-3 py-2 text-sm font-black text-amber-300 text-center w-28 uppercase outline-none"
+                          placeholder="PVP11"
+                          className="bg-slate-900 border border-slate-600 focus:border-purple-400 rounded-xl px-3 py-2 text-sm font-black text-amber-300 text-center w-24 uppercase outline-none"
                         />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const clean = normalizeRoomCode(roomCodeInput, 'PVP');
+                            setRoomCodeInput(clean);
+                            const shareText = `${window.location.origin}?room=${clean}`;
+                            void navigator.clipboard?.writeText(shareText).catch(() => {});
+                            setCopiedCode(true);
+                            window.setTimeout(() => setCopiedCode(false), 1800);
+                          }}
+                          className="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 text-[11px] font-black cursor-pointer shrink-0"
+                          title="نسخ رابط ورمز الغرفة"
+                        >
+                          {copiedCode ? 'تم النسخ!' : 'نسخ'}
+                        </button>
                         <button
                           onClick={() => {
                             const clean = normalizeRoomCode(roomCodeInput, 'PVP');
                             setRoomCodeInput(clean);
                             onStartOnlineBattle(clean, selectedMode, selectedBoss, {
                               transportMode: 'online',
+                              maxPlayers: sanitizeShaashboonRoomSize(selectedMaxPlayers),
+                              isPrivate: isPrivateRoom,
                             });
                           }}
                           className="flex-1 py-2 rounded-xl bg-gradient-to-l from-rose-500 to-purple-600 hover:brightness-110 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 cursor-pointer"
                         >
                           <PlusCircle className="w-4 h-4" />
-                          <span>فتح / دخول الغرفة</span>
+                          <span>فتح / دخول ({selectedMaxPlayers}P)</span>
                         </button>
                       </div>
                     </div>
@@ -952,7 +1030,12 @@ export const OnlineModal: React.FC<OnlineModalProps> = ({
                               </div>
                               <button
                                 disabled={full}
-                                onClick={() => onStartOnlineBattle(rm.roomCode, rm.mode, bDef)}
+                                onClick={() =>
+                                  onStartOnlineBattle(rm.roomCode, rm.mode, bDef, {
+                                    transportMode: 'online',
+                                    maxPlayers: sanitizeShaashboonRoomSize(rm.maxPlayers),
+                                  })
+                                }
                                 className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 font-black text-xs cursor-pointer shrink-0"
                               >
                                 {full ? 'ممتلئة' : 'انضم'}

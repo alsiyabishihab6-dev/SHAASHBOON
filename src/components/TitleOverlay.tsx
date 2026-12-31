@@ -8,7 +8,6 @@ import {
   Gamepad2,
   Gift,
   Grid,
-  Heart,
   Link2,
   Play,
   Settings,
@@ -18,7 +17,6 @@ import {
   Swords,
   Trophy,
   Users,
-  Video,
   Volume2,
   VolumeX,
   WifiOff,
@@ -28,7 +26,6 @@ import { CHARACTERS } from '../game/characters/characterRegistry';
 import { createDailyChallengeState, getTodayDateKey } from '../game/systems/saveSystem';
 import { CharacterDef, SaveData } from '../game/types';
 import { CharacterAvatar } from './CharacterAvatar';
-import { PWAInstallButton } from './PWAInstallButton';
 
 const SHAASHBOON_LOGO_IMAGE = '/assets/aistudio/1000087991_88f8d715.jpg';
 
@@ -47,10 +44,8 @@ interface TitleOverlayProps {
   onOpenHarbShaashboon: () => void;
   onOpenJafarito: () => void;
   onOpenChains: () => void;
-  onOpenDimensions: () => void;
   onOpenAchievements: () => void;
   onOpenSettings: () => void;
-  onOpenCredits: () => void;
   onToggleMusic: () => void;
   onClaimDailyChest: () => number | null;
 }
@@ -70,10 +65,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onOpenHarbShaashboon,
   onOpenJafarito,
   onOpenChains,
-  onOpenDimensions,
   onOpenAchievements,
   onOpenSettings,
-  onOpenCredits,
   onToggleMusic,
   onClaimDailyChest,
 }) => {
@@ -255,8 +248,6 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               )}
             </button>
 
-            <PWAInstallButton />
-
             {psControllerName && (
               <div className="hidden xl:flex items-center gap-1.5 h-9 px-3 rounded-xl bg-indigo-950/80 border border-indigo-400/45 text-xs font-black text-indigo-200 whitespace-nowrap">
                 <Gamepad2 className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
@@ -270,7 +261,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         <main className="flex-1 min-h-0 flex items-center justify-between gap-6 py-1">
           <section className="pointer-events-auto max-w-xl w-full space-y-3 sm:space-y-4">
             <div className="flex flex-wrap items-center gap-2 text-[11px] sm:text-sm font-bold text-amber-200/90">
-              <span>5 ألعاب في عالم واحد</span>
+              <span>4 ألعاب في عالم واحد</span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">120 مرحلة</span>
               <span aria-hidden="true">·</span>
@@ -285,7 +276,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 شعشبون
               </h1>
               <p className="text-[11px] sm:text-sm font-semibold text-slate-200/90 max-w-md leading-relaxed">
-                اضغط على بدء اللعبة لاختيار مغامرتك: شعشبون العادية، حرب شعشبون 3D، سلاسل شعشبون، السفاح جعفريتو، أو الباكرومز: نسخة شعشبون.
+                اضغط على بدء اللعبة لاختيار مغامرتك: شعشبون العادية، حرب شعشبون 3D، سلاسل شعشبون، أو السفاح جعفريتو.
               </p>
             </div>
 
@@ -347,15 +338,6 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 <Swords className="w-4 h-4 text-rose-400 shrink-0" />
                 <span>ساحة الزعماء أونلاين</span>
               </button>
-
-              <button
-                type="button"
-                onClick={onOpenCredits}
-                className="h-11 sm:h-12 px-4 rounded-2xl bg-slate-950/80 backdrop-blur-md hover:bg-slate-900 border border-emerald-400/45 hover:border-amber-300 text-emerald-100 hover:text-amber-100 font-black text-xs sm:text-sm flex items-center gap-2 shadow-[0_8px_24px_rgba(0,0,0,0.4)] transition-all active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Heart className="w-4 h-4 text-amber-300 fill-amber-300/20 shrink-0" />
-                <span>شكر وتقدير</span>
-              </button>
             </div>
           </section>
 
@@ -384,7 +366,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               <div>
                 <h2 className="text-lg sm:text-2xl font-black text-white">اختر اللعبة</h2>
                 <p className="text-xs sm:text-sm font-semibold text-slate-400 mt-0.5">
-                  اختر أي لعبة من ألعاب شعشبون الخمس للبدء فوراً
+                  اختر أي لعبة من ألعاب شعشبون الأربع للبدء فوراً
                 </p>
               </div>
               <button
@@ -529,44 +511,6 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                   <span className="text-rose-300">6 فصول · 3 نهايات</span>
                   <span className="text-white group-hover:text-rose-200 flex items-center gap-1">
                     <span>دخول</span>
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                  </span>
-                </div>
-              </button>
-
-              {/* Option 5: BACKROOMS: SHAASHBOON EDITION */}
-              <button
-                type="button"
-                onClick={() => {
-                  setShowGamePicker(false);
-                  onOpenDimensions();
-                }}
-                className="sm:col-span-2 group text-right bg-zinc-950/95 hover:bg-zinc-900 border border-amber-400/45 hover:border-amber-300 rounded-2xl p-4 shadow-lg transition-all active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-3"
-              >
-                <div className="w-full h-0.5 rounded-full bg-gradient-to-l from-amber-300 via-yellow-500 to-red-500 opacity-90" />
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0 space-y-1">
-                    <div className="text-[11px] font-bold text-amber-300 flex items-center gap-2 flex-wrap">
-                      <span>رعب ونجاة وكوميديا Bodycam 3D · 2–12 لاعباً</span>
-                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/45 text-[9px] font-mono text-amber-200 tracking-wider">
-                        BACKROOMS: SHAASHBOON EDITION
-                      </span>
-                    </div>
-                    <h3 className="text-lg font-black text-amber-50">
-                      الباكرومز: نسخة شعشبون
-                    </h3>
-                    <p className="text-xs font-medium text-zinc-300">
-                      24 مستوى باكرومز أصلي (Level 0, 37, Fun, !, -1…) · 10 كيانات بذكاء متباين · 10 تشوهات جسدية و20 إيموت · وضع شبح بمقالب مضحكة
-                    </p>
-                  </div>
-                  <div className="w-11 h-11 rounded-xl bg-amber-400/15 border border-amber-400/45 flex items-center justify-center shrink-0 group-hover:bg-amber-400/25 transition-colors">
-                    <Video className="w-5 h-5 text-amber-300" />
-                  </div>
-                </div>
-                <div className="flex items-center justify-between text-xs font-bold text-zinc-300 pt-2 border-t border-amber-500/15">
-                  <span className="text-amber-300">استكشاف حر بلا مهمات · 2–12 لاعباً · صوت مكاني</span>
-                  <span className="text-white group-hover:text-amber-200 flex items-center gap-1">
-                    <span>دخول الباكرومز</span>
                     <ChevronLeft className="w-3.5 h-3.5" />
                   </span>
                 </div>

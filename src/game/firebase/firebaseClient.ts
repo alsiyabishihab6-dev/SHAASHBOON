@@ -1274,36 +1274,6 @@ export async function deleteCustomMapFromCloud(uid: string, mapId: string): Prom
   }
 }
 
-export async function saveDimensionsProgressToCloud(
-  uid: string,
-  payloadJson: string
-): Promise<void> {
-  const path = `users/${uid}/dimensionsSaves/main`;
-  try {
-    await setDoc(doc(db, 'users', uid, 'dimensionsSaves', 'main'), {
-      ownerUid: uid,
-      slotId: 'main',
-      payloadJson: payloadJson.slice(0, 120000),
-      updatedAtMs: Date.now(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
 
-export async function fetchDimensionsProgressFromCloud(
-  uid: string
-): Promise<string | null> {
-  const path = `users/${uid}/dimensionsSaves/main`;
-  try {
-    const snap = await getDoc(doc(db, 'users', uid, 'dimensionsSaves', 'main'));
-    if (!snap.exists()) return null;
-    const data = snap.data() as { payloadJson?: unknown } | undefined;
-    return typeof data?.payloadJson === 'string' ? data.payloadJson : null;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-  }
-}
 
 

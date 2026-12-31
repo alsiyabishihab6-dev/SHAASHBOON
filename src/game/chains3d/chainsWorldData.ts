@@ -43,6 +43,29 @@ export interface ChainsPlatformDef {
   moveAmp?: number;
   moveSpeed?: number;
   movePhase?: number;
+  // Upgraded parkour mechanics
+  rotSpeed?: number; // rad/s around Y axis (carries player angular velocity)
+  collapseMode?: 'delayed_drop' | 'progressive_crumble';
+  collapseDelaySec?: number;
+  respawnDelaySec?: number;
+  isBalanceBeam?: boolean;
+  wallJumpable?: boolean;
+  climbable?: boolean;
+  ledgeGrabbable?: boolean; // default true for non-hazard platforms
+}
+
+export interface ChainsSwingAnchorDef {
+  id: string;
+  biome: ChainsBiomeId;
+  kind: 'rope' | 'hanging_chain';
+  pivotX: number;
+  pivotY: number;
+  pivotZ: number;
+  length: number;
+  maxAngle: number;
+  speed: number;
+  phase: number;
+  swingAxis: 'x' | 'z';
 }
 
 export interface ChainsRampDef {
@@ -58,6 +81,7 @@ export interface ChainsRampDef {
   thickness: number;
   material: ChainsPlatformMaterial;
   friction?: number;
+  isSlideSlope?: boolean;
 }
 
 export type ChainsDestructibleMaterial =
@@ -167,6 +191,7 @@ export interface ChainsWorldLayout {
   windZones: ChainsWindZoneDef[];
   obstacles: ChainsSwingingObstacleDef[];
   checkpoints: ChainsCheckpointDef[];
+  swingAnchors: ChainsSwingAnchorDef[];
   props: ChainsPropDef[];
   relics: ChainsRelicDef[];
   summitY: number;
@@ -969,6 +994,95 @@ export function buildChainsWorldLayout(): ChainsWorldLayout {
     { id: 'relic_castle', biome: 'castle', nameAr: 'تاج القلعة المحطمة', x: -10.2, y: 261.3, z: -135.4, colorHex: 0xeab308 }
   );
 
+  const swingAnchors: ChainsSwingAnchorDef[] = [
+    // Forest swinging rope & hanging chain near start/mid ascent
+    { id: 'sw_rope_forest_1', biome: 'forest', kind: 'rope', pivotX: 5.4, pivotY: 11.2, pivotZ: -33.2, length: 5.4, maxAngle: 0.42, speed: 1.75, phase: 0.0, swingAxis: 'z' },
+    { id: 'sw_chain_forest_2', biome: 'forest', kind: 'hanging_chain', pivotX: 10.6, pivotY: 16.4, pivotZ: -45.5, length: 5.8, maxAngle: 0.48, speed: 1.55, phase: 1.2, swingAxis: 'x' },
+    // Mountains hanging chain & rope
+    { id: 'sw_chain_mtn_1', biome: 'mountains', kind: 'hanging_chain', pivotX: -11.4, pivotY: 64.5, pivotZ: -189.2, length: 6.0, maxAngle: 0.46, speed: 1.6, phase: 0.5, swingAxis: 'x' },
+    { id: 'sw_rope_cave_1', biome: 'caves', kind: 'rope', pivotX: 14.4, pivotY: 91.2, pivotZ: -122.8, length: 5.5, maxAngle: 0.44, speed: 1.8, phase: 0.8, swingAxis: 'z' },
+    // Ice / Volcano / Sky / Citadel
+    { id: 'sw_chain_ice_1', biome: 'ice', kind: 'hanging_chain', pivotX: -11.2, pivotY: 124.2, pivotZ: -47.8, length: 5.8, maxAngle: 0.45, speed: 1.5, phase: 0.2, swingAxis: 'z' },
+    { id: 'sw_rope_volc_1', biome: 'volcano', kind: 'rope', pivotX: 3.4, pivotY: 171.2, pivotZ: 59.4, length: 5.6, maxAngle: 0.5, speed: 1.9, phase: 1.6, swingAxis: 'x' },
+    { id: 'sw_chain_sky_1', biome: 'sky_islands', kind: 'hanging_chain', pivotX: -4.2, pivotY: 219.2, pivotZ: -50.6, length: 5.8, maxAngle: 0.46, speed: 1.65, phase: 0.9, swingAxis: 'x' },
+    { id: 'sw_chain_castle_1', biome: 'castle', kind: 'hanging_chain', pivotX: -2.0, pivotY: 238.8, pivotZ: -88.8, length: 5.6, maxAngle: 0.44, speed: 1.7, phase: 2.1, swingAxis: 'z' },
+  ];
+
+  // Tag selected existing platforms with collapsing, rotating, balance beam, climbable, and wall-jump traits
+  for (let i = 0; i < platforms.length; i++) {
+    const p = platforms[i];
+    if (p.isHazard) continue;
+    p.ledgeGrabbable = true;
+    const minSpan = Math.min(p.w, p.d);
+    if (minSpan <= 3.5 && Math.max(p.w, p.d) >= 6.0) {
+      p.isBalanceBeam = true;
+    }
+    if (p.id.includes('crumble') || p.id.includes('cloud_bridge') || p.id.includes('step1')) {
+      p.collapseMode = i % 2 === 0 ? 'delayed_drop' : 'progressive_crumble';
+      p.collapseDelaySec = p.collapseMode === 'delayed_drop' ? 0.95 : 1.35;
+      p.respawnDelaySec = 3.2;
+    }
+    if (p.id.includes('bastion') || p.id.includes('balcony') || p.id.includes('ferry') || p.id === 's_isle_2') {
+      p.rotSpeed = i % 2 === 0 ? 0.55 : -0.5;
+    }
+    if (p.h >= 2.2) {
+      p.wallJumpable = true;
+      p.climbable = true;
+    }
+  }
+
+  // Dedicated climbable wall & wall-jump chute near Forest Start (immediately discoverable & solo-safe)
+  addPlat('f_climb_wall_1', 'forest', 6.8, 3.4, -14.0, 1.4, 6.8, 5.2, 'rock', {
+    climbable: true,
+    wallJumpable: true,
+  });
+  addPlat('f_walljump_chute_b', 'forest', 10.6, 4.4, -14.0, 1.4, 8.8, 5.2, 'castle', {
+    wallJumpable: true,
+    climbable: true,
+  });
+  addPlat('f_rot_turntable_1', 'forest', 6.8, 1.8, -22.5, 5.8, 0.9, 5.8, 'wood', {
+    rotSpeed: 0.72,
+  });
+  addPlat('f_collapse_demo_1', 'forest', -6.2, 2.2, -16.5, 3.8, 0.8, 3.8, 'wood', {
+    collapseMode: 'delayed_drop',
+    collapseDelaySec: 0.85,
+    respawnDelaySec: 2.8,
+  });
+  addPlat('f_collapse_demo_2', 'forest', -6.2, 3.2, -22.5, 3.8, 0.8, 3.8, 'rock', {
+    collapseMode: 'progressive_crumble',
+    collapseDelaySec: 1.25,
+    respawnDelaySec: 2.8,
+  });
+  addPlat('f_balance_beam_1', 'forest', -6.2, 4.0, -30.5, 1.5, 0.7, 9.2, 'wood', {
+    isBalanceBeam: true,
+  });
+  // Slide slope returning smoothly from high overlook back down to main path
+  addRamp('f_slide_slope_1', 'forest', -6.2, 4.0, -35.1, -1.2, 1.4, -44.2, 3.6, 'ice', {
+    thickness: 0.7,
+    friction: 0.14,
+    isSlideSlope: true,
+  });
+
+  // Mark steep descending ramps as slide slopes automatically
+  for (const r of ramps) {
+    if (r.y1 < r.y0 - 1.2) {
+      r.isSlideSlope = true;
+    }
+  }
+
+  // Extra intermediate rescue beacons for forgiving solo & co-op recovery
+  const extraCheckpoints: ChainsCheckpointDef[] = [
+    { index: checkpoints.length, biome: 'forest', labelAr: 'نقطة إنقاذ إضافية — ممر التسلق', x: 6.8, y: 2.25, z: -22.5, radius: 3.1 },
+    { index: checkpoints.length + 1, biome: 'mountains', labelAr: 'نقطة إنقاذ إضافية — جسر التوازن', x: -11.4, y: 55.6, z: -189.2, radius: 3.1 },
+    { index: checkpoints.length + 2, biome: 'ice', labelAr: 'نقطة إنقاذ إضافية — منزلق الصقيع', x: -11.2, y: 115.6, z: -47.8, radius: 3.1 },
+    { index: checkpoints.length + 3, biome: 'sky_islands', labelAr: 'نقطة إنقاذ إضافية — دوار السحاب', x: -4.2, y: 210.4, z: -50.6, radius: 3.1 },
+  ];
+  // Insert rescue beacons sorted by height Y and re-index cleanly
+  const allCps = [...checkpoints, ...extraCheckpoints].sort((a, b) => a.y - b.y);
+  for (let i = 0; i < allCps.length; i++) {
+    allCps[i].index = i;
+  }
+
   return {
     biomes: CHAINS_BIOMES,
     platforms,
@@ -976,7 +1090,8 @@ export function buildChainsWorldLayout(): ChainsWorldLayout {
     destructibles,
     windZones,
     obstacles,
-    checkpoints,
+    checkpoints: allCps,
+    swingAnchors,
     props,
     relics,
     summitY: 274.0,

@@ -280,7 +280,10 @@ export const ChainsHud: React.FC<ChainsHudProps> = ({
         )}
         {!hud.localHanging && hud.interactHintAr && (
           <div className="bg-emerald-950/92 border border-emerald-400 text-emerald-100 text-xs font-black px-4 py-1.5 rounded-xl shadow-lg">
-            {hud.interactHintAr} {glyphs ? `(${glyphs.pull})` : '(E / زر التفاعل)'}
+            {hud.interactHintAr}
+            {hud.interactHintAr.includes('اسحب') || hud.interactHintAr.includes('ساعد')
+              ? ` ${glyphs ? `(${glyphs.pull})` : '(E / زر التفاعل)'}`
+              : ''}
           </div>
         )}
       </div>

@@ -38,8 +38,7 @@ export type GameTransportId =
   | 'shaashboon_25d'
   | 'harb_fps'
   | 'jafarito_3d'
-  | 'chains_3d'
-  | 'dimensions_3d';
+  | 'chains_3d';
 
 export type PlayEntryMode = 'solo' | 'online' | 'bluetooth';
 

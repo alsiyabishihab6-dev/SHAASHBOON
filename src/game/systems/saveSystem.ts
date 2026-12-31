@@ -9,19 +9,12 @@ import {
   JafaritoSaveData,
   SaveData,
 } from '../types';
-import { DimensionsSaveData } from '../dimensions3d/dimensionsTypes';
 import { CHARACTERS, isValidAbilityType, registerNewCharacter } from '../characters/characterRegistry';
-import {
-  FREE_STARTER_DANCES,
-  getEquippedDanceWheel,
-  getOwnedDances,
-} from '../fps3d/danceCatalog';
 import { DEFAULT_PS_BINDINGS, normalizePsBindings } from '../input/gamepadManager';
 
 const SAVE_STORAGE_KEY = 'shaashboon_2d_platformer_save_v2';
 const JAFARITO_SAVE_KEY = 'jafarito_sxf4_save_v1';
 const CHAINS_SAVE_KEY = 'shaashboon_chains_3d_save_v1';
-const DIMENSIONS_SAVE_KEY = 'shaashboon_dimensions_3d_save_v1';
 
 export const DEFAULT_FPS_COSMETICS = {
   visorColor: '#38bdf8',
@@ -51,8 +44,6 @@ export const DEFAULT_FPS_PROFILE: FpsPlayerProfile = {
   perspective: 'fps',
   lobbyBgId: 'neon_stage',
   selectedDance: 'hero_salute',
-  ownedDances: [...FREE_STARTER_DANCES],
-  equippedDances: [...FREE_STARTER_DANCES],
   friends: [],
   weaponUpgrades: {},
   cosmetics: { ...DEFAULT_FPS_COSMETICS },
@@ -104,22 +95,14 @@ export function evaluateFpsAchievements(save: SaveData): {
   grant('fps_survivor_w5', stats.survivalBestWave >= 5);
   grant('fps_armorer', maxUpgrade >= 3);
 
-  const nextFp: FpsPlayerProfile = {
-    ...fp,
-    fpsAchievements: unlocked,
-  };
-  const owned = getOwnedDances(nextFp);
-  if (fp.wins >= 5 && !owned.includes('champion_dab')) {
-    owned.push('champion_dab');
-  }
-  nextFp.ownedDances = owned;
-  nextFp.equippedDances = getEquippedDanceWheel({ ...nextFp, ownedDances: owned });
-
   return {
     save: {
       ...save,
       coins: save.coins + bonusCoins,
-      fpsProfile: nextFp,
+      fpsProfile: {
+        ...fp,
+        fpsAchievements: unlocked,
+      },
     },
     newlyUnlocked,
   };
@@ -439,30 +422,28 @@ export function loadSaveData(): SaveData {
       customMaps: Array.isArray(parsed.customMaps)
         ? parsed.customMaps.filter((m): m is CustomMapDef => Boolean(m && m.id && m.name))
         : [],
-      fpsProfile: (() => {
-        const mergedFp: FpsPlayerProfile = {
-          ...DEFAULT_FPS_PROFILE,
-          ...(parsed.fpsProfile ?? {}),
-          friends: Array.isArray(parsed.fpsProfile?.friends) ? parsed.fpsProfile.friends : [],
-          weaponUpgrades: { ...(parsed.fpsProfile?.weaponUpgrades ?? {}) },
-          cosmetics: {
-            ...DEFAULT_FPS_COSMETICS,
-            ...(parsed.fpsProfile?.cosmetics ?? {}),
-          },
-          stats: {
-            ...DEFAULT_FPS_STATS,
-            ...(parsed.fpsProfile?.stats ?? {}),
-          },
-          fpsAchievements: { ...(parsed.fpsProfile?.fpsAchievements ?? {}) },
-        };
-        const owned = getOwnedDances(mergedFp);
-        if (mergedFp.wins >= 5 && !owned.includes('champion_dab')) {
-          owned.push('champion_dab');
-        }
-        mergedFp.ownedDances = owned;
-        mergedFp.equippedDances = getEquippedDanceWheel(mergedFp);
-        return mergedFp;
-      })(),
+      fpsProfile: {
+        ...DEFAULT_FPS_PROFILE,
+        ...(parsed.fpsProfile ?? {}),
+        selectedDance: (
+          ['none', 'victory_spin', 'flame_groove', 'moon_hop', 'hero_salute'].includes(
+            String(parsed.fpsProfile?.selectedDance ?? '')
+          )
+            ? parsed.fpsProfile!.selectedDance
+            : 'hero_salute'
+        ),
+        friends: Array.isArray(parsed.fpsProfile?.friends) ? parsed.fpsProfile.friends : [],
+        weaponUpgrades: { ...(parsed.fpsProfile?.weaponUpgrades ?? {}) },
+        cosmetics: {
+          ...DEFAULT_FPS_COSMETICS,
+          ...(parsed.fpsProfile?.cosmetics ?? {}),
+        },
+        stats: {
+          ...DEFAULT_FPS_STATS,
+          ...(parsed.fpsProfile?.stats ?? {}),
+        },
+        fpsAchievements: { ...(parsed.fpsProfile?.fpsAchievements ?? {}) },
+      },
       settings: {
         ...DEFAULT_SETTINGS,
         ...(parsed.settings ?? {}),
@@ -652,129 +633,4 @@ export function persistChainsSave(data: ChainsSaveData): void {
     // Ignore quota errors
   }
 }
-
-export function createInitialDimensionsSave(): DimensionsSaveData {
-  return {
-    version: 3,
-    selectedSkinId: 'hazmat_yellow',
-    preferredStartMorph: 'normal',
-    allowChaosMorphs: true,
-    playMode: 'solo',
-    currentDimension: 'level_0',
-    discoveredDimensions: ['level_0'],
-    encounteredMonsters: [],
-    unlockedEmotes: [
-      'scuba_dance',
-      'shaashboon_shuffle',
-      'hero_salute',
-      'laugh_out_loud',
-      'dramatic_cry',
-      'fake_faint',
-      'taunt_point',
-      'celebrate_jump',
-    ],
-    equippedEmotes: [
-      'scuba_dance',
-      'shaashboon_shuffle',
-      'hero_salute',
-      'laugh_out_loud',
-      'dramatic_cry',
-      'fake_faint',
-      'taunt_point',
-      'celebrate_jump',
-    ],
-    totalEscapes: 0,
-    totalNoclips: 0,
-    inventory: [],
-    bodycamSettings: {
-      fov: 90,
-      mouseSensitivity: 1.0,
-      shakeEnabled: true,
-      shakeIntensityScale: 0.75,
-      staticDistortion: true,
-      subtitlesEnabled: true,
-      graphicsQuality: 'high',
-      shadowsEnabled: false,
-      particlesEnabled: false,
-      debugLogsEnabled: false,
-      voiceMode: 'ptt',
-      micSensitivity: 1.0,
-      micEnabled: false,
-      micConsentGranted: false,
-      speakerVolume: 0.85,
-    },
-    lastSavedAt: null,
-  };
-}
-
-export function loadDimensionsSave(): DimensionsSaveData {
-  try {
-    const raw = localStorage.getItem(DIMENSIONS_SAVE_KEY);
-    if (!raw) return createInitialDimensionsSave();
-    const parsed = JSON.parse(raw) as Partial<DimensionsSaveData>;
-    const base = createInitialDimensionsSave();
-    const validLevelIds = new Set([
-      'level_0', 'level_1', 'level_2', 'level_3', 'level_4', 'level_5', 'level_6',
-      'level_7', 'level_8', 'level_9', 'level_10', 'level_11', 'level_37', 'level_94',
-      'level_188', 'level_neg_1', 'level_neg_2', 'level_0_2', 'level_manila', 'level_fun',
-      'level_exclamation', 'level_the_end', 'level_998', 'level_you_cheated',
-    ]);
-    const validEntityIds = new Set([
-      'bacteria_howler', 'smiler', 'partygoer', 'skin_stealer', 'hound',
-      'faceling', 'clump', 'deathmoth', 'wretch', 'run_warden',
-    ]);
-    const safeCurrent =
-      parsed.currentDimension && validLevelIds.has(parsed.currentDimension)
-        ? parsed.currentDimension
-        : 'level_0';
-    const discovered = Array.isArray(parsed.discoveredDimensions)
-      ? Array.from(new Set(parsed.discoveredDimensions.filter((id) => validLevelIds.has(id))))
-      : base.discoveredDimensions;
-    if (!discovered.includes('level_0')) discovered.unshift('level_0');
-
-    const needsV3Upgrade = (parsed.version ?? 0) < 3;
-
-    return {
-      ...base,
-      ...parsed,
-      version: 3,
-      selectedSkinId:
-        needsV3Upgrade && (!parsed.selectedSkinId || parsed.selectedSkinId === 'mc_flame_hood')
-          ? 'hazmat_yellow'
-          : parsed.selectedSkinId ?? 'hazmat_yellow',
-      currentDimension: safeCurrent,
-      discoveredDimensions: discovered,
-      encounteredMonsters: Array.isArray(parsed.encounteredMonsters)
-        ? Array.from(new Set(parsed.encounteredMonsters.filter((id) => validEntityIds.has(id))))
-        : [],
-      unlockedEmotes:
-        Array.isArray(parsed.unlockedEmotes) && parsed.unlockedEmotes.length > 0
-          ? Array.from(new Set([...base.unlockedEmotes, ...parsed.unlockedEmotes]))
-          : base.unlockedEmotes,
-      equippedEmotes:
-        Array.isArray(parsed.equippedEmotes) && parsed.equippedEmotes.length > 0
-          ? parsed.equippedEmotes.slice(0, 8)
-          : base.equippedEmotes,
-      inventory: needsV3Upgrade ? [] : Array.isArray(parsed.inventory) ? parsed.inventory : [],
-      bodycamSettings: {
-        ...base.bodycamSettings,
-        ...(parsed.bodycamSettings ?? {}),
-        ...(needsV3Upgrade ? { shadowsEnabled: false, particlesEnabled: false } : {}),
-        // Never silently reactivate live mic across cold boots without explicit toggle
-        micEnabled: false,
-      },
-    };
-  } catch {
-    return createInitialDimensionsSave();
-  }
-}
-
-export function persistDimensionsSave(data: DimensionsSaveData): void {
-  try {
-    localStorage.setItem(DIMENSIONS_SAVE_KEY, JSON.stringify(data));
-  } catch {
-    // Ignore quota errors
-  }
-}
-
 

@@ -11,8 +11,7 @@ export type GameScreen =
   | 'fps_lobby'
   | 'fps_3d'
   | 'jafarito_app'
-  | 'chains_3d'
-  | 'dimensions_3d';
+  | 'chains_3d';
 
 export type FpsWeaponCategory =
   | 'assault'
@@ -188,28 +187,7 @@ export type FpsGameMode =
   | 'search_destroy'
   | 'range';
 export type FpsBrDropPhase = 'plane' | 'freefall' | 'parachute' | 'ground';
-export type FpsDanceId =
-  | 'none'
-  | 'victory_spin'
-  | 'flame_groove'
-  | 'moon_hop'
-  | 'hero_salute'
-  | 'scuba_dance'
-  | 'scuba_scoop'
-  | 'shaashboon_shuffle'
-  | 'robot_freeze'
-  | 'duck_waddle'
-  | 'floppy_panic'
-  | 'tactical_clap'
-  | 'disco_fever'
-  | 'thunder_breakdance'
-  | 'champion_dab'
-  | 'laugh_out_loud'
-  | 'dramatic_cry'
-  | 'fake_faint'
-  | 'taunt_point'
-  | 'celebrate_jump'
-  | 'weird_worm_wiggle';
+export type FpsDanceId = 'none' | 'victory_spin' | 'flame_groove' | 'moon_hop' | 'hero_salute';
 
 export interface FpsFriendEntry {
   uid: string;
@@ -234,9 +212,10 @@ export interface FpsSquadSlot {
   weaponId: FpsWeaponId;
   skinHex: string;
   dance: FpsDanceId;
+  danceStartedAtMs?: number;
   ready: boolean;
   isLeader: boolean;
-  slotIndex: number; // 0 = leader, 1..3 = squadmates
+  slotIndex: number; // 0 = leader, 1..19 = squadmates / dance party members
 }
 
 export interface FpsSquadRoomState {
@@ -246,6 +225,7 @@ export interface FpsSquadRoomState {
   mapId: FpsMapId | 'auto';
   matchRoomCode: string | null;
   launching: boolean;
+  maxPlayers?: number;
   members: FpsSquadSlot[];
 }
 
@@ -330,8 +310,6 @@ export interface FpsPlayerProfile {
   selectedMapId?: FpsMapId | 'auto';
   selectedCustomMapId?: string | null;
   selectedDance: FpsDanceId;
-  ownedDances?: Array<Exclude<FpsDanceId, 'none'>>;
-  equippedDances?: Array<Exclude<FpsDanceId, 'none'>>;
   friends: FpsFriendEntry[];
   weaponUpgrades?: Record<string, number>;
   cosmetics?: FpsCharacterCosmetics;

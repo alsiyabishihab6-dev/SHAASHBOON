@@ -458,6 +458,128 @@ export function buildRobloxCharacterRig3D(
   };
 }
 
+export interface DanceSyncOptions {
+  syncStartedAtMs?: number;
+  nowMs?: number;
+  partySlotIndex?: number;
+  comedyMode?: boolean;
+}
+
+export interface DancePoseState {
+  torsoPosY: number;
+  torsoRotX: number;
+  torsoRotY: number;
+  torsoRotZ: number;
+  headPosY: number;
+  headPosZ: number;
+  headRotX: number;
+  headRotY: number;
+  headRotZ: number;
+  leftArmX: number;
+  leftArmY: number;
+  leftArmZ: number;
+  rightArmX: number;
+  rightArmY: number;
+  rightArmZ: number;
+  leftLegX: number;
+  leftLegZ: number;
+  rightLegX: number;
+  rightLegZ: number;
+  rootSpinDelta?: number;
+}
+
+const DANCE_BPM: Record<Exclude<FpsDanceId, 'none'>, number> = {
+  victory_spin: 126,
+  flame_groove: 132,
+  moon_hop: 118,
+  hero_salute: 112,
+};
+
+export function isSpinningDance(danceId?: FpsDanceId | null): boolean {
+  return danceId === 'victory_spin';
+}
+
+export function evaluateDancePose(
+  dance: Exclude<FpsDanceId, 'none'>,
+  beatPhase: number,
+  dt: number,
+  comedyBoost = false
+): DancePoseState {
+  const w = beatPhase * Math.PI * 2;
+  const half = beatPhase * Math.PI;
+
+  const p: DancePoseState = {
+    torsoPosY: 1.2,
+    torsoRotX: 0,
+    torsoRotY: 0,
+    torsoRotZ: 0,
+    headPosY: 1.98,
+    headPosZ: 0,
+    headRotX: 0,
+    headRotY: 0,
+    headRotZ: 0,
+    leftArmX: 0,
+    leftArmY: 0,
+    leftArmZ: 0,
+    rightArmX: 0,
+    rightArmY: 0,
+    rightArmZ: 0,
+    leftLegX: 0,
+    leftLegZ: 0,
+    rightLegX: 0,
+    rightLegZ: 0,
+  };
+
+  switch (dance) {
+    case 'victory_spin':
+      p.rootSpinDelta = dt * 3.9;
+      p.leftArmX = -2.4 + Math.sin(w) * 0.35;
+      p.rightArmX = -2.4 - Math.sin(w) * 0.35;
+      p.leftLegX = Math.sin(w) * 0.25;
+      p.rightLegX = -Math.sin(w) * 0.25;
+      p.torsoPosY = 1.2 + Math.abs(Math.sin(w)) * 0.14;
+      p.headPosY = 1.98 + Math.abs(Math.sin(w)) * 0.14;
+      break;
+
+    case 'flame_groove':
+      p.leftArmZ = -0.5 - Math.abs(Math.sin(w)) * 0.72;
+      p.rightArmZ = 0.5 + Math.abs(Math.cos(w)) * 0.72;
+      p.leftArmX = Math.sin(w) * 0.65;
+      p.rightArmX = -Math.sin(w) * 0.65;
+      p.leftLegX = Math.sin(half) * 0.42;
+      p.rightLegX = -Math.sin(half) * 0.42;
+      p.torsoRotZ = Math.sin(w) * 0.14;
+      p.torsoPosY = 1.18 + Math.abs(Math.cos(w)) * 0.08;
+      break;
+
+    case 'moon_hop': {
+      const b = Math.abs(Math.sin(w * 0.65));
+      p.torsoPosY = 1.2 + b * 0.22;
+      p.headPosY = 1.98 + b * 0.22;
+      p.leftLegX = -b * 0.5;
+      p.rightLegX = b * 0.38;
+      p.leftArmX = -0.95 + Math.sin(w) * 0.55;
+      p.rightArmX = -0.95 - Math.sin(w) * 0.55;
+      break;
+    }
+
+    case 'hero_salute':
+      p.rightArmX = -1.72;
+      p.rightArmZ = 0.36;
+      p.leftArmX = 0.14;
+      p.torsoPosY = 1.2 + Math.sin(half) * 0.03;
+      p.headRotX = Math.sin(half) * 0.06;
+      break;
+
+  }
+
+  if (comedyBoost) {
+    p.torsoRotZ += Math.sin(w * 2) * 0.1;
+  }
+
+  return p;
+}
+
 export function animateRobloxRig3D(
   rig: RobloxRig3D,
   dt: number,
@@ -466,7 +588,8 @@ export function animateRobloxRig3D(
   dance: FpsDanceId = 'none',
   isSliding = false,
   reloadProgress = 0,
-  isDead = false
+  isDead = false,
+  syncOpts?: DanceSyncOptions
 ): void {
   if (rig.flashTimer > 0) {
     rig.flashTimer = Math.max(0, rig.flashTimer - dt);
@@ -474,10 +597,12 @@ export function animateRobloxRig3D(
 
   if (isDead) {
     rig.torsoGroup.rotation.z = THREE.MathUtils.damp(rig.torsoGroup.rotation.z, 0, 12, dt);
+    rig.torsoGroup.rotation.y = THREE.MathUtils.damp(rig.torsoGroup.rotation.y, 0, 12, dt);
     rig.torsoGroup.rotation.x = THREE.MathUtils.damp(rig.torsoGroup.rotation.x, -1.35, 10, dt);
     rig.torsoGroup.position.y = THREE.MathUtils.damp(rig.torsoGroup.position.y, 0.36, 10, dt);
     rig.headMesh.position.y = THREE.MathUtils.damp(rig.headMesh.position.y, 0.56, 10, dt);
     rig.headMesh.position.z = THREE.MathUtils.damp(rig.headMesh.position.z, -0.62, 10, dt);
+    rig.headMesh.rotation.set(0, 0, 0);
     rig.leftLegPivot.rotation.x = THREE.MathUtils.damp(rig.leftLegPivot.rotation.x, -0.32, 10, dt);
     rig.rightLegPivot.rotation.x = THREE.MathUtils.damp(rig.rightLegPivot.rotation.x, -0.18, 10, dt);
     rig.leftArmPivot.rotation.x = THREE.MathUtils.damp(rig.leftArmPivot.rotation.x, -0.78, 10, dt);
@@ -485,258 +610,45 @@ export function animateRobloxRig3D(
     return;
   }
 
-  rig.torsoGroup.rotation.x = THREE.MathUtils.damp(rig.torsoGroup.rotation.x, 0, 12, dt);
-  rig.headMesh.position.z = THREE.MathUtils.damp(rig.headMesh.position.z, 0, 12, dt);
-
-  if (dance !== 'none' && moveSpeed < 0.3 && !isSliding) {
-    rig.walkPhase += dt * 7.2;
-    const t = rig.walkPhase;
-    if (dance === 'victory_spin') {
-      rig.root.rotation.y += dt * 3.8;
-      rig.leftArmPivot.rotation.x = -2.4 + Math.sin(t) * 0.35;
-      rig.rightArmPivot.rotation.x = -2.4 - Math.sin(t) * 0.35;
-      rig.leftArmPivot.rotation.z = -0.25;
-      rig.rightArmPivot.rotation.z = 0.25;
-      rig.leftLegPivot.rotation.x = Math.sin(t) * 0.25;
-      rig.rightLegPivot.rotation.x = -Math.sin(t) * 0.25;
-      rig.torsoGroup.position.y = 1.2 + Math.abs(Math.sin(t)) * 0.14;
-      rig.headMesh.position.y = 1.98 + Math.abs(Math.sin(t)) * 0.14;
-    } else if (dance === 'flame_groove') {
-      rig.leftArmPivot.rotation.z = -0.5 - Math.abs(Math.sin(t)) * 0.65;
-      rig.rightArmPivot.rotation.z = 0.5 + Math.abs(Math.cos(t)) * 0.65;
-      rig.leftArmPivot.rotation.x = Math.sin(t) * 0.6;
-      rig.rightArmPivot.rotation.x = -Math.sin(t) * 0.6;
-      rig.leftLegPivot.rotation.x = Math.sin(t * 0.5) * 0.4;
-      rig.rightLegPivot.rotation.x = -Math.sin(t * 0.5) * 0.4;
-      rig.torsoGroup.rotation.z = Math.sin(t) * 0.12;
-      rig.torsoGroup.position.y = 1.18 + Math.abs(Math.cos(t)) * 0.08;
-      rig.headMesh.position.y = 1.96 + Math.abs(Math.cos(t)) * 0.08;
-    } else if (dance === 'moon_hop') {
-      const bounce = Math.abs(Math.sin(t * 1.1));
-      rig.torsoGroup.position.y = 1.2 + bounce * 0.18;
-      rig.headMesh.position.y = 1.98 + bounce * 0.18;
-      rig.leftLegPivot.rotation.x = -bounce * 0.45;
-      rig.rightLegPivot.rotation.x = bounce * 0.35;
-      rig.leftArmPivot.rotation.x = -0.9 + Math.sin(t) * 0.5;
-      rig.rightArmPivot.rotation.x = -0.9 - Math.sin(t) * 0.5;
-    } else if (dance === 'scuba_dance') {
-      // Authentic Scuba Dance: right hand pinching nose, left arm waving/swimming, bouncy knees + head bob!
-      const diveBounce = Math.abs(Math.sin(t * 1.25));
-      const drop = Math.sin(t * 0.62) * 0.09;
-      rig.rightArmPivot.rotation.x = -2.35 + Math.sin(t * 1.25) * 0.08;
-      rig.rightArmPivot.rotation.z = -0.58;
-      rig.leftArmPivot.rotation.x = -1.65 + Math.sin(t * 1.9) * 0.68;
-      rig.leftArmPivot.rotation.z = -0.55 + Math.cos(t * 1.9) * 0.38;
-      rig.torsoGroup.rotation.z = Math.sin(t * 1.25) * 0.16;
-      rig.torsoGroup.rotation.x = 0.14 + Math.sin(t * 1.25) * 0.08;
-      rig.torsoGroup.position.y = 1.06 + diveBounce * 0.18 + drop;
-      rig.headMesh.position.y = 1.84 + diveBounce * 0.18 + drop;
-      rig.headMesh.rotation.y = Math.sin(t * 0.9) * 0.22;
-      rig.leftLegPivot.rotation.x = -0.35 - Math.max(0, Math.sin(t * 1.25)) * 0.45;
-      rig.rightLegPivot.rotation.x = -0.35 - Math.max(0, -Math.sin(t * 1.25)) * 0.45;
-    } else if (dance === 'scuba_scoop') {
-      // Scuba Scoop: deep dip + sweeping scoop wave with both hands + hip twist
-      const dip = Math.sin(t * 1.4);
-      rig.leftArmPivot.rotation.x = -1.55 + Math.sin(t * 1.8) * 0.95;
-      rig.leftArmPivot.rotation.z = -0.65 - Math.cos(t * 1.8) * 0.45;
-      rig.rightArmPivot.rotation.x = -2.1 + Math.cos(t * 1.8) * 0.42;
-      rig.rightArmPivot.rotation.z = -0.35 + Math.sin(t * 1.8) * 0.35;
-      rig.torsoGroup.position.y = 1.08 + Math.abs(dip) * 0.16;
-      rig.torsoGroup.rotation.y = dip * 0.28;
-      rig.torsoGroup.rotation.z = Math.cos(t * 1.4) * 0.14;
-      rig.headMesh.position.y = 1.86 + Math.abs(dip) * 0.16;
-      rig.leftLegPivot.rotation.x = dip * 0.48;
-      rig.rightLegPivot.rotation.x = -dip * 0.48;
-    } else if (dance === 'shaashboon_shuffle') {
-      const step = Math.sin(t * 1.7);
-      rig.torsoGroup.position.y = 1.18 + Math.abs(Math.cos(t * 1.7)) * 0.09;
-      rig.headMesh.position.y = 1.96 + Math.abs(Math.cos(t * 1.7)) * 0.09;
-      rig.leftLegPivot.rotation.x = step * 0.65;
-      rig.rightLegPivot.rotation.x = -step * 0.65;
-      rig.leftLegPivot.rotation.z = -Math.abs(step) * 0.22;
-      rig.rightLegPivot.rotation.z = Math.abs(step) * 0.22;
-      rig.leftArmPivot.rotation.x = -0.85 - step * 0.45;
-      rig.rightArmPivot.rotation.x = -0.85 + step * 0.45;
-      rig.torsoGroup.rotation.z = step * 0.1;
-    } else if (dance === 'robot_freeze') {
-      // Quantized stepped robotic snaps
-      const q = Math.floor(t * 1.1) % 4;
-      const targetArmL = q === 0 ? -1.55 : q === 1 ? -0.45 : q === 2 ? -2.2 : -1.1;
-      const targetArmR = q === 0 ? -0.45 : q === 1 ? -1.55 : q === 2 ? -1.1 : -2.2;
-      rig.leftArmPivot.rotation.x = THREE.MathUtils.damp(rig.leftArmPivot.rotation.x, targetArmL, 18, dt);
-      rig.rightArmPivot.rotation.x = THREE.MathUtils.damp(rig.rightArmPivot.rotation.x, targetArmR, 18, dt);
-      rig.leftArmPivot.rotation.z = q % 2 === 0 ? -0.6 : -0.15;
-      rig.rightArmPivot.rotation.z = q % 2 === 1 ? 0.6 : 0.15;
-      rig.headMesh.rotation.y = (q - 1.5) * 0.32;
-      rig.torsoGroup.position.y = 1.2;
-      rig.headMesh.position.y = 1.98;
-      rig.leftLegPivot.rotation.x = q === 1 ? -0.25 : 0.12;
-      rig.rightLegPivot.rotation.x = q === 3 ? -0.25 : 0.12;
-    } else if (dance === 'duck_waddle') {
-      // Blocky wing flap + comical waddle tilt!
-      const flap = Math.sin(t * 2.1);
-      rig.leftArmPivot.rotation.z = -0.85 - flap * 0.55;
-      rig.rightArmPivot.rotation.z = 0.85 + flap * 0.55;
-      rig.leftArmPivot.rotation.x = -0.35;
-      rig.rightArmPivot.rotation.x = -0.35;
-      rig.torsoGroup.rotation.z = Math.sin(t * 1.05) * 0.24;
-      rig.torsoGroup.position.y = 1.12 + Math.abs(flap) * 0.08;
-      rig.headMesh.position.y = 1.9 + Math.abs(flap) * 0.08;
-      rig.headMesh.rotation.z = -Math.sin(t * 1.05) * 0.18;
-      rig.leftLegPivot.rotation.x = Math.sin(t * 1.05) * 0.45;
-      rig.rightLegPivot.rotation.x = -Math.sin(t * 1.05) * 0.45;
-    } else if (dance === 'floppy_panic') {
-      const f1 = Math.sin(t * 2.6);
-      const f2 = Math.cos(t * 2.9);
-      rig.leftArmPivot.rotation.x = -2.2 + f1 * 0.9;
-      rig.rightArmPivot.rotation.x = -2.2 + f2 * 0.9;
-      rig.leftArmPivot.rotation.z = -0.6 + f2 * 0.5;
-      rig.rightArmPivot.rotation.z = 0.6 + f1 * 0.5;
-      rig.torsoGroup.rotation.z = f1 * 0.22;
-      rig.torsoGroup.position.y = 1.18 + Math.abs(f2) * 0.12;
-      rig.headMesh.position.y = 1.96 + Math.abs(f2) * 0.12;
-      rig.leftLegPivot.rotation.x = f1 * 0.6;
-      rig.rightLegPivot.rotation.x = -f1 * 0.6;
-    } else if (dance === 'tactical_clap') {
-      const clap = Math.abs(Math.sin(t * 1.5));
-      rig.leftArmPivot.rotation.x = -1.35;
-      rig.rightArmPivot.rotation.x = -1.35;
-      rig.leftArmPivot.rotation.z = 0.42 - clap * 0.48;
-      rig.rightArmPivot.rotation.z = -0.42 + clap * 0.48;
-      rig.torsoGroup.position.y = 1.2 + clap * 0.05;
-      rig.headMesh.position.y = 1.98 + clap * 0.05;
-      rig.leftLegPivot.rotation.x = Math.sin(t * 0.75) * 0.16;
-      rig.rightLegPivot.rotation.x = -Math.sin(t * 0.75) * 0.16;
-    } else if (dance === 'disco_fever') {
-      const p = Math.sin(t * 1.3);
-      rig.rightArmPivot.rotation.x = p > 0 ? -2.75 : -0.45;
-      rig.rightArmPivot.rotation.z = p > 0 ? 0.55 : -0.25;
-      rig.leftArmPivot.rotation.x = p <= 0 ? -2.75 : -0.35;
-      rig.leftArmPivot.rotation.z = p <= 0 ? -0.55 : 0.25;
-      rig.torsoGroup.rotation.z = p * 0.22;
-      rig.torsoGroup.rotation.y = Math.cos(t * 1.3) * 0.22;
-      rig.torsoGroup.position.y = 1.18 + Math.abs(p) * 0.11;
-      rig.headMesh.position.y = 1.96 + Math.abs(p) * 0.11;
-      rig.leftLegPivot.rotation.x = p * 0.36;
-      rig.rightLegPivot.rotation.x = -p * 0.36;
-    } else if (dance === 'thunder_breakdance') {
-      rig.root.rotation.y += dt * 4.5;
-      const wave = Math.sin(t * 1.6);
-      rig.torsoGroup.position.y = 0.96 + Math.abs(wave) * 0.28;
-      rig.torsoGroup.rotation.x = 0.38;
-      rig.torsoGroup.rotation.z = wave * 0.24;
-      rig.headMesh.position.y = 1.72 + Math.abs(wave) * 0.28;
-      rig.leftArmPivot.rotation.x = -1.8 + wave * 0.65;
-      rig.rightArmPivot.rotation.x = -1.8 - wave * 0.65;
-      rig.leftArmPivot.rotation.z = -0.85;
-      rig.rightArmPivot.rotation.z = 0.85;
-      rig.leftLegPivot.rotation.x = -0.75 + wave * 0.65;
-      rig.rightLegPivot.rotation.x = -0.75 - wave * 0.65;
-    } else if (dance === 'champion_dab') {
-      // Iconic Champion Flex / Dab pulse
-      const pulse = Math.abs(Math.sin(t * 1.1)) * 0.12;
-      rig.leftArmPivot.rotation.x = -2.45;
-      rig.leftArmPivot.rotation.z = -0.95;
-      rig.rightArmPivot.rotation.x = -1.35;
-      rig.rightArmPivot.rotation.z = -0.92;
-      rig.headMesh.rotation.y = 0.45;
-      rig.headMesh.rotation.z = -0.22;
-      rig.torsoGroup.rotation.z = -0.14;
-      rig.torsoGroup.position.y = 1.15 + pulse;
-      rig.headMesh.position.y = 1.92 + pulse;
-      rig.leftLegPivot.rotation.x = -0.22;
-      rig.rightLegPivot.rotation.x = 0.22;
-    } else if (dance === 'laugh_out_loud') {
-      const belly = Math.sin(t * 2.8);
-      rig.torsoGroup.rotation.x = 0.28 + belly * 0.16;
-      rig.torsoGroup.rotation.z = Math.cos(t * 1.9) * 0.14;
-      rig.headMesh.rotation.x = -0.25 + belly * 0.18;
-      rig.leftArmPivot.rotation.x = -1.15 + belly * 0.22;
-      rig.rightArmPivot.rotation.x = -1.15 - belly * 0.22;
-      rig.leftArmPivot.rotation.z = 0.38;
-      rig.rightArmPivot.rotation.z = -0.38;
-      rig.torsoGroup.position.y = 1.16 + Math.abs(belly) * 0.08;
-      rig.headMesh.position.y = 1.92 + Math.abs(belly) * 0.08;
-      rig.leftLegPivot.rotation.x = Math.sin(t * 1.4) * 0.2;
-      rig.rightLegPivot.rotation.x = -Math.sin(t * 1.4) * 0.2;
-    } else if (dance === 'dramatic_cry') {
-      const sob = Math.abs(Math.sin(t * 2.4));
-      rig.torsoGroup.rotation.x = 0.36;
-      rig.torsoGroup.rotation.z = Math.sin(t * 1.6) * 0.09;
-      rig.headMesh.rotation.y = Math.sin(t * 1.8) * 0.24;
-      rig.leftArmPivot.rotation.x = -2.2 + sob * 0.15;
-      rig.rightArmPivot.rotation.x = -2.2 + sob * 0.15;
-      rig.leftArmPivot.rotation.z = 0.45;
-      rig.rightArmPivot.rotation.z = -0.45;
-      rig.torsoGroup.position.y = 1.05 - sob * 0.08;
-      rig.headMesh.position.y = 1.78 - sob * 0.08;
-      rig.leftLegPivot.rotation.x = -0.45;
-      rig.rightLegPivot.rotation.x = -0.45;
-    } else if (dance === 'fake_faint') {
-      rig.torsoGroup.rotation.x = THREE.MathUtils.damp(rig.torsoGroup.rotation.x, -1.42, 10, dt);
-      rig.torsoGroup.position.y = THREE.MathUtils.damp(rig.torsoGroup.position.y, 0.34, 10, dt);
-      rig.headMesh.position.y = THREE.MathUtils.damp(rig.headMesh.position.y, 0.54, 10, dt);
-      rig.headMesh.position.z = THREE.MathUtils.damp(rig.headMesh.position.z, -0.6, 10, dt);
-      rig.leftArmPivot.rotation.x = -0.65;
-      rig.rightArmPivot.rotation.x = -0.85;
-      rig.leftArmPivot.rotation.z = -0.65;
-      rig.rightArmPivot.rotation.z = 0.65;
-      rig.leftLegPivot.rotation.x = -0.25 + Math.sin(t * 3) * 0.08;
-      rig.rightLegPivot.rotation.x = -0.15 - Math.sin(t * 3) * 0.08;
-    } else if (dance === 'taunt_point') {
-      const bob = Math.sin(t * 2.0);
-      rig.rightArmPivot.rotation.x = -1.55 + bob * 0.12;
-      rig.rightArmPivot.rotation.z = 0.08;
-      rig.leftArmPivot.rotation.x = -0.45;
-      rig.leftArmPivot.rotation.z = 0.45;
-      rig.torsoGroup.rotation.y = Math.sin(t * 0.9) * 0.25;
-      rig.headMesh.rotation.y = Math.sin(t * 0.9) * 0.2;
-      rig.torsoGroup.position.y = 1.2 + Math.abs(bob) * 0.06;
-      rig.headMesh.position.y = 1.98 + Math.abs(bob) * 0.06;
-    } else if (dance === 'celebrate_jump') {
-      const hop = Math.abs(Math.sin(t * 2.2));
-      rig.torsoGroup.position.y = 1.2 + hop * 0.48;
-      rig.headMesh.position.y = 1.98 + hop * 0.48;
-      rig.leftArmPivot.rotation.x = -2.85 + Math.sin(t * 2.2) * 0.25;
-      rig.rightArmPivot.rotation.x = -2.85 - Math.sin(t * 2.2) * 0.25;
-      rig.leftArmPivot.rotation.z = -0.35;
-      rig.rightArmPivot.rotation.z = 0.35;
-      rig.leftLegPivot.rotation.x = -hop * 0.55;
-      rig.rightLegPivot.rotation.x = hop * 0.38;
-    } else if (dance === 'weird_worm_wiggle') {
-      const w1 = Math.sin(t * 2.6);
-      const w2 = Math.cos(t * 2.6);
-      rig.torsoGroup.rotation.z = w1 * 0.36;
-      rig.torsoGroup.rotation.x = w2 * 0.24;
-      rig.headMesh.rotation.z = -w1 * 0.42;
-      rig.leftArmPivot.rotation.z = -1.1 + w1 * 0.85;
-      rig.rightArmPivot.rotation.z = 1.1 + w2 * 0.85;
-      rig.leftArmPivot.rotation.x = -1.2 + w2 * 0.55;
-      rig.rightArmPivot.rotation.x = -1.2 - w1 * 0.55;
-      rig.torsoGroup.position.y = 1.14 + Math.abs(w1) * 0.14;
-      rig.headMesh.position.y = 1.92 + Math.abs(w1) * 0.14;
-      rig.leftLegPivot.rotation.z = -w2 * 0.28;
-      rig.rightLegPivot.rotation.z = w2 * 0.28;
+  if (dance !== 'none' && moveSpeed < 0.35 && !isSliding) {
+    const beatsPerSec = (DANCE_BPM[dance] ?? 120) / 60;
+    let beatPhase: number;
+    if (syncOpts?.syncStartedAtMs && syncOpts.syncStartedAtMs > 0) {
+      const nowMs = syncOpts.nowMs ?? Date.now();
+      beatPhase = Math.max(0, (nowMs - syncOpts.syncStartedAtMs) / 1000) * beatsPerSec;
     } else {
-      // hero_salute
-      rig.rightArmPivot.rotation.x = -1.65;
-      rig.rightArmPivot.rotation.z = 0.35;
-      rig.leftArmPivot.rotation.x = 0.12;
-      rig.leftArmPivot.rotation.z = 0;
-      rig.torsoGroup.position.y = 1.2 + Math.sin(t * 0.5) * 0.03;
-      rig.headMesh.position.y = 1.98;
+      rig.walkPhase += dt * beatsPerSec;
+      beatPhase = rig.walkPhase;
     }
+
+    const pose = evaluateDancePose(dance, beatPhase, dt, syncOpts?.comedyMode);
+    if (pose.rootSpinDelta) {
+      rig.root.rotation.y += pose.rootSpinDelta;
+    }
+    rig.torsoGroup.position.y = pose.torsoPosY;
+    rig.torsoGroup.rotation.set(pose.torsoRotX, pose.torsoRotY, pose.torsoRotZ);
+    rig.headMesh.position.set(0, pose.headPosY, pose.headPosZ);
+    rig.headMesh.rotation.set(pose.headRotX, pose.headRotY, pose.headRotZ);
+    rig.leftArmPivot.rotation.set(pose.leftArmX, pose.leftArmY, pose.leftArmZ);
+    rig.rightArmPivot.rotation.set(pose.rightArmX, pose.rightArmY, pose.rightArmZ);
+    rig.leftLegPivot.rotation.set(pose.leftLegX, 0, pose.leftLegZ);
+    rig.rightLegPivot.rotation.set(pose.rightLegX, 0, pose.rightLegZ);
     return;
   }
 
+  rig.torsoGroup.rotation.x = THREE.MathUtils.damp(rig.torsoGroup.rotation.x, 0, 12, dt);
+  rig.torsoGroup.rotation.y = THREE.MathUtils.damp(rig.torsoGroup.rotation.y, 0, 12, dt);
   rig.torsoGroup.rotation.z = THREE.MathUtils.damp(rig.torsoGroup.rotation.z, 0, 10, dt);
-  rig.torsoGroup.rotation.y = THREE.MathUtils.damp(rig.torsoGroup.rotation.y, 0, 10, dt);
-  rig.headMesh.rotation.y = THREE.MathUtils.damp(rig.headMesh.rotation.y, 0, 10, dt);
-  rig.headMesh.rotation.z = THREE.MathUtils.damp(rig.headMesh.rotation.z, 0, 10, dt);
+  rig.headMesh.position.z = THREE.MathUtils.damp(rig.headMesh.position.z, 0, 12, dt);
+  rig.headMesh.rotation.x = THREE.MathUtils.damp(rig.headMesh.rotation.x, 0, 12, dt);
+  rig.headMesh.rotation.y = THREE.MathUtils.damp(rig.headMesh.rotation.y, 0, 12, dt);
+  rig.headMesh.rotation.z = THREE.MathUtils.damp(rig.headMesh.rotation.z, 0, 12, dt);
+  rig.leftArmPivot.rotation.y = THREE.MathUtils.damp(rig.leftArmPivot.rotation.y, 0, 12, dt);
   rig.leftArmPivot.rotation.z = THREE.MathUtils.damp(rig.leftArmPivot.rotation.z, 0, 10, dt);
+  rig.rightArmPivot.rotation.y = THREE.MathUtils.damp(rig.rightArmPivot.rotation.y, 0, 12, dt);
   rig.rightArmPivot.rotation.z = THREE.MathUtils.damp(rig.rightArmPivot.rotation.z, 0, 10, dt);
-  rig.leftLegPivot.rotation.z = THREE.MathUtils.damp(rig.leftLegPivot.rotation.z, 0, 10, dt);
-  rig.rightLegPivot.rotation.z = THREE.MathUtils.damp(rig.rightLegPivot.rotation.z, 0, 10, dt);
+  rig.leftLegPivot.rotation.z = THREE.MathUtils.damp(rig.leftLegPivot.rotation.z, 0, 12, dt);
+  rig.rightLegPivot.rotation.z = THREE.MathUtils.damp(rig.rightLegPivot.rotation.z, 0, 12, dt);
 
   if (isSliding) {
     rig.torsoGroup.position.y = THREE.MathUtils.damp(rig.torsoGroup.position.y, 0.64, 16, dt);
