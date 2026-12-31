@@ -1,4 +1,4 @@
-import { FpsDanceId, GameSettings, VoiceProfile, WorldBiome } from '../types';
+import { GameSettings, VoiceProfile, WorldBiome } from '../types';
 
 const AUDIO_ASSETS = {
   themeMusic: '/assets/aistudio/____________e5eb24e5.mp3',
@@ -21,9 +21,6 @@ class ShaashboonAudioEngine {
   private lastStepAt = 0;
   private lastRoarAt = 0;
   private lastVoiceAt = 0;
-  private danceTimerId: number | null = null;
-  private activeDanceId: FpsDanceId = 'none';
-  private danceStepIdx = 0;
 
   private settings: GameSettings = {
     musicVolume: 0.55,
@@ -489,131 +486,15 @@ class ShaashboonAudioEngine {
       this.musicAudio.loop = true;
     }
     this.musicAudio.volume = this.computeMusicVolume();
-    if (this.musicAudio.paused && this.activeDanceId === 'none') {
+    if (this.musicAudio.paused) {
       this.musicAudio.play().catch(() => {});
     }
   }
 
   public stopMusic(): void {
-    this.stopDanceGroove();
     if (this.musicAudio && !this.musicAudio.paused) {
       this.musicAudio.pause();
     }
-  }
-
-  public startDanceGroove(
-    danceId: FpsDanceId,
-    opts?: { syncStartedAtMs?: number; comedyMode?: boolean }
-  ): void {
-    if (danceId === 'none') {
-      this.stopDanceGroove();
-      return;
-    }
-    this.ensureContext();
-    this.stopDanceGroove(false);
-    this.activeDanceId = danceId;
-
-    if (this.musicAudio && !this.musicAudio.paused) {
-      this.musicAudio.volume = Math.max(0.02, this.computeMusicVolume() * 0.16);
-    }
-    if (!this.settings.musicEnabled && this.settings.sfxVolume <= 0.02) return;
-
-    const danceMeta: Record<Exclude<FpsDanceId, 'none'>, { bpm: number; rhythmStyle: string }> = {
-      victory_spin: { bpm: 126, rhythmStyle: 'electro_pop' },
-      flame_groove: { bpm: 132, rhythmStyle: 'hiphop_bounce' },
-      moon_hop: { bpm: 118, rhythmStyle: 'arcade_chip' },
-      hero_salute: { bpm: 112, rhythmStyle: 'tactical_anthem' },
-    };
-    const def = danceMeta[danceId] ?? danceMeta.hero_salute;
-    const stepMs = Math.max(105, Math.round((60_000 / def.bpm) / 2)); // 8th notes
-    if (opts?.syncStartedAtMs) {
-      const elapsedSteps = Math.floor(Math.max(0, Date.now() - opts.syncStartedAtMs) / stepMs);
-      this.danceStepIdx = elapsedSteps;
-    } else {
-      this.danceStepIdx = 0;
-    }
-
-    const scales: Record<string, number[]> = {
-      electro_pop: [261.63, 329.63, 392.0, 493.88, 523.25],
-      hiphop_bounce: [130.81, 155.56, 174.61, 196.0, 233.08],
-      arcade_chip: [329.63, 392.0, 440.0, 523.25, 659.25],
-      tactical_anthem: [196.0, 246.94, 293.66, 392.0, 440.0],
-      latin_groove: [220.0, 277.18, 329.63, 415.3, 440.0],
-      gothic_synth: [146.83, 174.61, 207.65, 220.0, 293.66],
-      comedy_boing: [261.63, 293.66, 349.23, 392.0, 523.25],
-      russian_folk: [220.0, 261.63, 329.63, 392.0, 440.0],
-      oriental_dabke: [220.0, 233.08, 277.18, 293.66, 349.23, 440.0],
-      aquatic_wave: [293.66, 349.23, 440.0, 523.25, 587.33],
-    };
-    const scale = scales[def.rhythmStyle] ?? scales.electro_pop;
-
-    const tick = () => {
-      if (this.activeDanceId !== danceId) return;
-      const mv = this.settings.musicEnabled
-        ? Math.max(0.04, this.settings.musicVolume * 0.24)
-        : Math.max(0.03, this.settings.sfxVolume * 0.16);
-      const step = this.danceStepIdx++;
-      const beat8 = step % 8;
-
-      // Kick / bass on even beats
-      if (beat8 % 2 === 0) {
-        this.tone(beat8 === 0 ? 115 : 98, 0.12, 'sine', mv * 1.15, 44);
-      }
-      // Snare / clap on beats 2 & 6
-      if (beat8 === 2 || beat8 === 6) {
-        this.playFilteredNoiseSweep(0.075, 1900, 750, mv * 0.62, 0);
-      }
-      // Hi-hat / oriental darbuka tick
-      if (def.rhythmStyle === 'oriental_dabke' || beat8 % 2 === 1) {
-        this.tone(def.rhythmStyle === 'oriental_dabke' ? 540 : 1200, 0.035, 'triangle', mv * 0.25, 340);
-      }
-
-      // Rhythmic lead melody
-      const note = scale[(step + (step >> 3)) % scale.length];
-      if (beat8 !== 7 || def.bpm > 125) {
-        const oscType: OscillatorType =
-          def.rhythmStyle === 'arcade_chip' || def.rhythmStyle === 'comedy_boing'
-            ? 'square'
-            : def.rhythmStyle === 'gothic_synth'
-            ? 'sawtooth'
-            : 'triangle';
-        this.tone(note, 0.11, oscType, mv * 0.48, note * (beat8 === 4 ? 1.03 : 0.99));
-      }
-
-      // Comedy finale boing on every 16th step
-      if (opts?.comedyMode && step % 16 === 15) {
-        this.tone(240, 0.18, 'sine', mv * 0.85, 720);
-      }
-    };
-
-    tick();
-    this.danceTimerId = window.setInterval(tick, stepMs);
-  }
-
-  public stopDanceGroove(restoreMusic = true): void {
-    if (this.danceTimerId !== null) {
-      window.clearInterval(this.danceTimerId);
-      this.danceTimerId = null;
-    }
-    this.activeDanceId = 'none';
-    if (restoreMusic && this.musicAudio) {
-      this.musicAudio.volume = this.computeMusicVolume();
-      if (this.settings.musicEnabled && this.musicMode !== 'none' && this.musicAudio.paused) {
-        this.musicAudio.play().catch(() => {});
-      }
-    }
-  }
-
-  public playDancePartyJoin(): void {
-    this.tone(440, 0.08, 'triangle', this.sfxVol(0.9), 554.37, 0);
-    this.tone(659.25, 0.12, 'triangle', this.sfxVol(0.95), 880, 0.07);
-    this.vibrate([15, 25]);
-  }
-
-  public playDanceComedySting(): void {
-    this.tone(220, 0.14, 'sine', this.sfxVol(1.0), 680, 0);
-    this.tone(540, 0.11, 'triangle', this.sfxVol(0.8), 260, 0.11);
-    this.vibrate(25);
   }
 
   public playBiomeIntro(biome: WorldBiome): void {
@@ -750,6 +631,107 @@ class ShaashboonAudioEngine {
     const v = this.sfxVol(0.95);
     this.playFilteredNoiseSweep(0.52, 950, 220, v * 0.8, 0);
     this.tone(130.81, 0.42, 'triangle', v * 0.75, 82.41, 0.04);
+  }
+
+  private danceLoopTimer: number | null = null;
+  private danceLoopId: string = 'none';
+  private danceStepIdx = 0;
+
+  public startDanceLoop(danceId: string): void {
+    if (danceId === 'none') {
+      this.stopDanceLoop();
+      return;
+    }
+    if (this.danceLoopId === danceId && this.danceLoopTimer !== null) return;
+    this.stopDanceLoop();
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    this.danceLoopId = danceId;
+    this.danceStepIdx = 0;
+
+    // Duck background menu music slightly while previewing/dancing
+    if (this.musicAudio && !this.musicAudio.paused) {
+      this.musicAudio.volume = this.computeMusicVolume() * 0.25;
+    }
+
+    const bpmMap: Record<string, number> = {
+      scuba_dance: 128,
+      scuba_scoop: 132,
+      disco_fever: 126,
+      thunder_breakdance: 136,
+      shaashboon_shuffle: 130,
+      duck_waddle: 116,
+      floppy_panic: 140,
+      robot_freeze: 114,
+      victory_spin: 126,
+      flame_groove: 122,
+      moon_hop: 118,
+      hero_salute: 104,
+      tactical_clap: 120,
+      champion_dab: 124,
+    };
+    const bpm = bpmMap[danceId] ?? 122;
+    const stepMs = Math.round((60 / bpm / 2) * 1000); // 8th-note grid
+
+    const stepTick = () => {
+      if (this.danceLoopId !== danceId) return;
+      if (!this.settings.musicEnabled && this.settings.sfxVolume <= 0.02) return;
+      const vol = Math.min(0.28, Math.max(this.settings.musicVolume, this.settings.sfxVolume * 0.7) * 0.24);
+      if (vol <= 0.005) return;
+
+      const s = this.danceStepIdx % 16;
+      this.danceStepIdx += 1;
+
+      if (danceId === 'scuba_dance' || danceId === 'scuba_scoop') {
+        // Bubbly aquatic Scuba groove: bouncy kick + underwater marimba/pluck melody
+        if (s % 4 === 0) this.tone(112, 0.14, 'sine', vol * 1.3, 44, 0);
+        if (s % 4 === 2) this.tone(740, 0.045, 'triangle', vol * 0.5, 420, 0);
+        const notes = [392, 0, 523.25, 587.33, 659.25, 0, 587.33, 523.25, 440, 0, 523.25, 659.25, 783.99, 659.25, 587.33, 523.25];
+        const f = notes[s];
+        if (f > 0) {
+          this.tone(f, 0.16, 'sine', vol * 0.85, f * 1.03, 0);
+          this.tone(f * 2, 0.09, 'triangle', vol * 0.3, f * 2.04, 0.01);
+        }
+      } else if (danceId === 'duck_waddle') {
+        // Comedy duck quack bass + silly bounce
+        if (s % 4 === 0) this.tone(130, 0.12, 'triangle', vol * 1.1, 60, 0);
+        if (s === 2 || s === 6 || s === 10 || s === 14) {
+          this.tone(360, 0.11, 'sawtooth', vol * 0.65, 250, 0);
+          this.tone(420, 0.08, 'sawtooth', vol * 0.55, 290, 0.05);
+        }
+      } else if (danceId === 'robot_freeze') {
+        if (s % 2 === 0) this.tone(180 + (s % 4) * 90, 0.07, 'square', vol * 0.5, 160, 0);
+        if (s % 4 === 0) this.tone(95, 0.12, 'sine', vol * 1.1, 45, 0);
+      } else if (danceId === 'thunder_breakdance' || danceId === 'disco_fever') {
+        if (s % 4 === 0) this.tone(105, 0.15, 'sine', vol * 1.35, 38, 0);
+        if (s % 4 === 2) this.playFilteredNoiseSweep(0.06, 2200, 900, vol * 0.55, 0);
+        const bass = [130.81, 130.81, 155.56, 174.61, 196, 174.61, 155.56, 146.83];
+        const b = bass[Math.floor(s / 2) % bass.length];
+        this.tone(b, 0.13, 'sawtooth', vol * 0.48, b * 0.98, 0);
+        if (s % 2 === 1) this.tone(b * 4, 0.09, 'triangle', vol * 0.42, b * 4.02, 0);
+      } else {
+        if (s % 4 === 0) this.tone(110, 0.13, 'sine', vol * 1.2, 46, 0);
+        const mel = [261.63, 329.63, 392, 523.25, 392, 329.63, 293.66, 392];
+        if (s % 2 === 0) {
+          const f = mel[(s / 2) % mel.length];
+          this.tone(f, 0.14, 'triangle', vol * 0.72, f * 1.01, 0);
+        }
+      }
+    };
+
+    stepTick();
+    this.danceLoopTimer = window.setInterval(stepTick, stepMs);
+  }
+
+  public stopDanceLoop(): void {
+    this.danceLoopId = 'none';
+    if (this.danceLoopTimer !== null) {
+      window.clearInterval(this.danceLoopTimer);
+      this.danceLoopTimer = null;
+    }
+    if (this.musicAudio && !this.musicAudio.paused) {
+      this.musicAudio.volume = this.computeMusicVolume();
+    }
   }
 
   public playIntroCurtainReveal(): void {

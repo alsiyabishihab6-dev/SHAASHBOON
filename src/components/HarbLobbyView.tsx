@@ -28,10 +28,8 @@ import {
   Send,
   Settings as SettingsIcon,
   Shield,
-  Shuffle,
   SlidersHorizontal,
   Sparkles,
-  Square,
   Swords,
   Target,
   Trash2,
@@ -86,6 +84,15 @@ import {
   WEAPON_SKIN_PRESETS,
 } from '../game/fps3d/weapons3d';
 import {
+  DANCE_CATALOG,
+  DanceCategory,
+  getDanceDef,
+  getDanceEffectivePrice,
+  getDanceRarityLabelAr,
+  getEquippedDanceWheel,
+  getOwnedDances,
+} from '../game/fps3d/danceCatalog';
+import {
   DEFAULT_FPS_COSMETICS,
   DEFAULT_FPS_STATS,
   FPS_ACHIEVEMENTS,
@@ -118,13 +125,6 @@ import { MapBuilderModal } from './MapBuilderModal';
 import { PsControllerMapperModal } from './PsControllerMapperModal';
 import { UnifiedAuthCard } from './UnifiedAuthCard';
 import { WeaponThumbnail } from './WeaponThumbnail';
-
-const CLASSIC_DANCES: Array<{ id: Exclude<FpsDanceId, 'none'>; labelAr: string }> = [
-  { id: 'victory_spin', labelAr: 'رقصة النصر' },
-  { id: 'flame_groove', labelAr: 'إيقاع اللهب' },
-  { id: 'moon_hop', labelAr: 'قفزة القمر' },
-  { id: 'hero_salute', labelAr: 'تحية البطل' },
-];
 
 interface OnlinePresenceUser {
   uid: string;
@@ -162,7 +162,6 @@ interface HarbLobbyViewProps {
   onDeleteCustomMap: (mapId: string) => Promise<void> | void;
   onUpdateFpsProfile: (updater: (prev: FpsPlayerProfile) => FpsPlayerProfile) => void;
   onSpendCoins?: (amount: number) => void;
-  onRewardCoins?: (amount: number) => void;
   onUpdateSettings: (next: GameSettings) => void;
   onStartMatch: (opts: {
     mode: FpsGameMode;
@@ -181,6 +180,14 @@ interface HarbLobbyViewProps {
 }
 
 type LobbyTab = 'armory' | 'heroes' | 'dances' | 'backdrops';
+
+const DANCE_CATEGORY_FILTERS: Array<{ id: 'all' | DanceCategory; labelAr: string }> = [
+  { id: 'all', labelAr: 'الكل' },
+  { id: 'viral', labelAr: 'ترند' },
+  { id: 'celebration', labelAr: 'احتفال' },
+  { id: 'comedy', labelAr: 'كوميدي' },
+  { id: 'tactical', labelAr: 'تكتيكي' },
+];
 
 const MODE_CARDS: Array<{
   id: FpsGameMode;
@@ -302,7 +309,6 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
   onDeleteCustomMap,
   onUpdateFpsProfile,
   onSpendCoins,
-  onRewardCoins,
   onUpdateSettings,
   onStartMatch,
   onExitTo2D,
@@ -376,6 +382,10 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
   const [pendingCustomInvite, setPendingCustomInvite] = useState<(FpsCustomRoomInvite & { id?: string }) | null>(null);
   const [customRoomFeedback, setCustomRoomFeedback] = useState<string | null>(null);
   const [upgradeFlash, setUpgradeFlash] = useState<string | null>(null);
+  const [previewDance, setPreviewDance] = useState<FpsDanceId | null>(null);
+  const [danceCategory, setDanceCategory] = useState<'all' | DanceCategory>('all');
+  const [danceMusicPreview, setDanceMusicPreview] = useState(true);
+  const [danceFeedback, setDanceFeedback] = useState<string | null>(null);
 
   const patchSettings = (patch: Partial<GameSettings>) => {
     const next = { ...settings, ...patch };
@@ -489,14 +499,23 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
   }, [fpsProfile.selectedWeaponId, fpsProfile.weaponSkinHex]);
 
   useEffect(() => {
-    stageRef.current?.setDance(fpsProfile.selectedDance);
-  }, [fpsProfile.selectedDance]);
+    const activePreview = previewDance ?? fpsProfile.selectedDance;
+    stageRef.current?.setDance(activePreview);
+    if (activeTab === 'dances' && danceMusicPreview && activePreview !== 'none') {
+      soundEngine.startDanceLoop(activePreview);
+    } else {
+      soundEngine.stopDanceLoop();
+    }
+    return () => {
+      soundEngine.stopDanceLoop();
+    };
+  }, [previewDance, fpsProfile.selectedDance, activeTab, danceMusicPreview]);
 
   useEffect(() => {
-    return () => {
-      soundEngine.stopDanceGroove(false);
-    };
-  }, []);
+    if (activeTab !== 'dances' && previewDance !== null) {
+      setPreviewDance(null);
+    }
+  }, [activeTab, previewDance]);
 
   useEffect(() => {
     stageRef.current?.applyBackdrop(fpsProfile.lobbyBgId);
@@ -633,7 +652,7 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
         const customDraft = pendingCustomDraftRef.current;
         pendingCustomDraftRef.current = null;
         const maxPlayersForRoom = customDraft
-          ? Math.max(2, Math.min(20, customDraft.maxPerTeam * 2))
+          ? Math.max(2, Math.min(16, customDraft.maxPerTeam * 2))
           : 4;
 
         let initialTeam: 'blue' | 'red' = 'blue';
@@ -1744,7 +1763,7 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
                 }`}
               >
                 <t.Icon className="w-3.5 h-3.5" />
-                <span>{t.label}</span>
+                <span>{t.id === 'dances' ? 'متجر الرقص' : t.label}</span>
               </button>
             ))}
           </div>
@@ -2089,50 +2108,298 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
             </div>
           )}
 
-          {activeTab === 'dances' && (
-            <div className="space-y-2">
-              <div className="text-[10px] font-black text-amber-300">
-                الرقصات الكلاسيكية (4)
-              </div>
-              <div className="space-y-1.5">
-                {CLASSIC_DANCES.map((d) => {
-                  const active = fpsProfile.selectedDance === d.id;
-                  return (
+          {activeTab === 'dances' && (() => {
+            const ownedDances = getOwnedDances(fpsProfile);
+            const wheelDances = getEquippedDanceWheel(fpsProfile);
+            const filteredDances = DANCE_CATALOG.filter(
+              (d) => danceCategory === 'all' || d.category === danceCategory
+            );
+            const shownDanceId = previewDance ?? fpsProfile.selectedDance;
+            const shownDef = getDanceDef(shownDanceId);
+
+            const handleBuyOrSelectDance = (danceId: Exclude<FpsDanceId, 'none'>) => {
+              const def = getDanceDef(danceId);
+              if (!def) return;
+              const isOwned = ownedDances.includes(danceId);
+              if (isOwned) {
+                soundEngine.playUiClick();
+                setPreviewDance(null);
+                onUpdateFpsProfile((p) => {
+                  const wheel = getEquippedDanceWheel(p);
+                  const nextWheel = wheel.includes(danceId)
+                    ? wheel
+                    : wheel.length < 6
+                    ? [...wheel, danceId]
+                    : wheel;
+                  return {
+                    ...p,
+                    selectedDance: danceId,
+                    equippedDances: nextWheel,
+                  };
+                });
+                setDanceFeedback(`تم تعيين «${def.nameAr}» كرقصتك الأساسية!`);
+                return;
+              }
+              const requiredWins = def.challengeKey === 'wins_5' ? 5 : 0;
+              if (def.rarity === 'challenge' && fpsProfile.wins < requiredWins) {
+                soundEngine.playUiClick();
+                setDanceFeedback(`تحتاج ${requiredWins} انتصارات لفتح «${def.nameAr}» (لديك ${fpsProfile.wins}).`);
+                return;
+              }
+              const finalPrice = getDanceEffectivePrice(def);
+              if (coins < finalPrice) {
+                soundEngine.playUiClick();
+                setDanceFeedback(`رصيدك غير كافٍ! تحتاج ${finalPrice} عملة (معك ${coins}).`);
+                return;
+              }
+              if (!onSpendCoins) return;
+              onSpendCoins(finalPrice);
+              soundEngine.playPurchase();
+              setPreviewDance(null);
+              onUpdateFpsProfile((p) => {
+                const nextOwned = Array.from(new Set([...getOwnedDances(p), danceId]));
+                const curWheel = getEquippedDanceWheel(p);
+                const nextWheel = curWheel.includes(danceId)
+                  ? curWheel
+                  : curWheel.length < 6
+                  ? [...curWheel, danceId]
+                  : curWheel;
+                return {
+                  ...p,
+                  ownedDances: nextOwned,
+                  equippedDances: nextWheel,
+                  selectedDance: danceId,
+                };
+              });
+              setDanceFeedback(`مبروك! اشتريت «${def.nameAr}» بـ ${finalPrice} عملة!`);
+            };
+
+            const handleToggleWheelSlot = (danceId: Exclude<FpsDanceId, 'none'>) => {
+              soundEngine.playUiClick();
+              onUpdateFpsProfile((p) => {
+                const cur = getEquippedDanceWheel(p);
+                if (cur.includes(danceId)) {
+                  if (cur.length <= 1) {
+                    setDanceFeedback('يجب إبقاء رقصة واحدة على الأقل في العجلة.');
+                    return p;
+                  }
+                  return { ...p, equippedDances: cur.filter((x) => x !== danceId) };
+                }
+                if (cur.length >= 6) {
+                  setDanceFeedback('عجلة الرقصات تتسع لـ 6 رقصات فقط — أزل واحدة أولاً.');
+                  return p;
+                }
+                return { ...p, equippedDances: [...cur, danceId] };
+              });
+            };
+
+            return (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-1">
+                  <div>
+                    <div className="text-[10px] font-black text-amber-300">متجر رقصات شعشبون 3D</div>
+                    <div className="text-[9px] text-zinc-400">
+                      المملوكة: {ownedDances.length}/{DANCE_CATALOG.length} · العجلة: {wheelDances.length}/6
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      setDanceMusicPreview((v) => !v);
+                    }}
+                    className={`px-2 py-1 rounded-lg border text-[9px] font-black cursor-pointer ${
+                      danceMusicPreview
+                        ? 'bg-fuchsia-500/25 border-fuchsia-400/60 text-fuchsia-200'
+                        : 'bg-black/40 border-white/10 text-zinc-400'
+                    }`}
+                  >
+                    {danceMusicPreview ? 'موسيقى: تشغيل' : 'موسيقى: صامت'}
+                  </button>
+                </div>
+
+                {/* Live Stage Preview Strip */}
+                <div className="bg-black/45 border border-fuchsia-400/30 rounded-xl p-2 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[9px] font-bold text-fuchsia-300">
+                      {previewDance ? 'معاينة حية قبل الشراء:' : 'الرقصة المختارة:'}
+                    </div>
+                    <div className="text-[11px] font-black text-white truncate">{shownDef?.nameAr ?? 'وقفة القتال'}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      setPreviewDance(null);
+                      onUpdateFpsProfile((p) => ({ ...p, selectedDance: 'none' }));
+                    }}
+                    className={`px-2 py-1 rounded-lg border text-[9px] font-black shrink-0 cursor-pointer ${
+                      shownDanceId === 'none'
+                        ? 'bg-amber-400/25 border-amber-400 text-amber-200'
+                        : 'bg-white/5 border-white/15 text-zinc-300 hover:text-white'
+                    }`}
+                  >
+                    وقفة القتال
+                  </button>
+                </div>
+
+                {danceFeedback && (
+                  <div className="bg-amber-500/15 border border-amber-400/40 rounded-lg px-2 py-1 text-[9px] font-bold text-amber-200">
+                    {danceFeedback}
+                  </div>
+                )}
+
+                {/* Category Filter Tabs */}
+                <div className="flex items-center gap-1 overflow-x-auto pb-0.5 no-scrollbar">
+                  {DANCE_CATEGORY_FILTERS.map((cat) => (
                     <button
-                      key={d.id}
+                      key={cat.id}
                       type="button"
                       onClick={() => {
-                        soundEngine.startDanceGroove(d.id);
-                        onUpdateFpsProfile((prev) => ({ ...prev, selectedDance: d.id }));
+                        soundEngine.playUiClick();
+                        setDanceCategory(cat.id);
                       }}
-                      className={`w-full px-3 py-2 rounded-xl border text-right flex items-center justify-between text-[11px] font-black cursor-pointer ${
-                        active
-                          ? 'bg-fuchsia-500/25 border-amber-400 text-amber-200'
-                          : 'bg-black/35 border-white/10 text-zinc-200 hover:border-white/30'
+                      className={`px-2 py-0.5 rounded-lg text-[9px] font-black border whitespace-nowrap shrink-0 cursor-pointer ${
+                        danceCategory === cat.id
+                          ? 'bg-fuchsia-500 text-white border-fuchsia-300'
+                          : 'bg-white/5 text-zinc-300 border-white/10 hover:bg-white/10'
                       }`}
                     >
-                      <span className="flex items-center gap-1.5">
-                        <Music className="w-3.5 h-3.5 text-fuchsia-300" />
-                        <span>{d.labelAr}</span>
-                      </span>
-                      {active && <Flame className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                      {cat.labelAr}
                     </button>
-                  );
-                })}
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundEngine.stopDanceGroove(true);
-                    onUpdateFpsProfile((p) => ({ ...p, selectedDance: 'none' }));
-                  }}
-                  className="w-full py-2 px-3 rounded-xl bg-zinc-800 hover:bg-rose-600 text-zinc-200 hover:text-white text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Square className="w-3.5 h-3.5" />
-                  <span>إيقاف الرقص</span>
-                </button>
+                  ))}
+                </div>
+
+                {/* Dance Catalog Cards */}
+                <div className="space-y-1.5">
+                  {filteredDances.map((d) => {
+                    const isOwned = ownedDances.includes(d.id);
+                    const isSelected = fpsProfile.selectedDance === d.id;
+                    const isPreviewing = previewDance === d.id;
+                    const inWheel = wheelDances.includes(d.id);
+                    const finalPrice = getDanceEffectivePrice(d);
+                    const requiredWins = d.challengeKey === 'wins_5' ? 5 : 0;
+                    const challengeLocked =
+                      !isOwned && d.rarity === 'challenge' && fpsProfile.wins < requiredWins;
+                    const tierBadge =
+                      d.rarity === 'legendary'
+                        ? 'bg-amber-500/25 text-amber-200 border-amber-400/50'
+                        : d.rarity === 'rare'
+                        ? 'bg-fuchsia-500/25 text-fuchsia-200 border-fuchsia-400/50'
+                        : d.rarity === 'challenge'
+                        ? 'bg-rose-500/25 text-rose-200 border-rose-400/50'
+                        : 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40';
+
+                    return (
+                      <div
+                        key={d.id}
+                        className={`rounded-xl border p-2 transition-colors ${
+                          isSelected
+                            ? 'bg-rose-500/20 border-rose-400'
+                            : isPreviewing
+                            ? 'bg-fuchsia-500/20 border-fuchsia-400'
+                            : 'bg-black/40 border-white/10 hover:border-white/25'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-1.5">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1 flex-wrap">
+                              <span className="text-[11px] font-black text-white">{d.nameAr}</span>
+                              {d.id === 'scuba_dance' && (
+                                <span className="px-1.5 py-0.2 rounded bg-cyan-500/30 border border-cyan-400/60 text-[8px] font-black text-cyan-200">
+                                  جديد
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[9px] text-zinc-400 leading-tight mt-0.5">{d.subtitleAr}</div>
+                          </div>
+                          <span className={`px-1.5 py-0.5 rounded border text-[8px] font-black shrink-0 ${tierBadge}`}>
+                            {getDanceRarityLabelAr(d.rarity)}
+                          </span>
+                        </div>
+
+                        <div className="mt-2 flex items-center justify-between gap-1 flex-wrap">
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                soundEngine.playUiClick();
+                                setPreviewDance(isPreviewing ? null : d.id);
+                              }}
+                              className={`px-2 py-1 rounded-lg border text-[9px] font-black cursor-pointer flex items-center gap-1 ${
+                                isPreviewing
+                                  ? 'bg-fuchsia-500 text-white border-fuchsia-300'
+                                  : 'bg-white/5 text-zinc-200 border-white/15 hover:bg-white/15'
+                              }`}
+                            >
+                              <Eye className="w-2.5 h-2.5" />
+                              <span>{isPreviewing ? 'إيقاف' : 'معاينة'}</span>
+                            </button>
+
+                            {isOwned && (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleWheelSlot(d.id)}
+                                className={`px-2 py-1 rounded-lg border text-[9px] font-black cursor-pointer ${
+                                  inWheel
+                                    ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-200'
+                                    : 'bg-white/5 border-white/15 text-zinc-300 hover:text-white'
+                                }`}
+                              >
+                                {inWheel ? 'في العجلة ✓' : '+ للعجلة'}
+                              </button>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleBuyOrSelectDance(d.id)}
+                            className={`px-2.5 py-1 rounded-lg text-[9px] font-black cursor-pointer flex items-center gap-1 ${
+                              isSelected
+                                ? 'bg-rose-500 text-white'
+                                : isOwned
+                                ? 'bg-sky-500/25 border border-sky-400/60 text-sky-200 hover:bg-sky-500/40'
+                                : challengeLocked
+                                ? 'bg-zinc-800 border border-white/10 text-zinc-400'
+                                : coins >= finalPrice
+                                ? 'bg-gradient-to-l from-amber-400 to-orange-500 text-zinc-950'
+                                : 'bg-white/10 border border-white/15 text-zinc-400'
+                            }`}
+                          >
+                            {isSelected ? (
+                              <>
+                                <Flame className="w-2.5 h-2.5" />
+                                <span>الأساسية ✓</span>
+                              </>
+                            ) : isOwned ? (
+                              <span>اختيار</span>
+                            ) : challengeLocked ? (
+                              <>
+                                <Lock className="w-2.5 h-2.5" />
+                                <span>{requiredWins} فوز</span>
+                              </>
+                            ) : (
+                              <>
+                                <Coins className="w-2.5 h-2.5" />
+                                {d.discountPercent ? (
+                                  <span>
+                                    <s className="opacity-60 ml-1">{d.price}</s>
+                                    {finalPrice}
+                                  </span>
+                                ) : (
+                                  <span>{finalPrice} شراء</span>
+                                )}
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {activeTab === 'backdrops' && (
             <div className="space-y-1.5">
@@ -3318,7 +3585,6 @@ export const HarbLobbyView: React.FC<HarbLobbyViewProps> = ({
           onClose={() => setShowControllerMapper(false)}
         />
       )}
-
     </div>
   );
 };

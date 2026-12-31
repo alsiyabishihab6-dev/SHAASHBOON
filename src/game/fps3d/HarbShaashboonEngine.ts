@@ -40,7 +40,6 @@ import {
 import {
   animateRobloxRig3D,
   buildRobloxCharacterRig3D,
-  isSpinningDance,
   RobloxRig3D,
 } from './robloxRig3d';
 import {
@@ -298,22 +297,6 @@ export interface FpsHudSnapshot {
   matchRemainingSec?: number;
   survivalWave?: number;
   killstreak?: number;
-  // Upgraded BR loot crates, backpack & safe zone preview
-  backpack?: {
-    medkits: number;
-    armorPlates: number;
-    grenades: number;
-    ammoPacks: number;
-  };
-  nearbyCrate?: {
-    id: string;
-    rarity: 'common' | 'rare' | 'epic' | 'legendary' | 'supply_drop';
-    rarityAr: string;
-    opened: boolean;
-    contents: string[];
-    weaponId?: FpsWeaponId;
-  } | null;
-  stormTimerSec?: number;
 }
 
 interface DriveableVehicle3D {
@@ -515,47 +498,8 @@ export class HarbShaashboonEngine {
   private customMapData: CustomMapDef | null = null;
   private targetBoards: TargetBoard3D[] = [];
   private supplyCrates: SupplyCrate3D[] = [];
-  private lootCrates: Array<{
-    id: string;
-    rarity: 'common' | 'rare' | 'epic' | 'legendary' | 'supply_drop';
-    x: number;
-    y: number;
-    z: number;
-    mesh: THREE.Group;
-    opened: boolean;
-    weaponId: FpsWeaponId;
-    medkits: number;
-    armorPlates: number;
-    grenades: number;
-    ammoPacks: number;
-  }> = [];
   private weaponPickups: WeaponPickup3D[] = [];
   private nearbyPickup: WeaponPickup3D | null = null;
-  private backpackMedkits = 2;
-  private backpackArmorPlates = 2;
-  private backpackGrenades = 2;
-  private backpackAmmoPacks = 1;
-  private planeNavLights: THREE.Mesh[] = [];
-  private cullObjects: THREE.Object3D[] = [];
-  private cullTimer = 0;
-  private tabHidden = false;
-  private lastRenderMs = 0;
-  private autoScale = 1.0;
-  private fpsAccum = 0;
-  private fpsFrames = 0;
-  private lastAdaptMs = 0;
-  private walkableFloors: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; y: number }> = [];
-  private walkableStairs: Array<{
-    minX: number;
-    maxX: number;
-    minZ: number;
-    maxZ: number;
-    yStart: number;
-    yEnd: number;
-    axis: 'x' | 'z';
-  }> = [];
-  private smoothCamPos = new THREE.Vector3();
-  private smoothCamReady = false;
   private enemies: EnemyBot3D[] = [];
   private remotePeers = new Map<string, RemotePeerRuntime>();
   private tracers: BulletTracer[] = [];
@@ -736,7 +680,7 @@ export class HarbShaashboonEngine {
     this.skinHex = opts.skinHex;
     this.scopeType = opts.scopeType;
     this.perspective = opts.perspective;
-    this.preferredDance = opts.danceId === 'none' ? 'hero_salute' : opts.danceId;
+    this.preferredDance = opts.danceId === 'none' ? 'victory_spin' : opts.danceId;
     this.playerPickedWmWeapon = opts.wmPlayerWeapon ?? opts.weaponId;
     if (this.playerPickedWmWeapon === 'knife') this.playerPickedWmWeapon = 'm416';
     const oppDefault: FpsWeaponId =
@@ -1716,151 +1660,6 @@ export class HarbShaashboonEngine {
       0x0284c7
     );
 
-    // 4 Enterable Two-Story Tactical Buildings with Open Doorways, Windows, Walkable Stairs & Interior Lights
-    const addTwoStoryBuilding = (cx: number, cz: number, cool: boolean) => {
-      const w = 13.0;
-      const d = 11.0;
-      const floorH = 3.8;
-      const t = 0.45;
-      const wMat = cool ? wallCoolMat : wallWarmMat;
-      const rMat = cool ? roofSlateMat : roofTerracottaMat;
-
-      // Ground floor tile
-      const gf = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(w - 0.3, d - 0.3)), floorIndoorMat);
-      gf.rotation.x = -Math.PI / 2;
-      gf.position.set(cx, 0.04, cz);
-      gf.receiveShadow = true;
-      this.scene.add(gf);
-
-      // Front wall (South) with wide open doorway
-      const doorW = 3.2;
-      const fSeg = (w - doorW) / 2;
-      this.addSolidBox(cx - (doorW + fSeg) / 2, floorH, cz + d / 2, fSeg, floorH * 2, t, wMat, true);
-      this.addSolidBox(cx + (doorW + fSeg) / 2, floorH, cz + d / 2, fSeg, floorH * 2, t, wMat, true);
-      this.addSolidBox(cx, floorH * 1.5, cz + d / 2, doorW, floorH, t, wMat, false);
-
-      // Back / Left / Right outer walls
-      this.addSolidBox(cx, floorH, cz - d / 2, w, floorH * 2, t, wMat, true);
-      this.addSolidBox(cx - w / 2, floorH, cz, t, floorH * 2, d, wMat, true);
-      this.addSolidBox(cx + w / 2, floorH, cz, t, floorH * 2, d, wMat, true);
-
-      // Windows on upper floor (exterior visual detail)
-      this.addSolidBox(cx - 3.6, floorH + 1.8, cz + d / 2 + 0.25, 2.2, 1.3, 0.08, windowGlassMat, false);
-      this.addSolidBox(cx + 3.6, floorH + 1.8, cz + d / 2 + 0.25, 2.2, 1.3, 0.08, windowGlassMat, false);
-
-      // Second floor slab (leaving stairwell opening on east side)
-      const slabW = w - 3.8;
-      this.addSolidBox(cx - 1.9, floorH, cz, slabW, 0.35, d - 0.5, floorIndoorMat, false);
-      this.walkableFloors.push({
-        minX: cx - w / 2 + 0.2,
-        maxX: cx + w / 2 - 3.6,
-        minZ: cz - d / 2 + 0.2,
-        maxZ: cz + d / 2 - 0.2,
-        y: floorH + 0.18,
-      });
-
-      // Walkable interior staircase ascending along Z on the east wing
-      const sx = cx + w / 2 - 1.9;
-      const stepCount = 9;
-      for (let i = 0; i < stepCount; i++) {
-        const frac = (i + 1) / stepCount;
-        const stepY = frac * (floorH + 0.18);
-        const stepZ = cz + 3.6 - i * 0.8;
-        this.addSolidBox(sx, stepY - 0.15, stepZ, 2.8, 0.3, 0.85, roofSlateMat, false);
-      }
-      this.walkableStairs.push({
-        minX: sx - 1.5,
-        maxX: sx + 1.5,
-        minZ: cz - 3.6,
-        maxZ: cz + 4.1,
-        yStart: 0.0,
-        yEnd: floorH + 0.18,
-        axis: 'z',
-      });
-
-      // Roof + low parapet
-      this.addSolidBox(cx, floorH * 2 + 0.2, cz, w + 0.9, 0.42, d + 0.9, rMat, false);
-
-      // Warm interior ceiling light strip
-      const lampMat = this.trackMat(
-        new THREE.MeshBasicMaterial({ color: 0xfef08a })
-      );
-      const lamp = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(2.6, 0.12, 0.5)), lampMat);
-      lamp.position.set(cx - 1.2, floorH - 0.22, cz);
-      this.scene.add(lamp);
-      this.cullObjects.push(lamp);
-    };
-
-    addTwoStoryBuilding(-44, -44, false);
-    addTwoStoryBuilding(44, -44, true);
-    addTwoStoryBuilding(-44, 44, true);
-    addTwoStoryBuilding(44, 44, false);
-
-    // Interactive Rarity Loot Crates inside buildings, towns & supply zones
-    const rarityColors: Record<
-      'common' | 'rare' | 'epic' | 'legendary' | 'supply_drop',
-      { body: number; glow: number }
-    > = {
-      common: { body: 0x64748b, glow: 0xcbd5e1 },
-      rare: { body: 0x0284c7, glow: 0x38bdf8 },
-      epic: { body: 0x7c3aed, glow: 0xc084fc },
-      legendary: { body: 0xd97706, glow: 0xfacc15 },
-      supply_drop: { body: 0xb91c1c, glow: 0xfb7185 },
-    };
-    const crateConfigs: Array<[number, number, number, 'common' | 'rare' | 'epic' | 'legendary' | 'supply_drop', FpsWeaponId]> = [
-      // Inside 2-story buildings (ground & 2nd floor!)
-      [-45, 0.5, -45, 'rare', 'm416'],
-      [-46, 4.45, -44, 'legendary', 'awm'],
-      [45, 0.5, -45, 'epic', 'aug'],
-      [42, 4.45, -44, 'legendary', 'death_machine'],
-      [-45, 0.5, 45, 'common', 'mp5'],
-      [-46, 4.45, 44, 'epic', 'p90'],
-      [45, 0.5, 45, 'rare', 'akm'],
-      [42, 4.45, 44, 'epic', 'spas12'],
-      // Supply drops & outer biome caches
-      [0, 0.5, -24, 'supply_drop', 'rpg7'],
-      [0, 0.5, 24, 'supply_drop', 'l96a1'],
-      [-115, 0.5, -115, 'rare', 'famas'],
-      [115, 0.5, -115, 'epic', 'dragunov'],
-      [-145, 0.5, 145, 'rare', 'vector'],
-      [145, 0.5, 145, 'legendary', 'm240'],
-    ];
-    this.lootCrates = [];
-    const crateBoxGeo = this.trackGeo(new THREE.BoxGeometry(1.15, 0.78, 0.85));
-    const crateTrimGeo = this.trackGeo(new THREE.BoxGeometry(1.22, 0.12, 0.92));
-    for (let i = 0; i < crateConfigs.length; i++) {
-      const [lx, ly, lz, rarity, weaponId] = crateConfigs[i];
-      const pal = rarityColors[rarity];
-      const grp = new THREE.Group();
-      const body = new THREE.Mesh(
-        crateBoxGeo,
-        this.trackMat(new THREE.MeshStandardMaterial({ color: pal.body, roughness: 0.45, metalness: 0.35 }))
-      );
-      const trim = new THREE.Mesh(
-        crateTrimGeo,
-        this.trackMat(new THREE.MeshStandardMaterial({ color: pal.glow, emissive: pal.glow, emissiveIntensity: 0.65 }))
-      );
-      trim.position.y = 0.36;
-      grp.add(body, trim);
-      grp.position.set(lx, ly, lz);
-      this.scene.add(grp);
-      this.cullObjects.push(grp);
-      this.lootCrates.push({
-        id: `crate_${i}`,
-        rarity,
-        x: lx,
-        y: ly,
-        z: lz,
-        mesh: grp,
-        opened: false,
-        weaponId,
-        medkits: rarity === 'supply_drop' ? 3 : rarity === 'legendary' || rarity === 'epic' ? 2 : 1,
-        armorPlates: rarity === 'supply_drop' || rarity === 'legendary' ? 2 : 1,
-        grenades: rarity === 'common' ? 0 : 1,
-        ammoPacks: 2,
-      });
-    }
-
     this.spawnBrWeaponPickups();
     this.buildPlaneAndParachute();
   }
@@ -1970,142 +1769,115 @@ export class HarbShaashboonEngine {
   }
 
   private buildPlaneAndParachute(): void {
-    // Redesigned Futuristic Multi-Part Battle Royale Drop Aircraft
+    // 11-part Transport Cargo Airplane
     const plane = new THREE.Group();
     const hullMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.25, metalness: 0.78 })
+      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35, metalness: 0.45 })
     );
-    const accentMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x0ea5e9, emissive: 0x0284c7, emissiveIntensity: 0.45, roughness: 0.3, metalness: 0.5 })
+    const stripeMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.4, metalness: 0.35 })
+    );
+    const darkMetalMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.5, metalness: 0.65 })
     );
     const glassMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.25, roughness: 0.08, metalness: 0.9 })
-    );
-    const glowMat = this.trackMat(
-      new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
+      new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.12, metalness: 0.75 })
     );
 
-    // Sleek stealth fuselage + dorsal spine + nose cone
-    const fuselage = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(1.75, 2.1, 16, 12)), hullMat);
+    // Fuselage + tapered nose + rear tail cone
+    const fuselage = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(1.85, 1.85, 14, 14)), hullMat);
     fuselage.rotation.x = Math.PI / 2;
     plane.add(fuselage);
 
-    const spine = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.2, 0.85, 11.5)), accentMat);
-    spine.position.set(0, 1.55, -1.2);
-    plane.add(spine);
-
-    const nose = new THREE.Mesh(this.trackGeo(new THREE.ConeGeometry(1.75, 5.2, 12)), hullMat);
+    const nose = new THREE.Mesh(this.trackGeo(new THREE.ConeGeometry(1.85, 4.2, 14)), hullMat);
     nose.rotation.x = Math.PI / 2;
-    nose.position.z = 10.6;
+    nose.position.z = 9.1;
     plane.add(nose);
 
-    const cockpit = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(2.2, 0.95, 3.0)), glassMat);
-    cockpit.position.set(0, 1.25, 7.6);
-    cockpit.rotation.x = 0.16;
+    const cockpit = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(2.1, 0.85, 2.0)), glassMat);
+    cockpit.position.set(0, 1.1, 7.2);
     plane.add(cockpit);
 
-    // Swept Delta Main Wings
-    for (const sx of [-1, 1]) {
-      const wing = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(11.5, 0.32, 4.2)), hullMat);
-      wing.position.set(sx * 6.8, 0.65, -0.4);
-      wing.rotation.y = sx * -0.32;
-      plane.add(wing);
+    // Swept Main Wings
+    const wing = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(22, 0.32, 3.6)), stripeMat);
+    wing.position.set(0, 0.85, 0.5);
+    plane.add(wing);
 
-      const wingEdge = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(11.5, 0.14, 0.35)), accentMat);
-      wingEdge.position.set(sx * 6.8, 0.68, 1.55);
-      wingEdge.rotation.y = sx * -0.32;
-      plane.add(wingEdge);
+    // Tail Fins
+    const tailH = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(8.5, 0.26, 2.1)), stripeMat);
+    tailH.position.set(0, 0.9, -6.5);
+    const tailV = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.32, 4.4, 2.6)), stripeMat);
+    tailV.position.set(0, 2.8, -6.3);
+    plane.add(tailH, tailV);
 
-      // Angled twin tail stabilizers
-      const fin = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.32, 4.2, 2.8)), accentMat);
-      fin.position.set(sx * 2.4, 2.6, -6.8);
-      fin.rotation.z = sx * -0.32;
-      plane.add(fin);
-    }
-
-    // Twin Glowing Turbine Nacelles + Plasma Exhaust Cones
+    // Twin Engine Pods + Spinning Propellers
     this.planeProps = [];
-    this.planeNavLights = [];
     for (const sx of [-5.2, 5.2]) {
-      const pod = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.85, 0.72, 4.2, 12)), hullMat);
+      const pod = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.55, 0.5, 2.8, 10)), darkMetalMat);
       pod.rotation.x = Math.PI / 2;
-      pod.position.set(sx, 0.35, 0.8);
+      pod.position.set(sx, 0.55, 2.1);
       plane.add(pod);
 
-      const core = new THREE.Group();
-      core.position.set(sx, 0.35, -1.6);
-      const exhaust = new THREE.Mesh(this.trackGeo(new THREE.ConeGeometry(0.65, 2.8, 10)), glowMat);
-      exhaust.rotation.x = -Math.PI / 2;
-      exhaust.position.z = -1.2;
-      core.add(exhaust);
-      plane.add(core);
-      this.planeProps.push(core);
-    }
-
-    // Navigation & Strobe Lights (port red, starboard green, dorsal strobe white)
-    const navSpecs: Array<[number, number, number, number]> = [
-      [-11.8, 0.65, -2.0, 0xef4444],
-      [11.8, 0.65, -2.0, 0x22c55e],
-      [0, 2.15, -2.8, 0xffffff],
-    ];
-    const navGeo = this.trackGeo(new THREE.SphereGeometry(0.32, 8, 8));
-    for (const [nx, ny, nz, col] of navSpecs) {
-      const lm = new THREE.Mesh(navGeo, this.trackMat(new THREE.MeshBasicMaterial({ color: col })));
-      lm.position.set(nx, ny, nz);
-      plane.add(lm);
-      this.planeNavLights.push(lm);
+      const propGroup = new THREE.Group();
+      propGroup.position.set(sx, 0.55, 3.6);
+      const b1 = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(2.4, 0.18, 0.08)), darkMetalMat);
+      const b2 = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.18, 2.4, 0.08)), darkMetalMat);
+      propGroup.add(b1, b2);
+      plane.add(propGroup);
+      this.planeProps.push(propGroup);
     }
 
     plane.visible = false;
     this.scene.add(plane);
     this.planeGroup = plane;
 
-    // Upgraded Multi-Panel Tactical Parachute Canopy + Suspension Harness Lines
+    // High-clearance Parachute Canopy so skydiving & drop sightlines remain 100% open below
     const chute = new THREE.Group();
     const canopyMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xf97316,
-        roughness: 0.55,
-        metalness: 0.08,
+        roughness: 0.65,
+        metalness: 0.05,
         transparent: true,
-        opacity: 0.92,
+        opacity: 0.88,
         side: THREE.DoubleSide,
       })
     );
     const canopyStripeMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xfacc15,
-        roughness: 0.55,
+        roughness: 0.65,
         transparent: true,
-        opacity: 0.94,
+        opacity: 0.88,
         side: THREE.DoubleSide,
       })
     );
-    const cordMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xe2e8f0 }));
+    const cordMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xf8fafc }));
 
-    // Ribbed multi-panel wing canopy
-    for (let i = -2; i <= 2; i++) {
-      const panel = new THREE.Mesh(
-        this.trackGeo(new THREE.BoxGeometry(1.18, 0.24, 2.45)),
-        Math.abs(i) === 1 ? canopyStripeMat : canopyMat
-      );
-      panel.position.set(i * 1.12, 4.45 - Math.abs(i) * 0.22, 0);
-      panel.rotation.z = -i * 0.16;
-      chute.add(panel);
-    }
+    const dome = new THREE.Mesh(
+      this.trackGeo(new THREE.SphereGeometry(2.5, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.42)),
+      canopyMat
+    );
+    dome.position.y = 4.35;
+    chute.add(dome);
 
-    const cordGeo = this.trackGeo(new THREE.CylinderGeometry(0.02, 0.02, 3.65, 5));
+    const stripeBand = new THREE.Mesh(
+      this.trackGeo(new THREE.CylinderGeometry(2.26, 2.48, 0.42, 16, 1, true)),
+      canopyStripeMat
+    );
+    stripeBand.position.y = 4.55;
+    chute.add(stripeBand);
+
+    const cordGeo = this.trackGeo(new THREE.CylinderGeometry(0.02, 0.02, 3.25, 5));
     const cordOffsets: Array<[number, number, number, number]> = [
-      [-2.1, -0.75, 0.42, -0.18],
-      [2.1, -0.75, -0.42, -0.18],
-      [-2.1, 0.75, 0.42, 0.18],
-      [2.1, 0.75, -0.42, 0.18],
-      [-0.9, -0.75, 0.2, -0.18],
-      [0.9, 0.75, -0.2, 0.18],
+      [-1.15, -0.7, 0.34, -0.2],
+      [1.15, -0.7, -0.34, -0.2],
+      [-1.15, 0.7, 0.34, 0.2],
+      [1.15, 0.7, -0.34, 0.2],
     ];
     for (const [cx, cz, rz, rx] of cordOffsets) {
       const cord = new THREE.Mesh(cordGeo, cordMat);
-      cord.position.set(cx * 0.55, 2.95, cz * 0.55);
+      cord.position.set(cx * 0.68, 3.15, cz * 0.68);
       cord.rotation.z = rz;
       cord.rotation.x = rx;
       chute.add(cord);
@@ -3519,15 +3291,6 @@ export class HarbShaashboonEngine {
     this.secAbilityCooldown = 0;
     this.adsHeld = false;
     this.adsFactor = 0;
-    this.smoothCamReady = false;
-    this.backpackMedkits = 2;
-    this.backpackArmorPlates = 2;
-    this.backpackGrenades = 2;
-    this.backpackAmmoPacks = 1;
-    for (const c of this.lootCrates) {
-      c.opened = false;
-      c.mesh.visible = true;
-    }
     this.domAccumTimer = 0;
     this.sdRoundTimer = 45;
     this.sdStatusAr =
@@ -3962,37 +3725,26 @@ export class HarbShaashboonEngine {
     this.setPerspective(this.perspective === 'fps' ? 'tps' : 'fps');
   }
 
-  public stopDance(silent = false): void {
-    if (this.activeDance === 'none') return;
-    this.activeDance = 'none';
-    soundEngine.stopDanceGroove(true);
-    if (this.playerRig) {
-      this.playerRig.root.visible = this.perspective === 'tps';
+  private setActiveDanceState(next: FpsDanceId, playLoop = true): void {
+    if (this.activeDance === next) return;
+    this.activeDance = next;
+    if (next === 'none') {
+      soundEngine.stopDanceLoop();
+    } else if (playLoop) {
+      soundEngine.startDanceLoop(next);
     }
-    if (!silent) {
-      this.pushHud(true);
+    if (this.playerRig) {
+      this.playerRig.root.visible = this.perspective === 'tps' || this.activeDance !== 'none';
     }
   }
 
   public triggerDance(danceId?: FpsDanceId): void {
     if (this.matchEnded) return;
-    if (danceId === 'none') {
-      this.stopDance(false);
-      return;
-    }
     const chosen = danceId ?? this.preferredDance;
-    if (!danceId && this.activeDance === chosen) {
-      this.stopDance(false);
-      return;
-    }
-    this.activeDance = chosen;
-    this.preferredDance = chosen;
+    const next = this.activeDance === chosen ? 'none' : chosen;
     this.adsHeld = false;
-    this.isSliding = false;
-    if (this.playerRig) {
-      this.playerRig.root.visible = true;
-    }
-    soundEngine.startDanceGroove(chosen);
+    this.setActiveDanceState(next, true);
+    soundEngine.playUiClick();
     this.pushHud(true);
   }
 
@@ -4094,106 +3846,10 @@ export class HarbShaashboonEngine {
   }
 
   public addTouchLook(deltaX: number, deltaY: number): void {
-    // Reject micro-jitter & sudden multi-touch jump spikes (prevents scope shake / left-drift)
-    if (Math.abs(deltaX) > 120 || Math.abs(deltaY) > 120) return;
-    if (this.adsFactor > 0.3 && Math.abs(deltaX) < 0.25 && Math.abs(deltaY) < 0.25) return;
-    const sens = 0.004 * (this.settings.cameraSensitivity || 1);
-    const adsDamp = this.adsFactor > 0.3 ? 0.42 : 1;
+    const sens = 0.0042 * (this.settings.cameraSensitivity || 1);
+    const adsDamp = this.adsFactor > 0.3 ? 0.45 : 1;
     this.yaw -= deltaX * sens * adsDamp;
     this.pitch = THREE.MathUtils.clamp(this.pitch - deltaY * sens * adsDamp, -1.35, 1.35);
-  }
-
-  public getFloorHeightAt(x: number, z: number, curY: number): number {
-    let bestY = 0;
-    for (let i = 0; i < this.walkableStairs.length; i++) {
-      const st = this.walkableStairs[i];
-      if (x >= st.minX && x <= st.maxX && z >= st.minZ && z <= st.maxZ) {
-        const span = st.axis === 'z' ? st.maxZ - st.minZ : st.maxX - st.minX;
-        const pos = st.axis === 'z' ? st.maxZ - z : st.maxX - x;
-        const t = THREE.MathUtils.clamp(pos / Math.max(0.1, span), 0, 1);
-        const stairY = st.yStart + (st.yEnd - st.yStart) * t;
-        if (stairY <= curY + 1.1 && stairY > bestY) bestY = stairY;
-      }
-    }
-    for (let i = 0; i < this.walkableFloors.length; i++) {
-      const fl = this.walkableFloors[i];
-      if (x >= fl.minX && x <= fl.maxX && z >= fl.minZ && z <= fl.maxZ) {
-        if (fl.y <= curY + 0.85 && fl.y > bestY) bestY = fl.y;
-      }
-    }
-    return bestY;
-  }
-
-  private getNearbyLootCrate() {
-    let best = null;
-    let bestD = 3.2;
-    for (const c of this.lootCrates) {
-      if (c.opened) continue;
-      const d = Math.hypot(this.playerPos.x - c.x, this.playerPos.z - c.z);
-      if (d < bestD && Math.abs(this.playerPos.y - (c.y - 0.5)) < 2.2) {
-        bestD = d;
-        best = c;
-      }
-    }
-    return best;
-  }
-
-  public openNearbyLootCrate(): boolean {
-    const c = this.getNearbyLootCrate();
-    if (!c) return false;
-    c.opened = true;
-    c.mesh.visible = false;
-    this.backpackMedkits += c.medkits;
-    this.backpackArmorPlates += c.armorPlates;
-    this.backpackGrenades += c.grenades;
-    this.backpackAmmoPacks += c.ammoPacks;
-    if (c.weaponId && c.weaponId !== 'knife') {
-      const slotIdx = this.activeSlotIndex < 2 ? this.activeSlotIndex : 0;
-      this.loadoutSlots[slotIdx] = c.weaponId;
-      this.weaponId = c.weaponId;
-      const spec = this.getWeaponSpec(c.weaponId);
-      this.magAmmo[c.weaponId] = spec.magSize;
-      this.reserveAmmo[c.weaponId] = (this.reserveAmmo[c.weaponId] ?? 0) + Math.max(spec.magSize * 3, 45);
-    }
-    soundEngine.playPurchase();
-    this.pushHud(true);
-    return true;
-  }
-
-  public useBackpackMedkit(): boolean {
-    if (this.backpackMedkits <= 0 || this.hp >= this.maxHp || this.matchEnded) return false;
-    this.backpackMedkits -= 1;
-    this.hp = Math.min(this.maxHp, this.hp + 45);
-    soundEngine.playPurchase();
-    this.pushHud(true);
-    return true;
-  }
-
-  public useBackpackArmor(): boolean {
-    if (this.backpackArmorPlates <= 0 || this.armor >= 100 || this.matchEnded) return false;
-    this.backpackArmorPlates -= 1;
-    this.armor = Math.min(100, this.armor + 50);
-    soundEngine.playPurchase();
-    this.pushHud(true);
-    return true;
-  }
-
-  public useBackpackAmmo(): boolean {
-    if (this.backpackAmmoPacks <= 0 || this.weaponId === 'knife' || this.matchEnded) return false;
-    this.backpackAmmoPacks -= 1;
-    const spec = this.getWeaponSpec(this.weaponId);
-    this.reserveAmmo[this.weaponId] = (this.reserveAmmo[this.weaponId] ?? 0) + Math.max(spec.magSize * 2, 30);
-    soundEngine.playPurchase();
-    this.pushHud(true);
-    return true;
-  }
-
-  public dropBackpackItem(kind: 'medkit' | 'armor' | 'grenade' | 'ammo'): void {
-    if (kind === 'medkit' && this.backpackMedkits > 0) this.backpackMedkits -= 1;
-    else if (kind === 'armor' && this.backpackArmorPlates > 0) this.backpackArmorPlates -= 1;
-    else if (kind === 'grenade' && this.backpackGrenades > 0) this.backpackGrenades -= 1;
-    else if (kind === 'ammo' && this.backpackAmmoPacks > 0) this.backpackAmmoPacks -= 1;
-    this.pushHud(true);
   }
 
   public setTouchFire(firing: boolean): void {
@@ -4205,7 +3861,7 @@ export class HarbShaashboonEngine {
       this.adsHeld = false;
       return;
     }
-    this.stopDance(true);
+    this.activeDance = 'none';
     this.adsHeld = typeof force === 'boolean' ? force : !this.adsHeld;
   }
 
@@ -4279,7 +3935,7 @@ export class HarbShaashboonEngine {
       this.isSliding = false;
       this.isCrouching = false;
       this.adsHeld = false;
-      this.stopDance(true);
+      this.activeDance = 'none';
       this.playerPos.set(
         this.activeVehicle.x,
         this.activeVehicle.kind === 'motorcycle' ? 0.55 : 0.72,
@@ -4291,9 +3947,7 @@ export class HarbShaashboonEngine {
   }
 
   public triggerInteractOrReload(): void {
-    if (this.getNearbyLootCrate()) {
-      this.openNearbyLootCrate();
-    } else if (this.nearbyPickup && this.nearbyPickup.active) {
+    if (this.nearbyPickup && this.nearbyPickup.active) {
       this.pickupNearbyWeapon();
     } else if (this.activeVehicle || this.nearbyVehicle) {
       this.toggleVehicleMount();
@@ -4318,7 +3972,7 @@ export class HarbShaashboonEngine {
     }
     if (this.brDropPhase === 'parachute') return;
     if (!this.grounded && !this.isSliding) return;
-    this.stopDance(true);
+    this.activeDance = 'none';
     this.isSliding = false;
     this.isCrouching = false;
     this.playerVel.y = 7.4 * this.charDef.jumpMultiplier;
@@ -4328,7 +3982,7 @@ export class HarbShaashboonEngine {
 
   public triggerSlide(): void {
     if (!this.grounded || this.isSliding || this.slideCooldown > 0 || this.matchEnded || this.activeVehicle) return;
-    this.stopDance(true);
+    this.activeDance = 'none';
     this.isCrouching = false;
     this.isSliding = true;
     this.slideTimer = 0.62;
@@ -4355,7 +4009,6 @@ export class HarbShaashboonEngine {
       this.triggerSlide();
       return;
     }
-    this.stopDance(true);
     this.isSliding = false;
     this.isCrouching = !this.isCrouching;
     this.pushHud(true);
@@ -4363,7 +4016,6 @@ export class HarbShaashboonEngine {
 
   public triggerSecondaryPower(): void {
     if (this.secAbilityCooldown > 0 || this.matchEnded) return;
-    this.stopDance(true);
     this.secAbilityCooldown = 8.0;
     this.hp = Math.min(this.maxHp, this.hp + 22);
     this.armor = Math.min(100, this.armor + 25);
@@ -4397,7 +4049,6 @@ export class HarbShaashboonEngine {
     if (this.magAmmo[this.weaponId] >= spec.magSize) return;
     if (this.reserveAmmo[this.weaponId] <= 0) return;
 
-    this.stopDance(true);
     this.isReloading = true;
     this.reloadDuration = Math.max(0.5, spec.reloadSec);
     this.reloadTimer = this.reloadDuration;
@@ -4410,7 +4061,7 @@ export class HarbShaashboonEngine {
 
   public triggerEvoPower(): void {
     if (this.evoCooldown > 0 || this.matchEnded) return;
-    this.stopDance(true);
+    this.activeDance = 'none';
     this.evoCooldown = Math.max(2.3, this.charDef.cooldownSec * 1.4);
     soundEngine.playAbility(this.charDef.voiceProfile);
 
@@ -4533,15 +4184,6 @@ export class HarbShaashboonEngine {
     e.preventDefault();
   };
 
-  private onVisibilityChange = (): void => {
-    this.tabHidden = typeof document !== 'undefined' && document.hidden;
-    if (!this.tabHidden) {
-      const now = performance.now();
-      this.lastFrameMs = now;
-      this.lastRenderMs = now;
-    }
-  };
-
   private bindEvents(): void {
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleKeyDown);
@@ -4551,7 +4193,6 @@ export class HarbShaashboonEngine {
     window.addEventListener('mouseup', this.handleMouseUp);
     window.addEventListener('contextmenu', this.handleContextMenu);
     document.addEventListener('pointerlockchange', this.handlePointerLockChange);
-    document.addEventListener('visibilitychange', this.onVisibilityChange);
     this.renderer?.domElement?.addEventListener('webglcontextlost', this.onContextLost);
   }
 
@@ -4564,7 +4205,6 @@ export class HarbShaashboonEngine {
     window.removeEventListener('mouseup', this.handleMouseUp);
     window.removeEventListener('contextmenu', this.handleContextMenu);
     document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
-    document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.renderer?.domElement?.removeEventListener('webglcontextlost', this.onContextLost);
   }
 
@@ -4686,62 +4326,13 @@ export class HarbShaashboonEngine {
 
   private tick(): void {
     if (this.disposed) return;
-    if (this.tabHidden) {
-      this.timeoutId = window.setTimeout(() => this.scheduleNextFrame(), 250);
-      return;
-    }
     const now = performance.now();
-    const cap = this.settings.fpsCap ?? 60;
-    const minInterval = cap >= 120 ? 0 : Math.max(0, 1000 / cap - 1.2);
-    if (!this.isSoftwareGl && minInterval > 0 && now - this.lastRenderMs < minInterval) {
+    if (!this.isSoftwareGl && this.settings.fpsCap === 30 && now - this.lastFrameMs < 32) {
       this.scheduleNextFrame();
       return;
     }
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameMs) / 1000));
     this.lastFrameMs = now;
-    this.lastRenderMs = now;
-
-    // Cooldown-safe adaptive DPR governor for weak browsers/tablets
-    this.fpsAccum += dt;
-    this.fpsFrames++;
-    if (this.fpsAccum >= 0.8) {
-      const fps = this.fpsFrames / this.fpsAccum;
-      if (!this.isSoftwareGl && this.settings.autoQuality && now - this.lastAdaptMs > 3000) {
-        if (fps < 26 && this.autoScale > 0.68) {
-          this.autoScale = Math.max(0.68, this.autoScale - 0.14);
-          const baseCap = this.settings.graphicsQuality === 'high' ? 1.6 : this.settings.graphicsQuality === 'low' ? 0.9 : 1.25;
-          this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, baseCap) * this.autoScale);
-          this.lastAdaptMs = now;
-        }
-      }
-      this.fpsAccum = 0;
-      this.fpsFrames = 0;
-    }
-
-    // Throttled spatial distance culling on large open worlds
-    if (this.cullObjects.length > 0) {
-      this.cullTimer += dt;
-      if (this.cullTimer >= 0.2) {
-        this.cullTimer = 0;
-        const maxDistSq = (this.settings.graphicsQuality === 'low' ? 140 : 210) ** 2;
-        const px = this.playerPos.x;
-        const pz = this.playerPos.z;
-        for (let i = 0; i < this.cullObjects.length; i++) {
-          const obj = this.cullObjects[i];
-          const dx = obj.position.x - px;
-          const dz = obj.position.z - pz;
-          obj.visible = dx * dx + dz * dz <= maxDistSq;
-        }
-      }
-    }
-
-    // Blink futuristic plane nav/strobe lights when flying
-    if (this.planeGroup?.visible && this.planeNavLights.length > 0) {
-      const blink = Math.floor(now / 380) % 2 === 0;
-      for (let i = 0; i < this.planeNavLights.length; i++) {
-        this.planeNavLights[i].visible = i === 2 ? blink : true;
-      }
-    }
 
     this.update(dt);
     this.renderer.render(this.scene, this.camera);
@@ -4850,7 +4441,7 @@ export class HarbShaashboonEngine {
     if (Math.abs(pad.moveY) > 0.16) inputZ = pad.moveY;
 
     if (Math.abs(inputX) > 0.15 || Math.abs(inputZ) > 0.15) {
-      this.stopDance(true);
+      this.setActiveDanceState('none', false);
     }
 
     const spec = FPS_WEAPONS[this.weaponId];
@@ -5013,9 +4604,8 @@ export class HarbShaashboonEngine {
       if (!this.collidesAt(this.playerPos.x, nextZ, this.playerPos.y)) this.playerPos.z = nextZ;
 
       this.playerPos.y += this.playerVel.y * dt;
-      const floorH = this.getFloorHeightAt(this.playerPos.x, this.playerPos.z, this.playerPos.y);
-      if (this.playerPos.y <= floorH) {
-        this.playerPos.y = floorH;
+      if (this.playerPos.y <= 0) {
+        this.playerPos.y = 0;
         this.playerVel.y = 0;
         this.grounded = true;
       }
@@ -5093,22 +4683,9 @@ export class HarbShaashboonEngine {
       _camDesired.y = Math.max(0.7, _camDesired.y + Math.sin(this.pitch) * (inAirDrop ? 2.1 : 1.15));
       _camDesired.x = THREE.MathUtils.clamp(_camDesired.x, this.arenaMinX + 0.6, this.arenaMaxX - 0.6);
       _camDesired.z = THREE.MathUtils.clamp(_camDesired.z, this.arenaMinZ + 0.6, this.arenaMaxZ - 0.6);
+      this.camera.position.copy(_camDesired);
     } else {
-      _camDesired.set(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
-    }
-
-    // Smooth camera position transition when toggling ADS/TPS (fixes violent sideways snap!)
-    if (this.brDropPhase !== 'plane' && !this.activeVehicle) {
-      if (!this.smoothCamReady) {
-        this.smoothCamPos.copy(_camDesired);
-        this.smoothCamReady = true;
-      } else {
-        const dampRate = this.adsFactor > 0.15 ? 24 : 20;
-        this.smoothCamPos.x = THREE.MathUtils.damp(this.smoothCamPos.x, _camDesired.x, dampRate, dt);
-        this.smoothCamPos.y = THREE.MathUtils.damp(this.smoothCamPos.y, _camDesired.y, dampRate, dt);
-        this.smoothCamPos.z = THREE.MathUtils.damp(this.smoothCamPos.z, _camDesired.z, dampRate, dt);
-      }
-      this.camera.position.copy(this.smoothCamPos);
+      this.camera.position.set(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
     }
 
     this.camera.rotation.y = this.yaw;
@@ -5143,7 +4720,7 @@ export class HarbShaashboonEngine {
         }
       }
 
-      if (!isSpinningDance(this.activeDance)) {
+      if (this.activeDance !== 'victory_spin' && this.activeDance !== 'thunder_breakdance') {
         this.playerRig.root.rotation.y = (this.activeVehicle ? this.activeVehicle.yaw : this.yaw) + Math.PI;
       }
       this.playerRig.root.rotation.x =
@@ -5165,8 +4742,7 @@ export class HarbShaashboonEngine {
           !spec.isMelee && this.activeDance === 'none',
           this.activeDance,
           this.isSliding,
-          reloadProgress,
-          false
+          reloadProgress
         );
       }
     }
@@ -5429,7 +5005,7 @@ export class HarbShaashboonEngine {
       this.viewmodels.minigunBarrels.rotation.z += dt * 24;
     }
     if (wantFire && this.fireCooldown <= 0 && !this.isReloading) {
-      this.stopDance(true);
+      this.setActiveDanceState('none', false);
       this.executeWeaponFire();
     }
 
@@ -5842,7 +5418,6 @@ export class HarbShaashboonEngine {
 
     if (this.hp <= 0) {
       soundEngine.playDeath(this.charDef.voiceProfile);
-      this.stopDance(true);
       this.deaths += 1;
       this.killstreak = 0;
       this.activeVehicle = null;
@@ -5971,7 +5546,6 @@ export class HarbShaashboonEngine {
 
   private finishMatch(won: boolean, placement: number, summaryAr: string): void {
     if (this.matchEnded) return;
-    this.stopDance(true);
     if (typeof document !== 'undefined' && document.pointerLockElement === this.renderer?.domElement) {
       document.exitPointerLock?.();
     }
@@ -6006,7 +5580,14 @@ export class HarbShaashboonEngine {
       weaponUsed: this.weaponId,
     };
     this.matchEnded = res;
-    if (won) soundEngine.playVictory();
+    soundEngine.stopDanceLoop();
+    if (won) {
+      this.activeDance = this.preferredDance;
+      if (this.playerRig) this.playerRig.root.visible = true;
+      soundEngine.playVictory();
+    } else {
+      this.activeDance = 'none';
+    }
     this.onMatchFinish?.(res);
     this.pushHud(true);
   }
@@ -6337,7 +5918,6 @@ export class HarbShaashboonEngine {
 
   private updateRemotePeers(dt: number): void {
     const t = performance.now() * 0.004;
-    const nowEpochMs = Date.now();
     for (const peer of this.remotePeers.values()) {
       if (peer.hpBar.timer > 0) {
         peer.hpBar.timer = Math.max(0, peer.hpBar.timer - dt);
@@ -6346,9 +5926,7 @@ export class HarbShaashboonEngine {
       if (!peer.data.alive) continue;
       peer.prevPos.copy(peer.rig.root.position);
       peer.rig.root.position.lerp(peer.targetPos, 1 - Math.exp(-16 * dt));
-      if (!isSpinningDance(peer.data.dance)) {
-        peer.rig.root.rotation.y = peer.data.yaw + Math.PI;
-      }
+      peer.rig.root.rotation.y = peer.data.yaw + Math.PI;
       if (peer.data.isCrouching) {
         peer.rig.root.position.y -= 0.22;
       }
@@ -6362,8 +5940,7 @@ export class HarbShaashboonEngine {
         peer.data.dance === 'none',
         peer.data.dance,
         peer.data.isSliding,
-        reloadFrac,
-        false
+        reloadFrac
       );
     }
   }
@@ -6484,43 +6061,12 @@ export class HarbShaashboonEngine {
       matchRemainingSec: this.matchRemainingSec >= 0 ? Math.ceil(this.matchRemainingSec) : undefined,
       survivalWave: this.mode === 'survival' ? this.survivalWave : undefined,
       killstreak: this.killstreak > 1 ? this.killstreak : undefined,
-      backpack: {
-        medkits: this.backpackMedkits,
-        armorPlates: this.backpackArmorPlates,
-        grenades: this.backpackGrenades,
-        ammoPacks: this.backpackAmmoPacks,
-      },
-      nearbyCrate: (() => {
-        const nc = this.getNearbyLootCrate();
-        if (!nc) return null;
-        const rarMap = {
-          common: 'عادي',
-          rare: 'نادر',
-          epic: 'ملحمي',
-          legendary: 'أسطوري',
-          supply_drop: 'إمداد جوي',
-        } as const;
-        return {
-          id: nc.id,
-          rarity: nc.rarity,
-          rarityAr: rarMap[nc.rarity],
-          opened: nc.opened,
-          weaponId: nc.weaponId,
-          contents: [
-            FPS_WEAPONS[nc.weaponId]?.nameAr || nc.weaponId,
-            nc.medkits > 0 ? `${nc.medkits} إسعاف` : '',
-            nc.armorPlates > 0 ? `${nc.armorPlates} درع` : '',
-            nc.grenades > 0 ? `${nc.grenades} قنبلة` : '',
-          ].filter(Boolean),
-        };
-      })(),
-      stormTimerSec: this.mode === 'battle_royale' ? Math.max(0, Math.round(this.brZoneRadius * 0.45)) : undefined,
     });
   }
 
   public dispose(): void {
     this.disposed = true;
-    soundEngine.stopDanceGroove(false);
+    soundEngine.stopDanceLoop();
     cancelAnimationFrame(this.rafId);
     clearTimeout(this.timeoutId);
     this.unbindEvents();

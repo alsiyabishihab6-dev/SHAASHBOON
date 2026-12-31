@@ -14,7 +14,7 @@ service cloud.firestore {
     }
 
     function isValidGameId(game) {
-      return game is string && game in ['shaashboon_25d', 'harb_fps', 'jafarito_3d', 'chains_3d'];
+      return game is string && game in ['shaashboon_25d', 'harb_fps', 'jafarito_3d', 'chains_3d', 'dimensions_3d'];
     }
 
     function incoming() {
@@ -218,12 +218,12 @@ service cloud.firestore {
       && data.status in ['waiting', 'playing', 'finished']
       && data.maxPlayers is number
       && data.maxPlayers >= 1
-      && data.maxPlayers <= 20
+      && data.maxPlayers <= 16
       && data.transport is string
       && data.transport in ['firestore', 'rtdb', 'bluetooth']
       && data.meta is map
       && data.players is map
-      && data.players.size() <= 20
+      && data.players.size() <= 16
       && (!('latestEvent' in data) || (
         data.latestEvent is map
         && data.latestEvent.senderUid is string
@@ -348,6 +348,33 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidDimensionsSave(data, userId, slotId) {
+      return data.keys().hasAll([
+        'ownerUid',
+        'slotId',
+        'payloadJson',
+        'updatedAtMs',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerUid',
+        'slotId',
+        'payloadJson',
+        'updatedAtMs',
+        'updatedAt'
+      ])
+      && isValidId(data.ownerUid)
+      && data.ownerUid == userId
+      && data.ownerUid == request.auth.uid
+      && isValidId(data.slotId)
+      && data.slotId == slotId
+      && data.payloadJson is string
+      && data.payloadJson.size() >= 2
+      && data.payloadJson.size() <= 120000
+      && data.updatedAtMs is number
+      && data.updatedAt is timestamp;
+    }
+
     match /test/connection {
       allow get: if true;
       allow list, write: if false;
@@ -445,6 +472,31 @@ service cloud.firestore {
             'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(mapId) && isOwner(userId);
+      }
+
+      match /dimensionsSaves/{slotId} {
+        allow get: if isValidId(userId) && isValidId(slotId) && isOwner(userId);
+        allow list: if isOwner(userId)
+          && request.query.limit <= 10
+          && existing().ownerUid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(slotId)
+          && isOwner(userId)
+          && isValidDimensionsSave(incoming(), userId, slotId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(slotId)
+          && isOwner(userId)
+          && isValidDimensionsSave(incoming(), userId, slotId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().slotId == existing().slotId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'payloadJson',
+            'updatedAtMs',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(slotId) && isOwner(userId);
       }
     }
 

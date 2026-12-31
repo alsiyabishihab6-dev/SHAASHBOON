@@ -28,17 +28,7 @@ export class Shaashboon25DHost {
   private rafId = 0;
   private timeoutId = 0;
   private lastFrameMs = performance.now();
-  private lastRenderMs = performance.now();
   private elapsedSec = 0;
-  private tabHidden = false;
-  private boundVisibility = (): void => {
-    this.tabHidden = typeof document !== 'undefined' && document.hidden;
-    if (!this.tabHidden) {
-      const now = performance.now();
-      this.lastFrameMs = now;
-      this.lastRenderMs = now;
-    }
-  };
 
   constructor(
     mountEl: HTMLElement,
@@ -94,9 +84,6 @@ export class Shaashboon25DHost {
 
   private bindResize(): void {
     window.addEventListener('resize', this.handleResize);
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', this.boundVisibility);
-    }
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => this.handleResize());
       this.resizeObserver.observe(this.mountEl);
@@ -268,20 +255,9 @@ export class Shaashboon25DHost {
 
   private tick(): void {
     if (this.disposed) return;
-    if (this.tabHidden) {
-      this.timeoutId = window.setTimeout(() => this.scheduleNextFrame(), 250);
-      return;
-    }
     const now = performance.now();
-    const cap = this.settings.fpsCap ?? 60;
-    const minInterval = cap >= 120 ? 0 : Math.max(0, 1000 / cap - 1.2);
-    if (!this.isSoftwareGl && minInterval > 0 && now - this.lastRenderMs < minInterval) {
-      this.scheduleNextFrame();
-      return;
-    }
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameMs) / 1000));
     this.lastFrameMs = now;
-    this.lastRenderMs = now;
     this.elapsedSec += dt;
 
     if (this.activeMode === 'menu' && this.menuScene) {
@@ -303,9 +279,6 @@ export class Shaashboon25DHost {
     cancelAnimationFrame(this.rafId);
     clearTimeout(this.timeoutId);
     window.removeEventListener('resize', this.handleResize);
-    if (typeof document !== 'undefined') {
-      document.removeEventListener('visibilitychange', this.boundVisibility);
-    }
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.teardownActiveScenes();

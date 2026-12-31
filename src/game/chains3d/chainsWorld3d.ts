@@ -13,7 +13,6 @@ import {
   DestructibleRuntimeState,
   ObstacleRuntimeState,
   PlatformRuntimeState,
-  SwingAnchorRuntimeState,
 } from './chainsPhysics';
 
 function createTileTexture(
@@ -202,7 +201,6 @@ export interface ChainsWorldSceneBuild {
   destructibleMeshes: Map<string, THREE.Mesh>;
   obstacleRuntimes: ObstacleRuntimeState[];
   obstacleVisuals: ObstacleVisualNode[];
-  swingAnchorRuntimes: SwingAnchorRuntimeState[];
   checkpointVisuals: CheckpointVisualNode[];
   relicVisuals: RelicVisualNode[];
   colliderMeshes: THREE.Object3D[];
@@ -288,86 +286,8 @@ export function buildChainsWorldScene(
       dx: 0,
       dy: 0,
       dz: 0,
-      rotY: 0,
-      dRotY: 0,
-      collapseState: 'solid',
-      collapseTimer: 0,
-      respawnTimer: 0,
-      shakeOffset: 0,
     });
     platformMeshes.set(def.id, mesh);
-  }
-
-  // Distinct visual markers for collapsing platforms, climbable walls, and swingable ropes/chains
-  const swingAnchorRuntimes: SwingAnchorRuntimeState[] = [];
-  const swingVisuals: Array<{
-    pivotMesh: THREE.Mesh;
-    lineMesh: THREE.Mesh;
-    handleMesh: THREE.Mesh;
-  }> = [];
-  const ropeGeo = new THREE.CylinderGeometry(0.065, 0.065, 1, 6);
-  const handleGeo = new THREE.TorusGeometry(0.32, 0.065, 6, 12);
-  const pivotGeo = new THREE.SphereGeometry(0.24, 8, 8);
-  const ropeMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.85, metalness: 0.05 });
-  const hangChainMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.35, metalness: 0.82 });
-  const handleGlowMat = new THREE.MeshStandardMaterial({
-    color: 0xfacc15,
-    emissive: 0xf59e0b,
-    emissiveIntensity: 0.55,
-    roughness: 0.3,
-  });
-  disposableGeos.push(ropeGeo, handleGeo, pivotGeo);
-  disposableMats.push(ropeMat, hangChainMat, handleGlowMat);
-
-  for (const sa of layout.swingAnchors) {
-    const rt: SwingAnchorRuntimeState = {
-      def: sa,
-      angle: 0,
-      angVel: 0,
-      tipX: sa.pivotX,
-      tipY: sa.pivotY - sa.length,
-      tipZ: sa.pivotZ,
-      grabbedByLocal: false,
-    };
-    swingAnchorRuntimes.push(rt);
-    const pivotMesh = new THREE.Mesh(pivotGeo, hangChainMat);
-    pivotMesh.position.set(sa.pivotX, sa.pivotY, sa.pivotZ);
-    root.add(pivotMesh);
-
-    const lineMesh = new THREE.Mesh(ropeGeo, sa.kind === 'rope' ? ropeMat : hangChainMat);
-    lineMesh.scale.set(sa.kind === 'rope' ? 1.0 : 1.35, sa.length, sa.kind === 'rope' ? 1.0 : 1.35);
-    root.add(lineMesh);
-
-    const handleMesh = new THREE.Mesh(handleGeo, handleGlowMat);
-    root.add(handleMesh);
-    swingVisuals.push({ pivotMesh, lineMesh, handleMesh });
-  }
-
-  // Highlight climbable wall faces with subtle grip strips
-  const gripMat = new THREE.MeshStandardMaterial({
-    color: 0x38bdf8,
-    emissive: 0x0284c7,
-    emissiveIntensity: 0.32,
-    roughness: 0.6,
-  });
-  disposableMats.push(gripMat);
-  const gripBarGeo = new THREE.BoxGeometry(0.12, 0.14, 1.8);
-  disposableGeos.push(gripBarGeo);
-  for (const def of layout.platforms) {
-    if (!def.climbable && !def.wallJumpable) continue;
-    const isThinX = def.w < def.d;
-    const sideCount = Math.min(4, Math.floor(def.h / 1.5));
-    for (let s = 0; s < sideCount; s++) {
-      const bar = new THREE.Mesh(gripBarGeo, gripMat);
-      const gy = def.y - def.h * 0.35 + s * 1.35;
-      bar.position.set(
-        def.x + (isThinX ? -def.w * 0.52 : 0),
-        gy,
-        def.z + (isThinX ? 0 : def.d * 0.52)
-      );
-      if (!isThinX) bar.rotation.y = Math.PI * 0.5;
-      root.add(bar);
-    }
   }
 
   // Smooth Sloped Ramps (replacing all ladders)
@@ -1026,7 +946,6 @@ export function buildChainsWorldScene(
     destructibleMeshes,
     obstacleRuntimes,
     obstacleVisuals,
-    swingAnchorRuntimes,
     checkpointVisuals,
     relicVisuals,
     colliderMeshes,
@@ -1036,26 +955,8 @@ export function buildChainsWorldScene(
       for (const pr of platformRuntimes) {
         const mesh = platformMeshes.get(pr.def.id);
         if (mesh) {
-          mesh.visible = pr.collapseState !== 'fallen' || pr.respawnTimer < 1.6;
-          mesh.position.set(pr.x + pr.shakeOffset, pr.y, pr.z);
-          mesh.rotation.y = pr.rotY;
-          if (pr.def.isBalanceBeam && pr.collapseState === 'solid') {
-            mesh.rotation.z = Math.sin(worldTimeSec * 2.2) * 0.035;
-          }
+          mesh.position.set(pr.x, pr.y, pr.z);
         }
-      }
-
-      // Animate swinging ropes & hanging chains
-      for (let i = 0; i < swingAnchorRuntimes.length; i++) {
-        const sa = swingAnchorRuntimes[i];
-        const vis = swingVisuals[i];
-        _pivotVec.set(sa.def.pivotX, sa.def.pivotY, sa.def.pivotZ);
-        _ballVec.set(sa.tipX, sa.tipY, sa.tipZ);
-        vis.lineMesh.position.copy(_pivotVec).lerp(_ballVec, 0.5);
-        _dir.subVectors(_ballVec, _pivotVec).normalize();
-        vis.lineMesh.quaternion.setFromUnitVectors(_upAxis, _dir);
-        vis.handleMesh.position.copy(_ballVec);
-        vis.handleMesh.rotation.y = worldTimeSec * 1.4;
       }
 
       for (const dr of destructibleRuntimes) {

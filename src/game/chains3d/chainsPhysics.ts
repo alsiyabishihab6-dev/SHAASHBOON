@@ -4,7 +4,6 @@ import {
   ChainsDestructibleMaterial,
   ChainsPlatformDef,
   ChainsRampDef,
-  ChainsSwingAnchorDef,
   ChainsSwingingObstacleDef,
   ChainsWindZoneDef,
   ChainsWorldLayout,
@@ -18,23 +17,6 @@ export interface PlatformRuntimeState {
   dx: number;
   dy: number;
   dz: number;
-  rotY: number;
-  dRotY: number;
-  // Collapsing platform state
-  collapseState: 'solid' | 'shaking' | 'fallen';
-  collapseTimer: number;
-  respawnTimer: number;
-  shakeOffset: number;
-}
-
-export interface SwingAnchorRuntimeState {
-  def: ChainsSwingAnchorDef;
-  angle: number;
-  angVel: number;
-  tipX: number;
-  tipY: number;
-  tipZ: number;
-  grabbedByLocal: boolean;
 }
 
 export interface DestructibleRuntimeState {
@@ -79,24 +61,6 @@ export interface ChainsPlayerSimState {
   pulling: boolean;
   surfaceFriction: number;
   standingPlatformId: string | null;
-  // Upgraded parkour states
-  ledgeGrabbing?: boolean;
-  ledgeTopY?: number;
-  ledgeWallX?: number;
-  ledgeWallZ?: number;
-  ledgeNormalX?: number;
-  ledgeNormalZ?: number;
-  ledgeCooldown?: number;
-  wallSliding?: boolean;
-  wallNormalX?: number;
-  wallNormalZ?: number;
-  wallJumpCooldown?: number;
-  freeClimbing?: boolean;
-  slopeSliding?: boolean;
-  swingAnchorId?: string | null;
-  swingCooldown?: number;
-  onBalanceBeam?: boolean;
-  balanceSway?: number;
 }
 
 export interface ChainNode {
@@ -127,14 +91,12 @@ export function updateWorldDynamics(
   obstacles: ObstacleRuntimeState[],
   destructibles: DestructibleRuntimeState[],
   worldTimeSec: number,
-  dt: number,
-  swingAnchors: SwingAnchorRuntimeState[] = []
+  dt: number
 ): ShatterEvent[] {
   for (const p of platforms) {
     const prevX = p.x;
     const prevY = p.y;
     const prevZ = p.z;
-    const prevRot = p.rotY;
     const d = p.def;
     let nx = d.x;
     let ny = d.y;
@@ -145,61 +107,12 @@ export function updateWorldDynamics(
       else if (d.moveAxis === 'y') ny += offset;
       else nz += offset;
     }
-    p.rotY = d.rotSpeed ? worldTimeSec * d.rotSpeed : 0;
-    p.dRotY = p.rotY - prevRot;
-
-    // Collapsing platform state machine
-    if (d.collapseMode) {
-      const delay = d.collapseDelaySec ?? 1.0;
-      const respawnDelay = d.respawnDelaySec ?? 3.0;
-      if (p.collapseState === 'shaking') {
-        p.collapseTimer += dt;
-        p.shakeOffset = Math.sin(worldTimeSec * 48) * 0.08 * Math.min(1.5, 0.6 + p.collapseTimer / delay);
-        if (p.collapseTimer >= delay) {
-          p.collapseState = 'fallen';
-          p.respawnTimer = 0;
-          p.shakeOffset = 0;
-        }
-      } else if (p.collapseState === 'fallen') {
-        p.respawnTimer += dt;
-        ny -= Math.min(14, p.respawnTimer * 9.5);
-        if (p.respawnTimer >= respawnDelay) {
-          p.collapseState = 'solid';
-          p.collapseTimer = 0;
-          p.respawnTimer = 0;
-          p.shakeOffset = 0;
-          ny = d.y;
-        }
-      } else {
-        p.shakeOffset = 0;
-      }
-    }
-
     p.x = nx;
     p.y = ny;
     p.z = nz;
     p.dx = nx - prevX;
     p.dy = ny - prevY;
     p.dz = nz - prevZ;
-  }
-
-  // Swingable ropes & hanging chains pendulum update
-  for (const sa of swingAnchors) {
-    const def = sa.def;
-    if (!sa.grabbedByLocal) {
-      sa.angle = Math.sin(worldTimeSec * def.speed + def.phase) * def.maxAngle;
-      sa.angVel = Math.cos(worldTimeSec * def.speed + def.phase) * def.maxAngle * def.speed;
-    }
-    const sinA = Math.sin(sa.angle);
-    const cosA = Math.cos(sa.angle);
-    sa.tipY = def.pivotY - cosA * def.length;
-    if (def.swingAxis === 'z') {
-      sa.tipX = def.pivotX + sinA * def.length;
-      sa.tipZ = def.pivotZ;
-    } else {
-      sa.tipX = def.pivotX;
-      sa.tipZ = def.pivotZ + sinA * def.length;
-    }
   }
 
   for (const obs of obstacles) {
@@ -253,9 +166,7 @@ export function stepLocalPlayerPhysics(
   destructibles: DestructibleRuntimeState[],
   windZones: ChainsWindZoneDef[],
   obstacles: ObstacleRuntimeState[],
-  moveSensitivity = 1.0,
-  swingAnchors: SwingAnchorRuntimeState[] = [],
-  dropHeld = false
+  moveSensitivity = 1.0
 ): {
   steppedSurface: string | null;
   jumped: boolean;
@@ -263,12 +174,6 @@ export function stepLocalPlayerPhysics(
   hitLava: boolean;
   impactIntensity: number;
   shattered: ShatterEvent[];
-  canClimbNow: boolean;
-  canGrabSwingNow: boolean;
-  ledgeRescued: boolean;
-  wallJumped: boolean;
-  slopeSliding: boolean;
-  interactHintAr: string | null;
 } {
   const clampedDt = Math.min(0.05, Math.max(0.001, dt));
   let steppedSurface: string | null = null;
@@ -278,22 +183,32 @@ export function stepLocalPlayerPhysics(
   const shattered: ShatterEvent[] = [];
 
   player.climbing = false;
-  player.freeClimbing = false;
-  player.wallSliding = false;
-  player.slopeSliding = false;
-  player.onBalanceBeam = false;
-  if ((player.ledgeCooldown ?? 0) > 0) player.ledgeCooldown = Math.max(0, (player.ledgeCooldown ?? 0) - clampedDt);
-  if ((player.wallJumpCooldown ?? 0) > 0) player.wallJumpCooldown = Math.max(0, (player.wallJumpCooldown ?? 0) - clampedDt);
-  if ((player.swingCooldown ?? 0) > 0) player.swingCooldown = Math.max(0, (player.swingCooldown ?? 0) - clampedDt);
   if (player.impactTimer > 0) {
     player.impactTimer = Math.max(0, player.impactTimer - clampedDt);
   }
 
-  let ledgeRescued = false;
-  let wallJumped = false;
-  let canClimbNow = false;
-  let canGrabSwingNow = false;
-  let interactHintAr: string | null = null;
+  // Carry along standing moving platform
+  if (player.grounded && player.standingPlatformId) {
+    const plat = platforms.find((p) => p.def.id === player.standingPlatformId);
+    if (plat) {
+      player.x += plat.dx;
+      player.y += plat.dy;
+      player.z += plat.dz;
+    }
+  }
+
+  // Wind forces
+  for (const wz of windZones) {
+    if (
+      Math.abs(player.x - wz.x) <= wz.w * 0.5 &&
+      Math.abs(player.y + 0.9 - wz.y) <= wz.h * 0.5 &&
+      Math.abs(player.z - wz.z) <= wz.d * 0.5
+    ) {
+      player.vx += wz.forceX * clampedDt * 2.1;
+      player.vy += wz.forceY * clampedDt * 2.1;
+      player.vz += wz.forceZ * clampedDt * 2.1;
+    }
+  }
 
   // Camera-relative world movement direction (yaw=0 looks toward -Z)
   const sinY = Math.sin(player.yaw);
@@ -310,193 +225,6 @@ export function stepLocalPlayerPhysics(
     const scale = Math.min(1, wishMag) / wishMag;
     wishX *= scale;
     wishZ *= scale;
-  }
-
-  // --- SWINGING ROPE / HANGING CHAIN MODE ---
-  if (player.swingAnchorId) {
-    const sa = swingAnchors.find((a) => a.def.id === player.swingAnchorId);
-    if (!sa || dropHeld) {
-      if (sa) sa.grabbedByLocal = false;
-      player.swingAnchorId = null;
-      player.swingCooldown = 0.4;
-    } else {
-      sa.grabbedByLocal = true;
-      // Steer pendulum swing with forward/right
-      const pump = sa.def.swingAxis === 'z' ? wishX : wishZ;
-      sa.angVel += (-9.8 / Math.max(2, sa.def.length) * Math.sin(sa.angle) + pump * 3.8) * clampedDt;
-      sa.angVel *= Math.exp(-0.45 * clampedDt);
-      sa.angle = Math.max(-0.98, Math.min(0.98, sa.angle + sa.angVel * clampedDt));
-
-      const sinA = Math.sin(sa.angle);
-      const cosA = Math.cos(sa.angle);
-      sa.tipY = sa.def.pivotY - cosA * sa.def.length;
-      if (sa.def.swingAxis === 'z') {
-        sa.tipX = sa.def.pivotX + sinA * sa.def.length;
-        sa.tipZ = sa.def.pivotZ;
-      } else {
-        sa.tipX = sa.def.pivotX;
-        sa.tipZ = sa.def.pivotZ + sinA * sa.def.length;
-      }
-
-      player.x = sa.tipX;
-      player.y = sa.tipY - 1.35;
-      player.z = sa.tipZ;
-      player.vx = 0;
-      player.vy = 0;
-      player.vz = 0;
-      player.grounded = false;
-      player.hanging = true;
-      player.climbing = true;
-      interactHintAr =
-        sa.def.kind === 'rope'
-          ? 'تأرجح بالحبل: [Space] للقفز · [S] للإفلات'
-          : 'تأرجح بالسلسلة: [Space] للقفز · [S] للإفلات';
-
-      if (input.jumpJustPressed) {
-        const tangSpeed = sa.angVel * sa.def.length * 1.15;
-        if (sa.def.swingAxis === 'z') {
-          player.vx = Math.cos(sa.angle) * tangSpeed + wishX * 4.5;
-          player.vz = wishZ * 4.8;
-        } else {
-          player.vz = Math.cos(sa.angle) * tangSpeed + wishZ * 4.5;
-          player.vx = wishX * 4.8;
-        }
-        player.vy = 9.4 + Math.abs(sinA) * 2.6;
-        sa.grabbedByLocal = false;
-        player.swingAnchorId = null;
-        player.swingCooldown = 0.55;
-        player.hanging = false;
-        player.climbing = false;
-        jumped = true;
-      }
-      return {
-        steppedSurface: null,
-        jumped,
-        bounced: false,
-        hitLava: false,
-        impactIntensity: 0,
-        shattered,
-        canClimbNow: false,
-        canGrabSwingNow: false,
-        ledgeRescued: false,
-        wallJumped: false,
-        slopeSliding: false,
-        interactHintAr,
-      };
-    }
-  }
-
-  // --- LEDGE GRAB & RESCUE MODE ---
-  if (player.ledgeGrabbing && typeof player.ledgeTopY === 'number') {
-    player.vx = 0;
-    player.vy = 0;
-    player.vz = 0;
-    player.grounded = false;
-    player.hanging = true;
-    // Shimmy along edge tangent
-    const nx = player.ledgeNormalX ?? 0;
-    const nz = player.ledgeNormalZ ?? 1;
-    const tx = -nz;
-    const tz = nx;
-    const shimmy = (wishX * tx + wishZ * tz) * 2.8 * clampedDt;
-    player.x += tx * shimmy;
-    player.z += tz * shimmy;
-    player.y = player.ledgeTopY - 1.38;
-    interactHintAr = 'ممسك بالحافة: [Space] للصعود · [C] للإفلات';
-
-    if (input.jumpJustPressed || input.moveForward > 0.65) {
-      // Smooth climb up onto top surface
-      player.y = player.ledgeTopY + 0.08;
-      player.x -= nx * 0.62;
-      player.z -= nz * 0.62;
-      player.vy = 4.2;
-      player.ledgeGrabbing = false;
-      player.hanging = false;
-      player.ledgeCooldown = 0.35;
-      ledgeRescued = true;
-      jumped = true;
-    } else if (dropHeld || input.moveForward < -0.65) {
-      player.ledgeGrabbing = false;
-      player.hanging = false;
-      player.ledgeCooldown = 0.55;
-      player.vy = -1.5;
-    }
-
-    return {
-      steppedSurface: 'rock',
-      jumped,
-      bounced: false,
-      hitLava: false,
-      impactIntensity: 0,
-      shattered,
-      canClimbNow: false,
-      canGrabSwingNow: false,
-      ledgeRescued,
-      wallJumped: false,
-      slopeSliding: false,
-      interactHintAr,
-    };
-  }
-
-  // Carry along standing moving & ROTATING platform (exact angular carry, no unnatural sliding)
-  if (player.grounded && player.standingPlatformId) {
-    const plat = platforms.find((p) => p.def.id === player.standingPlatformId);
-    if (plat && plat.collapseState !== 'fallen') {
-      player.x += plat.dx;
-      player.y += plat.dy;
-      player.z += plat.dz;
-      if (Math.abs(plat.dRotY) > 1e-6) {
-        const rx = player.x - plat.x;
-        const rz = player.z - plat.z;
-        const c = Math.cos(plat.dRotY);
-        const s = Math.sin(plat.dRotY);
-        player.x = plat.x + rx * c - rz * s;
-        player.z = plat.z + rx * s + rz * c;
-      }
-      if (plat.def.isBalanceBeam) {
-        player.onBalanceBeam = true;
-        const beamAxisX = plat.def.w >= plat.def.d;
-        const swayPush = Math.sin(performance.now() * 0.0042) * 1.45;
-        player.balanceSway = swayPush;
-        // Player counter-steers laterally to stay centered
-        if (beamAxisX) {
-          player.z += (swayPush * 0.25 + wishZ * 0.0) * clampedDt;
-        } else {
-          player.x += swayPush * 0.25 * clampedDt;
-        }
-        interactHintAr = 'جسر توازن ضيق — حافظ على اتزانك!';
-      }
-    }
-  }
-
-  // Detect nearby swinging rope/chain for grab
-  if (!player.grounded && (player.swingCooldown ?? 0) <= 0) {
-    for (const sa of swingAnchors) {
-      const dist = Math.hypot(player.x - sa.tipX, (player.y + 1.2) - sa.tipY, player.z - sa.tipZ);
-      if (dist <= 2.35) {
-        canGrabSwingNow = true;
-        interactHintAr =
-          sa.def.kind === 'rope' ? '[E] امسك بالحبل المتأرجح' : '[E] امسك بالسلسلة المتأرجحة';
-        if (input.pullHeld) {
-          player.swingAnchorId = sa.def.id;
-          sa.grabbedByLocal = true;
-          break;
-        }
-      }
-    }
-  }
-
-  // Wind forces
-  for (const wz of windZones) {
-    if (
-      Math.abs(player.x - wz.x) <= wz.w * 0.5 &&
-      Math.abs(player.y + 0.9 - wz.y) <= wz.h * 0.5 &&
-      Math.abs(player.z - wz.z) <= wz.d * 0.5
-    ) {
-      player.vx += wz.forceX * clampedDt * 2.1;
-      player.vy += wz.forceY * clampedDt * 2.1;
-      player.vz += wz.forceZ * clampedDt * 2.1;
-    }
   }
 
   const maxSpeed = (input.sprint ? 8.3 : 5.9) * Math.max(0.65, Math.min(1.4, moveSensitivity));
@@ -540,9 +268,8 @@ export function stepLocalPlayerPhysics(
   player.surfaceFriction = 1.0;
   player.standingPlatformId = null;
 
-  // 1. Resolve solid platform AABB collisions + collapsing triggers + ledge grab + wall jump + free climb
+  // 1. Resolve solid platform AABB collisions
   for (const plat of platforms) {
-    if (plat.collapseState === 'fallen') continue;
     const hw = plat.def.w * 0.5 + PLAYER_RADIUS;
     const hd = plat.def.d * 0.5 + PLAYER_RADIUS;
     const topY = plat.y + plat.def.h * 0.5;
@@ -550,41 +277,8 @@ export function stepLocalPlayerPhysics(
 
     const dx = player.x - plat.x;
     const dz = player.z - plat.z;
-    if (Math.abs(dx) >= hw + 0.14 || Math.abs(dz) >= hd + 0.14) continue;
-
-    // Ledge grab check while falling past valid upper edge
-    if (
-      !plat.def.isHazard &&
-      plat.def.ledgeGrabbable !== false &&
-      (player.ledgeCooldown ?? 0) <= 0 &&
-      !player.grounded &&
-      player.vy < 1.2 &&
-      player.y + 1.48 >= topY - 0.35 &&
-      player.y + 1.05 <= topY + 0.18 &&
-      (Math.abs(dx) >= hw - 0.38 || Math.abs(dz) >= hd - 0.38)
-    ) {
-      player.ledgeGrabbing = true;
-      player.ledgeTopY = topY;
-      if (hw - Math.abs(dx) < hd - Math.abs(dz)) {
-        player.ledgeNormalX = dx >= 0 ? 1 : -1;
-        player.ledgeNormalZ = 0;
-        player.x = plat.x + player.ledgeNormalX * hw;
-      } else {
-        player.ledgeNormalX = 0;
-        player.ledgeNormalZ = dz >= 0 ? 1 : -1;
-        player.z = plat.z + player.ledgeNormalZ * hd;
-      }
-      player.y = topY - 1.38;
-      player.vx = 0;
-      player.vy = 0;
-      player.vz = 0;
-      player.hanging = true;
-      ledgeRescued = true;
-      interactHintAr = 'ممسك بالحافة: [Space] للصعود · [C] للإفلات';
-      continue;
-    }
-
     if (Math.abs(dx) >= hw || Math.abs(dz) >= hd) continue;
+
     if (player.y + PLAYER_HEIGHT <= botY || player.y >= topY + 0.06) continue;
 
     if (plat.def.isHazard) {
@@ -599,10 +293,6 @@ export function stepLocalPlayerPhysics(
 
     if (penTop >= -0.08 && penTop <= 0.62 && player.vy <= 2.6) {
       player.y = topY;
-      if (plat.def.collapseMode && plat.collapseState === 'solid') {
-        plat.collapseState = 'shaking';
-        plat.collapseTimer = 0;
-      }
       if (plat.def.bounceVel && plat.def.bounceVel > 0) {
         player.vy = plat.def.bounceVel;
         player.grounded = false;
@@ -625,53 +315,12 @@ export function stepLocalPlayerPhysics(
       continue;
     }
 
-    let nX = 0;
-    let nZ = 0;
     if (penX < penZ) {
-      nX = dx >= 0 ? 1 : -1;
-      player.x += nX * penX;
+      player.x += dx >= 0 ? penX : -penX;
       player.vx = 0;
     } else {
-      nZ = dz >= 0 ? 1 : -1;
-      player.z += nZ * penZ;
+      player.z += dz >= 0 ? penZ : -penZ;
       player.vz = 0;
-    }
-
-    // Free climbing & Wall-to-wall jumping on valid vertical surfaces only
-    if (!player.grounded && (plat.def.climbable || plat.def.wallJumpable)) {
-      if (plat.def.climbable) {
-        canClimbNow = true;
-        const pushingIn = wishX * -nX + wishZ * -nZ > 0.25;
-        if (input.pullHeld || pushingIn) {
-          player.climbing = true;
-          player.freeClimbing = true;
-          player.vy = Math.max(-2.5, Math.min(4.8, input.moveForward * 4.8));
-          const tx = -nZ;
-          const tz = nX;
-          const lat = wishX * tx + wishZ * tz;
-          player.x += tx * lat * 3.0 * clampedDt;
-          player.z += tz * lat * 3.0 * clampedDt;
-          interactHintAr = 'تسلق حر: تحرك للأعلى والجانبين · [Space] للقفز';
-        }
-      }
-      if (plat.def.wallJumpable && (player.wallJumpCooldown ?? 0) <= 0) {
-        player.wallSliding = true;
-        player.wallNormalX = nX;
-        player.wallNormalZ = nZ;
-        if (!player.freeClimbing && player.vy < -2.6) {
-          player.vy = -2.6;
-        }
-        if (input.jumpJustPressed) {
-          player.vx = nX * 7.6;
-          player.vz = nZ * 7.6;
-          player.vy = 10.8;
-          player.wallJumpCooldown = 0.24;
-          player.wallSliding = false;
-          player.freeClimbing = false;
-          wallJumped = true;
-          jumped = true;
-        }
-      }
     }
   }
 
@@ -710,18 +359,6 @@ export function stepLocalPlayerPhysics(
       player.hangTimer = 0;
       player.surfaceFriction = r.friction ?? 1.0;
       steppedSurface = r.material;
-
-      // Slope sliding ONLY on actual designated sloped downward ramps (never on flat platforms)
-      if (r.isSlideSlope && r.y1 < r.y0 - 0.8) {
-        player.slopeSliding = true;
-        const slopeAccel = 9.5;
-        player.vx += ux * slopeAccel * clampedDt;
-        player.vz += uz * slopeAccel * clampedDt;
-        // Player can steer laterally while sliding
-        player.vx += (wishX * sx + wishZ * sz) * sx * 6.5 * clampedDt;
-        player.vz += (wishX * sx + wishZ * sz) * sz * 6.5 * clampedDt;
-        interactHintAr = 'انزلاق على المنحدر: تحكم يمين/يسار · [Space] للقفز';
-      }
     } else if (player.y + PLAYER_HEIGHT > botY && player.y < surfY - 0.6 && player.vy > 0) {
       player.y = botY - PLAYER_HEIGHT;
       player.vy = Math.min(0, player.vy);
@@ -827,12 +464,6 @@ export function stepLocalPlayerPhysics(
     hitLava,
     impactIntensity,
     shattered,
-    canClimbNow,
-    canGrabSwingNow,
-    ledgeRescued,
-    wallJumped,
-    slopeSliding: Boolean(player.slopeSliding),
-    interactHintAr,
   };
 }
 

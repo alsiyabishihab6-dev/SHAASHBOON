@@ -108,8 +108,6 @@ export class ChainsEngine {
   private teamRespawnBannerSec = 0;
   private allUngroundedFallTimer = 0;
   private cameraShakeAmp = 0;
-  private lastCanClimb = false;
-  private lastInteractHintAr: string | null = null;
 
   // Input state
   private keys = new Set<string>();
@@ -133,10 +131,6 @@ export class ChainsEngine {
   private measuredFps = 60;
   private autoAdaptScale = 1.0;
   private slowFrameCount = 0;
-  private lastAdaptChangeMs = 0;
-  private tabHidden = false;
-  private _nearbyColliders: THREE.Object3D[] = [];
-  private boundVisibility: () => void;
 
   // Pre-allocated colors & vectors
   private _skyColor = new THREE.Color();
@@ -213,14 +207,6 @@ export class ChainsEngine {
     };
     this.boundContextRestored = () => {
       this.applyGraphicsSettings(this.settings);
-    };
-    this.boundVisibility = () => {
-      this.tabHidden = typeof document !== 'undefined' && document.hidden;
-      if (!this.tabHidden) {
-        const now = performance.now();
-        this.lastLoopMs = now;
-        this.lastRenderMs = now;
-      }
     };
 
     this.initScene();
@@ -325,9 +311,6 @@ export class ChainsEngine {
     window.addEventListener('mousemove', this.boundMouseMove);
     document.addEventListener('pointerlockchange', this.boundPointerLockChange);
     window.addEventListener('resize', this.boundResize);
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', this.boundVisibility);
-    }
     this.renderer.domElement.addEventListener('webglcontextlost', this.boundContextLost);
     this.renderer.domElement.addEventListener('webglcontextrestored', this.boundContextRestored);
     this.renderer.domElement.addEventListener('click', () => {
@@ -717,33 +700,28 @@ export class ChainsEngine {
     if (this.destroyed) return;
     this.rafId = requestAnimationFrame((ts) => this.tick(ts));
 
-    if (this.tabHidden) {
-      return;
-    }
-
     // Respect FPS cap (30 / 60 / 90 / 120)
     const cap = this.settings.fpsCap ?? 60;
-    const minInterval = cap >= 120 ? 0 : Math.max(0, 1000 / cap - 1.2);
+    const minInterval = cap >= 120 ? 0 : 1000 / cap - 1.2;
     if (minInterval > 0 && nowMs - this.lastRenderMs < minInterval) {
       return;
     }
 
-    const rawDt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastLoopMs) / 1000));
+    const rawDt = Math.min(0.06, Math.max(0.001, (nowMs - this.lastLoopMs) / 1000));
     this.lastLoopMs = nowMs;
     this.lastRenderMs = nowMs;
 
-    // Adaptive quality check for weaker browsers/tablets with cooldown
+    // Adaptive quality check for weaker Android tablets
     this.fpsSampleAccum += rawDt;
     this.fpsSampleFrames++;
-    if (this.fpsSampleAccum >= 0.65) {
+    if (this.fpsSampleAccum >= 0.5) {
       this.measuredFps = Math.round(this.fpsSampleFrames / this.fpsSampleAccum);
-      if (this.settings.autoQuality && nowMs - this.lastAdaptChangeMs > 2500) {
+      if (this.settings.autoQuality) {
         if (this.measuredFps < 26) {
           this.slowFrameCount++;
           if (this.slowFrameCount >= 2 && this.autoAdaptScale > 0.65) {
             this.autoAdaptScale = Math.max(0.65, this.autoAdaptScale - 0.15);
             this.applyGraphicsSettings(this.settings);
-            this.lastAdaptChangeMs = nowMs;
             this.slowFrameCount = 0;
           }
         } else {
@@ -790,8 +768,7 @@ export class ChainsEngine {
       this.worldBuild.obstacleRuntimes,
       this.worldBuild.destructibleRuntimes,
       this.worldTimeSec,
-      dt,
-      this.worldBuild.swingAnchorRuntimes
+      dt
     );
     for (const sh of timerShatters) {
       this.worldBuild.spawnDebrisBurst(sh.x, sh.y, sh.z, sh.colorHex, 15);
@@ -847,8 +824,6 @@ export class ChainsEngine {
 
     this.localSim.yaw = this.yaw;
 
-    const dropHeld = this.keys.has('KeyC') || this.keys.has('ControlLeft');
-
     const physResult = stepLocalPlayerPhysics(
       this.localSim,
       {
@@ -864,14 +839,10 @@ export class ChainsEngine {
       this.worldBuild.destructibleRuntimes,
       this.layout.windZones,
       this.worldBuild.obstacleRuntimes,
-      this.settings.moveSensitivity ?? 1.0,
-      this.worldBuild.swingAnchorRuntimes,
-      dropHeld
+      this.settings.moveSensitivity ?? 1.0
     );
-    this.lastCanClimb = physResult.canClimbNow || physResult.canGrabSwingNow;
-    this.lastInteractHintAr = physResult.interactHintAr;
 
-    if (physResult.jumped || physResult.wallJumped || physResult.ledgeRescued) chainsAudio.playJump();
+    if (physResult.jumped) chainsAudio.playJump();
     if (physResult.bounced) chainsAudio.playBounce();
     if (physResult.impactIntensity > 0) {
       chainsAudio.playImpact(physResult.impactIntensity);
@@ -1132,21 +1103,10 @@ export class ChainsEngine {
       this.camRaycaster.set(this._rayOrigin, this._rayDir);
       this.camRaycaster.near = 0.2;
       this.camRaycaster.far = fullDist;
-      const nearby = this._nearbyColliders;
-      nearby.length = 0;
-      const allCols = this.worldBuild.colliderMeshes;
-      for (let i = 0; i < allCols.length; i++) {
-        const m = allCols[i];
-        if (Math.abs(m.position.y - targetY) <= 16 && Math.abs(m.position.x - targetX) <= 24 && Math.abs(m.position.z - targetZ) <= 24) {
-          nearby.push(m);
-        }
-      }
-      if (nearby.length > 0) {
-        const hits = this.camRaycaster.intersectObjects(nearby, false);
-        if (hits.length > 0 && hits[0].distance < fullDist) {
-          const safeDist = Math.max(0.85, hits[0].distance - 0.38);
-          this._rayTarget.copy(this._rayOrigin).addScaledVector(this._rayDir, safeDist);
-        }
+      const hits = this.camRaycaster.intersectObjects(this.worldBuild.colliderMeshes, false);
+      if (hits.length > 0 && hits[0].distance < fullDist) {
+        const safeDist = Math.max(0.85, hits[0].distance - 0.38);
+        this._rayTarget.copy(this._rayOrigin).addScaledVector(this._rayDir, safeDist);
       }
     }
 
@@ -1203,9 +1163,7 @@ export class ChainsEngine {
     }
 
     const canPullTeammate = Boolean(hangingTeammateName && !this.localSim.hanging);
-    const interactHintAr = canPullTeammate
-      ? `اسحب ${hangingTeammateName} للأعلى`
-      : this.lastInteractHintAr;
+    const interactHintAr = canPullTeammate ? `اسحب ${hangingTeammateName} للأعلى` : null;
 
     const progressPct = Math.max(
       0,
@@ -1232,7 +1190,7 @@ export class ChainsEngine {
       hangingTeammateName,
       localHanging: this.localSim.hanging,
       canPullTeammate,
-      canClimb: this.lastCanClimb,
+      canClimb: false,
       interactHintAr,
       elapsedSec: Math.floor(this.elapsedSec),
       fps: this.measuredFps,
@@ -1254,9 +1212,6 @@ export class ChainsEngine {
     window.removeEventListener('mousemove', this.boundMouseMove);
     document.removeEventListener('pointerlockchange', this.boundPointerLockChange);
     window.removeEventListener('resize', this.boundResize);
-    if (typeof document !== 'undefined') {
-      document.removeEventListener('visibilitychange', this.boundVisibility);
-    }
     this.renderer.domElement.removeEventListener('webglcontextlost', this.boundContextLost);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.boundContextRestored);
 

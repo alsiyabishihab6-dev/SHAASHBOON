@@ -173,17 +173,6 @@ export class ShaashboonArenaHostController {
     }
   }
 
-  public startMatchNow(): void {
-    if (!this.session.getIsHost()) return;
-    void this.session.updateRoomMeta(
-      {
-        ...this.latestSnapshot.meta,
-        arenaStatus: 'fighting',
-      },
-      'playing'
-    );
-  }
-
   public dispose(): void {
     if (this.hostLoopTimer !== null) {
       window.clearInterval(this.hostLoopTimer);

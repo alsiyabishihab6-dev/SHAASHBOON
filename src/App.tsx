@@ -62,6 +62,7 @@ import { invalidateCharacterHeadTexture } from './game/fps3d/textures3d';
 import { TitleOverlay } from './components/TitleOverlay';
 import { SplashScreen } from './components/SplashScreen';
 import { IntroVideoModal } from './components/IntroVideoModal';
+import { CreditsBookModal } from './components/CreditsBookModal';
 import { LoadingOverlay } from './components/LoadingOverlay';
 import { CharacterCreatorModal } from './components/CharacterCreatorModal';
 import { HarbLobbyView } from './components/HarbLobbyView';
@@ -70,17 +71,14 @@ import { GameHud } from './components/GameHud';
 import { TouchControls } from './components/TouchControls';
 import { LevelSelectModal } from './components/LevelSelectModal';
 import { ShopModal } from './components/ShopModal';
-import {
-  OnlineModal,
-  sanitizeShaashboonRoomSize,
-  ShaashboonBattleLaunchOpts,
-} from './components/OnlineModal';
+import { OnlineModal, ShaashboonBattleLaunchOpts } from './components/OnlineModal';
 import { GameEntryModeModal, UnifiedModeSelection } from './components/GameEntryModeModal';
 import { AchievementsModal } from './components/AchievementsModal';
 import { SettingsModal } from './components/SettingsModal';
 import { GameOverModal, PauseModal, VictoryModal } from './components/GameModals';
 import { JafaritoApp } from './components/jafarito/JafaritoApp';
 import { ChainsGameView } from './components/chains/ChainsGameView';
+import { DimensionsApp } from './components/dimensions/DimensionsApp';
 import { OfflineIndicator } from './components/PWAInstallButton';
 
 type MenuDrawer =
@@ -120,6 +118,7 @@ export default function App() {
   const [showSplash, setShowSplash] = useState(true);
   const [splashVariant, setSplashVariant] = useState<'main' | 'harb'>('main');
   const [showIntroVideo, setShowIntroVideo] = useState(false);
+  const [showCreditsBook, setShowCreditsBook] = useState(false);
   const [loadingState, setLoadingState] = useState<{ message: string; subtitle?: string } | null>(null);
   const loadingTimerRef = useRef<number | null>(null);
   const [showCreator, setShowCreator] = useState(false);
@@ -577,9 +576,7 @@ export default function App() {
           mode: tMode,
           game: 'shaashboon_25d',
           roomCode,
-          maxPlayers: sanitizeShaashboonRoomSize(
-            transportOpts?.maxPlayers ?? (mode === '1v1' ? 2 : 4)
-          ),
+          maxPlayers: mode === '1v1' ? 2 : 4,
           player: {
             uid,
             username: uname,
@@ -692,6 +689,7 @@ export default function App() {
         drawerRef.current === 'none' &&
         !showSplash &&
         !showIntroVideo &&
+        !showCreditsBook &&
         !showCreator
       ) {
         e.preventDefault();
@@ -700,7 +698,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [goMainMenu, showCreator, showIntroVideo, showSplash, startLevel, togglePause]);
+  }, [goMainMenu, showCreator, showCreditsBook, showIntroVideo, showSplash, startLevel, togglePause]);
 
   const handleToggleMusic = () => {
     soundEngine.unlock();
@@ -957,6 +955,15 @@ export default function App() {
     setScreen('chains_3d');
   };
 
+  const handleOpenDimensions = () => {
+    closeOnlineSocket();
+    soundEngine.hardStopMusic();
+    setDrawer('none');
+    setShowSplash(false);
+    engineRef.current?.setPaused(true);
+    setScreen('dimensions_3d');
+  };
+
   const handleUpdateFpsProfile = (updater: (prev: FpsPlayerProfile) => FpsPlayerProfile) => {
     commitSave((prev) => ({
       ...prev,
@@ -1173,6 +1180,7 @@ export default function App() {
           onOpenHarbShaashboon={handleOpenHarbShaashboon}
           onOpenJafarito={handleOpenJafarito}
           onOpenChains={handleOpenChains}
+          onOpenDimensions={handleOpenDimensions}
           onOpenAchievements={() => {
             soundEngine.playUiClick();
             setDrawer('achievements');
@@ -1180,6 +1188,11 @@ export default function App() {
           onOpenSettings={() => {
             soundEngine.playUiClick();
             setDrawer('settings');
+          }}
+          onOpenCredits={() => {
+            soundEngine.unlock();
+            soundEngine.playUiClick();
+            setShowCreditsBook(true);
           }}
           onToggleMusic={handleToggleMusic}
           onClaimDailyChest={handleClaimDailyChest}
@@ -1474,9 +1487,6 @@ export default function App() {
           onSpendCoins={(amount) =>
             commitSave((prev) => ({ ...prev, coins: Math.max(0, prev.coins - Math.max(0, amount)) }))
           }
-          onRewardCoins={(amount) =>
-            commitSave((prev) => ({ ...prev, coins: prev.coins + Math.max(0, amount) }))
-          }
           onUpdateSettings={handleUpdateSettings}
           onStartMatch={(opts) => {
             runWithLoading('جاري الدخول إلى ساحة المعركة...', 'تجهيز الخريطة والمقاتلين', () => {
@@ -1519,7 +1529,6 @@ export default function App() {
           settings={save.settings}
           psConnected={Boolean(psControllerName)}
           onUpdateSettings={handleUpdateSettings}
-          onUpdateFpsProfile={handleUpdateFpsProfile}
           onDeductRp={handleDeductRp}
           onSelectCharacter={handleSelectCharacter}
           onRewardCoins={(coins) =>
@@ -1597,6 +1606,36 @@ export default function App() {
               commitSave((prev) => ({ ...prev, coins: prev.coins + coins }))
             }
             onExitToMenu={() => {
+              engineRef.current?.setPaused(false);
+              goMainMenu();
+            }}
+          />
+        </div>
+      )}
+
+      {screen === 'dimensions_3d' && (
+        <div className="fixed inset-0 z-40 bg-slate-950">
+          <DimensionsApp
+            uid={authUser?.uid || guestIdentity?.uid || `local_${save.googleProfile.playerName || 'hero'}`}
+            username={onlineUsername || guestIdentity?.username || save.googleProfile.playerName || 'بطل شعشبون'}
+            authUser={authUser}
+            guestIdentity={guestIdentity}
+            isSignedIn={Boolean(authUser || guestIdentity)}
+            isFirebaseAuthed={Boolean(authUser)}
+            authBusy={authBusy}
+            authError={authError}
+            unlockedCharacters={save.unlockedCharacters}
+            isCoarsePointer={isCoarsePointer}
+            onLoginWithGoogle={handleLoginWithGoogle}
+            onGuestLogin={handleGuestLogin}
+            onLoginWithUsername={handleLoginWithUsername}
+            onRegisterWithUsername={handleRegisterWithUsername}
+            onSignOut={handleSignOut}
+            onSaveUsername={handleSaveUsername}
+            onRewardCoins={(coins) =>
+              commitSave((prev) => ({ ...prev, coins: prev.coins + coins }))
+            }
+            onExitToHub={() => {
               engineRef.current?.setPaused(false);
               goMainMenu();
             }}
@@ -1713,6 +1752,15 @@ export default function App() {
         <IntroVideoModal
           onClose={() => {
             setShowIntroVideo(false);
+          }}
+        />
+      )}
+
+      {showCreditsBook && (
+        <CreditsBookModal
+          isPortrait={isPortrait}
+          onClose={() => {
+            setShowCreditsBook(false);
           }}
         />
       )}
